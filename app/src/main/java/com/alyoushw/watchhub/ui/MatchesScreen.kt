@@ -490,7 +490,7 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
     val last = all.filter { it.state == "post" }.sortedByDescending { it.startMs }.take(5)
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Surface(Modifier.fillMaxSize().steeringKeys(), color = MaterialTheme.colorScheme.background) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
                     Box(Modifier.fillMaxWidth().height(280.dp).background(Brush.verticalGradient(listOf(color, MaterialTheme.colorScheme.background)))) {

@@ -140,7 +140,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
         onDismissRequest = onClose,
         title = { Text("${m.home} - ${m.away}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.steeringKeys(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (m.broadcasts.isNotEmpty()) Text("الناقلة حسب المصدر: ${m.broadcasts.joinToString("، ")}", fontSize = 12.sp)
                 if (carriers.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     carriers.forEach { c -> FilterChip(modifier = Modifier.focusFrame(), selected = exact == c, onClick = { exact = c; query = "" }, label = { Text(c) }) }

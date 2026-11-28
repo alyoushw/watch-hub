@@ -2,6 +2,8 @@ package com.alyoushw.watchhub
 
 import android.content.Intent
 import android.os.Bundle
+import androidx.compose.foundation.layout.fillMaxSize
+import com.alyoushw.watchhub.ui.steeringKeys
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -23,7 +25,9 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides androidx.compose.runtime.remember(margin) { com.alyoushw.watchhub.ui.CalmBringIntoView(margin) },
                 ) {
                     // TV: the keyboard opens only after OK on a text box, not when the remote lands on it.
-                    com.alyoushw.watchhub.ui.TvKeyboardGate { WatchHubRoot() }
+                    com.alyoushw.watchhub.ui.TvKeyboardGate {
+                        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().steeringKeys()) { WatchHubRoot() }
+                    }
                 }
             }
         }
