@@ -43,7 +43,7 @@ class AppContainer(context: Context) {
     val egyBestSources = com.alyoushw.watchhub.data.WatchSources({ listOf(com.alyoushw.watchhub.data.EgyBestSourceProvider()) })
     val watchSources = com.alyoushw.watchhub.data.WatchSources({
         listOf(com.alyoushw.watchhub.data.OpenFilmSourceProvider(), com.alyoushw.watchhub.data.ArchiveSourceProvider()) +
-            (if (settings.torrentIndexEnabled.value) listOf(com.alyoushw.watchhub.data.TpbSourceProvider(torrentIndex)) else emptyList()) +
+            // Torrent sources are off in the slim build (no torrent engine inside); see archive/removed-features/README.md.
             settings.sourceCatalogue.value.takeIf { it.isNotBlank() }?.let {
                 listOf(com.alyoushw.watchhub.data.ManifestSourceProvider(it))
             }.orEmpty()
