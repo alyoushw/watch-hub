@@ -22,7 +22,7 @@ data class TEvent(val minute: String, val type: String, val side: String, val pl
 
 data class TStat(val label: String, val home: String, val away: String, val homeShare: Float)
 
-data class TChannel(val channel: String, val commentator: String)
+data class TChannel(val channel: String, val commentator: String, val note: String = "")
 
 /** Everything Tifo knows about one match (any part can be missing: the feed's coverage differs per competition). */
 data class TifoMatch(

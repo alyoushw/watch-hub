@@ -309,7 +309,7 @@ private fun InfoPane(m: LiveMatch, d: MatchDetails?, t: TifoMatch?, chans: List<
         if (chans.isNotEmpty()) chans.distinct().forEach {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(it.channel, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                if (it.commentator.isNotBlank()) Text("🎙 " + it.commentator, fontSize = 14.sp)
+                if (it.commentator.isNotBlank()) Text("🎙 " + it.commentator + (if (it.note.isNotBlank()) " (${it.note})" else ""), fontSize = 14.sp)
             }
         } else Text(if (checked) "لم تُعلن القناة الناقلة والمعلّق بعد (تظهر هنا فور إعلانها)." else "نجلب…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

@@ -151,6 +151,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
                 }
                 OutlinedTextField(value = query, onValueChange = { exact = null; query = it }, label = { Text("بحث آخر عن قناة (اختياري)") },
                     modifier = Modifier.fillMaxWidth().tvTextField(), keyboardOptions = tvKeyboard(), singleLine = true)
+                val searchList: @Composable () -> Unit = {
                 when {
                     accounts.isEmpty() -> Text("أضف حساب IPTV من الإعدادات أول.")
                     all == null -> Text("نجمع قنواتك…")
@@ -185,6 +186,10 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
                         }
                     }
                 }
+                }
+                val ex = exact
+                // The carrying channel opens like the live folders (quality ▸ server); the plain search is the fallback.
+                if (ex != null && accounts.isNotEmpty()) CarrierFolder(ex, onPlayed = onClose, fallback = searchList) else searchList()
             }
         },
         confirmButton = {},

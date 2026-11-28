@@ -26,6 +26,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -644,5 +646,65 @@ private fun ServerRow(hit: LiveHit, color: Color, accent: Color, onClick: () -> 
             Text(deSuper(hit.channel.name), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text("▶", color = accent)
+    }
+}
+
+/**
+ * The channel that carries a match (e.g. «ثمانية 2», «beIN SPORTS 5»), opened exactly like the live folders:
+ * its qualities (4K, FHD, HD, SD) first, then the servers/feeds of the quality you pick. When the channel is not in your
+ * accounts' folders, [fallback] shows the plain search instead.
+ */
+@Composable
+internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Composable () -> Unit) {
+    val container = appContainer()
+    val context = LocalContext.current
+    val saved by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
+    val accounts = remember(saved) { saved.filter { it.isComplete } + FourU.account }
+    val colorOf = remember(accounts) { accounts.mapIndexed { i, a -> a.id to SERVER_COLORS[i % SERVER_COLORS.size] }.toMap() }
+    var loaded by remember(carrier, accounts) { mutableStateOf(false) }
+    var node by remember(carrier, accounts) { mutableStateOf<ChannelNode?>(null) }
+    var picked by remember(carrier, accounts) { mutableStateOf<Quality?>(null) }
+
+    LaunchedEffect(carrier, accounts) {
+        val key = accountsKey(accounts)
+        val tree = folderCache?.takeIf { it.key == key }?.all
+            ?: withContext(Dispatchers.IO) { loadFolderDisk(container.liveFolderCache, key) }?.all
+            ?: runCatching { loadFolderTree(container.xtream, accounts, container.liveFolderCache)?.second }.getOrNull()
+        val num = numberOf(stripFeedPrefix(deSuper(carrier)))
+        val brand = canonicalBrand(carrier)
+        node = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == brand }
+            ?.maxByOrNull { n -> n.qualities.sumOf { it.hits.size } }
+        loaded = true
+    }
+
+    val accent = MaterialTheme.colorScheme.primary
+    fun play(hit: LiveHit, siblings: List<LiveHit>) {
+        container.settings.addXtreamRecent(hit.channel.id)
+        val items = siblings.map { h ->
+            QueueItem(
+                container.xtream.playUrls(h.channel, h.account), WatchEntry.live(h.channel, h.account), h.channel.num ?: 1, h.channel,
+                httpHeaders = if (h.account.id == FourU.account.id) FourU.channelHeaders(h.channel.id) else emptyMap(),
+            )
+        }
+        onPlayed()
+        PlayerActivity.start(context, items, siblings.indexOf(hit).coerceAtLeast(0))
+    }
+
+    val n = node
+    when {
+        !loaded -> Text("نجمع قنواتك…")
+        n == null -> fallback()
+        else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(n.title + (picked?.let { "  ‹  ${it.label}" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            val q = picked
+            LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (q == null) {
+                    items(n.qualities) { ql -> QualityRow(ql, colorOf, accent) { if (ql.hits.size <= 1) play(ql.hits.first(), ql.hits) else picked = ql } }
+                } else {
+                    item { TextButton(onClick = { picked = null }, modifier = Modifier.focusFrame()) { Text("‹ الجودات", color = accent) } }
+                    items(q.hits) { hit -> ServerRow(hit, colorOf[hit.account.id] ?: accent, accent) { play(hit, q.hits) } }
+                }
+            }
+        }
     }
 }

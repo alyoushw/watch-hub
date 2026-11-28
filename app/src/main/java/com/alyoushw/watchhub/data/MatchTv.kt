@@ -98,6 +98,26 @@ object MatchTv {
         }
         f.items.filter { it.channel.isNotBlank() }.forEach(::add)
         f.channels.forEach { add(TChannel(it, "")) }
+        return mergeSame(out)
+    }
+
+    /**
+     * The same commentator on a channel and on the same broadcaster's app is one line, not two:
+     * «ثمانية 1 · عبدالله الحربي» + «تطبيق ثمانية · عبدالله الحربي» → «ثمانية 1 · عبدالله الحربي (وعلى التطبيق)».
+     */
+    private fun mergeSame(list: List<TChannel>): List<TChannel> {
+        fun isApp(c: TChannel) = c.channel.trim().startsWith("تطبيق") || c.channel.contains("app", true)
+        fun family(c: TChannel) = chanKey(c.channel.replace("تطبيق", "").replace(Regex("(?i)\\bapp\\b"), "")).trimEnd { it.isDigit() }
+        val out = ArrayList<TChannel>()
+        for (c in list) {
+            val i = if (c.commentator.isBlank()) -1 else out.indexOfFirst { it.commentator == c.commentator && family(it) == family(c) }
+            if (i < 0) { out += c; continue }
+            val old = out[i]
+            // Keep the numbered channel as the main line (it is what the sources search by); the app is a note.
+            val main = listOf(old, c).firstOrNull { !isApp(it) && it.channel.any { ch -> ch.isDigit() } } ?: listOf(old, c).firstOrNull { !isApp(it) } ?: old
+            val app = isApp(old) || isApp(c)
+            out[i] = main.copy(note = if (app && !isApp(main)) "وعلى التطبيق" else main.note)
+        }
         return out
     }
 
@@ -105,6 +125,6 @@ object MatchTv {
     suspend fun line(m: LiveMatch): String? {
         val list = channels(m)
         if (list.isEmpty()) return null
-        return list.joinToString("\n") { it.channel + (if (it.commentator.isNotBlank()) " · " + it.commentator else "") }
+        return list.joinToString("\n") { it.channel + (if (it.commentator.isNotBlank()) " · " + it.commentator else "") + (if (it.note.isNotBlank()) " (${it.note})" else "") }
     }
 }
