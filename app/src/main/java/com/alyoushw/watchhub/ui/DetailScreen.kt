@@ -1,5 +1,6 @@
 package com.alyoushw.watchhub.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -527,24 +528,17 @@ private fun DetailContent(
         if (!isAnime) {
             item { WatchButtons(info, links, subscribedKeys, onWatch) }
 
-            item { Column(Modifier.padding(horizontal = 16.dp)) {
-                SourceWatchButton(info.sourceLookup().copy(providerId = "tuktuk"), onOpenSources,
-                    Modifier.fillMaxWidth(), label = "تشغيل TukTuk")
-            } }
-
-            item { Column(Modifier.padding(horizontal = 16.dp)) {
-                SourceWatchButton(info.sourceLookup().copy(providerId = "moviz-time"), onOpenSources,
-                    Modifier.fillMaxWidth(), label = "تشغيل Moviz Time")
-            } }
-
-            item { Column(Modifier.padding(horizontal = 16.dp)) {
-                SourceWatchButton(info.sourceLookup().copy(providerId = "topcinema"), onOpenSources,
-                    Modifier.fillMaxWidth(), label = "تشغيل TopCinema")
-            } }
-
-            item { Column(Modifier.padding(horizontal = 16.dp)) {
-                SourceWatchButton(info.sourceLookup().copy(providerId = "egybest"), onOpenSources,
-                    Modifier.fillMaxWidth(), label = "تشغيل EgyBest")
+            // The other web players stay folded under one button, below the main ways to watch.
+            item { Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                var more by rememberSaveable(info.id) { mutableStateOf(false) }
+                OutlinedButton(onClick = { more = !more }, modifier = Modifier.fillMaxWidth().height(44.dp).focusFrame()) {
+                    Text(if (more) "مصادر إضافية ▴" else "مصادر إضافية ▾", fontWeight = FontWeight.Bold)
+                }
+                if (more) {
+                    listOf("tuktuk" to "تشغيل TukTuk", "moviz-time" to "تشغيل Moviz Time", "topcinema" to "تشغيل TopCinema", "egybest" to "تشغيل EgyBest").forEach { (id, label) ->
+                        SourceWatchButton(info.sourceLookup().copy(providerId = id), onOpenSources, Modifier.fillMaxWidth(), label = label)
+                    }
+                }
             } }
 
         }

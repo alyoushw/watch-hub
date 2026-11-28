@@ -60,7 +60,11 @@ data class MatchDetails(
     val stats: List<MatchStat>, val events: List<TimelineEvent>, val lineups: List<Lineup>,
     /** team id → its last matches as "W/D/L opponent score". */
     val form: Map<String, List<String>>, val h2hSummary: String?, val h2h: List<String>,
+    /** Goal clips and highlights the feed publishes (mostly the European leagues), playable links. */
+    val videos: List<MatchVideo> = emptyList(),
 )
+
+data class MatchVideo(val title: String, val thumbnail: String?, val urls: List<String>, val seconds: Int)
 
 data class Leader(val player: String, val teamId: String, val value: Int)
 data class Player(val id: String, val name: String, val number: String, val position: String, val age: String, val country: String)
@@ -387,7 +391,19 @@ object ScoresApi {
             }
         }
         val gi = j.optJSONObject("gameInfo")
-        val d = MatchDetails(gi?.optJSONObject("venue")?.optString("fullName")?.ifBlank { null }, gi?.optInt("attendance", 0)?.takeIf { it > 0 }?.toString(), stats, events, lineups, form, h2hSummary, h2h)
+        val videos = ArrayList<MatchVideo>()
+        j.optJSONArray("videos")?.let { a ->
+            for (i in 0 until a.length()) {
+                val v = a.optJSONObject(i) ?: continue
+                val src = v.optJSONObject("links")?.optJSONObject("source")
+                val mp4 = src?.optJSONObject("HD")?.optString("href")?.ifBlank { null } ?: src?.optString("href")?.ifBlank { null }
+                val hls = src?.optJSONObject("HLS")?.optString("href")?.ifBlank { null }
+                val urls = listOfNotNull(mp4, hls).filter { !it.contains("/auth/") }
+                if (urls.isEmpty()) continue
+                videos += MatchVideo(v.optString("headline"), v.optString("thumbnail").ifBlank { null }, urls, v.optInt("duration"))
+            }
+        }
+        val d = MatchDetails(gi?.optJSONObject("venue")?.optString("fullName")?.ifBlank { null }, gi?.optInt("attendance", 0)?.takeIf { it > 0 }?.toString(), stats, events, lineups, form, h2hSummary, h2h, videos)
         detailCache[key] = System.currentTimeMillis() to d
         return d
     }

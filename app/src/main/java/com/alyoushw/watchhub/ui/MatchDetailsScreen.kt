@@ -174,7 +174,7 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                 }
                 item {
                     Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("التفاصيل", "الفريقان", "الإحصائيات", "الأحداث", "التشكيلة").forEachIndexed { i, t ->
+                        listOf("التفاصيل", "الفريقان", "الإحصائيات", "الأحداث", "التشكيلة", "لقطات").forEachIndexed { i, t ->
                             Text(
                                 t, fontSize = 14.sp, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Medium,
                                 color = if (tab == i) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface,
@@ -196,7 +196,8 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                     if (tifo?.events?.isNotEmpty() == true) TifoEventsPane(m, tifo!!) else if (x != null) EventsPane(m, x)
                     else Text(if (loaded) "ما فيه أحداث بعد." else "نجلب التفاصيل…", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                else item { LineupsTab(m, tifo, x) }
+                else if (tab == 4) item { LineupsTab(m, tifo, x) }
+                else item { VideosPane(x, loaded) }
                 item {
                     // Tifo's terms: a visible link to the source next to its numbers.
                     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -512,6 +513,43 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
                 }
             }
             place(h, true); place(a, false)
+        }
+    }
+}
+
+
+/** Goal clips and highlights from the match feed (the European leagues mostly; the Saudi league has none there). */
+@Composable
+private fun VideosPane(d: MatchDetails?, loaded: Boolean) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val list = d?.videos.orEmpty()
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (list.isEmpty()) {
+            Text(if (!loaded) "نجلب اللقطات…" else "ما فيه لقطات لهذي المباراة من المصدر (تتوفر غالباً للدوريات الأوروبية، وتنزل بعد الهدف بدقايق).",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        list.forEach { v ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer).focusFrame(RoundedCornerShape(14.dp))
+                    .clickable {
+                        val item = com.alyoushw.watchhub.player.QueueItem(
+                            v.urls,
+                            com.alyoushw.watchhub.data.WatchEntry(key = "clip:" + v.urls.first().hashCode(), kind = com.alyoushw.watchhub.data.WatchEntry.MOVIE, itemId = "clip", title = v.title),
+                            recordHistory = false,
+                        )
+                        com.alyoushw.watchhub.player.PlayerActivity.start(context, listOf(item), 0)
+                    }.padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(Modifier.width(120.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
+                    v.thumbnail?.let { coil.compose.AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+                    Text("▶", color = Color.White, fontSize = 22.sp)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(v.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 3)
+                    if (v.seconds > 0) Text("%d:%02d".format(v.seconds / 60, v.seconds % 60), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
     }
 }
