@@ -141,10 +141,10 @@ private val SleepChoices = listOf(15, 30, 45, 60, 90, -1)
 /** What a gesture or key is changing right now, shown in the middle of the screen. */
 private data class Indicator(val icon: ImageVector, val text: String, val level: Float? = null)
 
-@OptIn(UnstableApi::class)
 /** Lets the activity (key events, media session) reach the player screen's media-key actions. */
 object PlayerKeyBridge { @Volatile var handler: ((Int) -> Boolean)? = null }
 
+@OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
     player: ExoPlayer,
