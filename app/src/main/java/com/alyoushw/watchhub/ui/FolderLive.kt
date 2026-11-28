@@ -697,7 +697,7 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(n.title + (picked?.let { "  ‹  ${it.label}" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 15.sp)
             val q = picked
-            LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.45f).coerceIn(150f, 360f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (q == null) {
                     items(n.qualities) { ql -> QualityRow(ql, colorOf, accent) { if (ql.hits.size <= 1) play(ql.hits.first(), ql.hits) else picked = ql } }
                 } else {

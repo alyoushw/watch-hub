@@ -145,18 +145,25 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
                 if (carriers.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     carriers.forEach { c -> FilterChip(modifier = Modifier.focusFrame(), selected = exact == c, onClick = { exact = c; query = "" }, label = { Text(c) }) }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // The channels that carry this competition here (Thmanyah: the Saudi league; beIN: the European leagues), then your own search.
-                    keywords.forEach { k -> FilterChip(modifier = Modifier.focusFrame(), selected = exact == null && query.equals(k, true), onClick = { exact = null; query = k }, label = { Text(if (k == "bein") "beIN" else k) }) }
+                // With the carrying channel chosen, the search box and league chips stay folded away so the qualities get the room
+                // (a car screen is very short); «بحث آخر» opens them.
+                var showSearch by remember { mutableStateOf(false) }
+                if (exact == null || showSearch) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // The channels that carry this competition here (Thmanyah: the Saudi league; beIN: the European leagues), then your own search.
+                        keywords.forEach { k -> FilterChip(modifier = Modifier.focusFrame(), selected = exact == null && query.equals(k, true), onClick = { exact = null; query = k }, label = { Text(if (k == "bein") "beIN" else k) }) }
+                    }
+                    OutlinedTextField(value = query, onValueChange = { exact = null; query = it }, label = { Text("بحث آخر عن قناة (اختياري)") },
+                        modifier = Modifier.fillMaxWidth().tvTextField(), keyboardOptions = tvKeyboard(), singleLine = true)
+                } else {
+                    TextButton(modifier = Modifier.focusFrame(), onClick = { showSearch = true }) { Text("🔍 بحث آخر") }
                 }
-                OutlinedTextField(value = query, onValueChange = { exact = null; query = it }, label = { Text("بحث آخر عن قناة (اختياري)") },
-                    modifier = Modifier.fillMaxWidth().tvTextField(), keyboardOptions = tvKeyboard(), singleLine = true)
                 val searchList: @Composable () -> Unit = {
                 when {
                     accounts.isEmpty() -> Text("أضف حساب IPTV من الإعدادات أول.")
                     all == null -> Text("نجمع قنواتك…")
                     ordered.isEmpty() -> Text(if (exact != null) "ما لقينا ${exact} في حساباتك. جرّب بحثاً آخر أو اختر قناة ثانية." else "ما لقينا قناة بهذا الاسم في حساباتك.")
-                    else -> LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    else -> LazyColumn(Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.45f).coerceIn(150f, 380f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(ordered, key = { it.key }) { g ->
                             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
                                 Text(
