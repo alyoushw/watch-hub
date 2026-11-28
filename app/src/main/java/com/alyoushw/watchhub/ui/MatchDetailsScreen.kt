@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -174,7 +175,7 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                 }
                 item {
                     Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("التفاصيل", "الفريقان", "الإحصائيات", "الأحداث", "التشكيلة").forEachIndexed { i, t ->
+                        listOf("التفاصيل", "الفريقان", "الإحصائيات", "الأحداث", "التشكيلة", "لقطات").forEachIndexed { i, t ->
                             Text(
                                 t, fontSize = 14.sp, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Medium,
                                 color = if (tab == i) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface,
@@ -196,7 +197,8 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                     if (tifo?.events?.isNotEmpty() == true) TifoEventsPane(m, tifo!!) else if (x != null) EventsPane(m, x)
                     else Text(if (loaded) "ما فيه أحداث بعد." else "نجلب التفاصيل…", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                else item { LineupsTab(m, tifo, x) }
+                else if (tab == 4) item { LineupsTab(m, tifo, x) }
+                else item { ClipsPane(m, chans) }
                 item {
                     // Tifo's terms: a visible link to the source next to its numbers.
                     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -512,6 +514,57 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
                 }
             }
             place(h, true); place(a, false)
+        }
+    }
+}
+
+
+/** Goal clips of this match, recorded from your own subscription while the match is on (see GoalRecorderService). */
+@Composable
+private fun ClipsPane(m: LiveMatch, chans: List<TChannel>) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val running by com.alyoushw.watchhub.data.GoalRecorderService.active.collectAsStateWithLifecycle()
+    var clips by remember { mutableStateOf(com.alyoushw.watchhub.data.GoalRecorderService.clips(context, m.id)) }
+    LaunchedEffect(m.id) { while (true) { clips = com.alyoushw.watchhub.data.GoalRecorderService.clips(context, m.id); delay(5_000) } }
+    val carriers = chans.map { it.channel }.filter { !it.startsWith("تطبيق") }.distinct()
+    val here = running == m.id
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Card2 {
+            Text("لقطات الأهداف", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text(
+                "يسجّل بثّ المباراة من اشتراكك في الخلفية، وكل ما يسجّل هدف يحفظ لك مقطعاً حوله. اضغط «ابدأ التسجيل» قبل ما تبعد عن الجوال. " +
+                    "يستخدم اتصال حسابك الوحيد وقت التسجيل، فما تقدر تشاهد من الحساب نفسه على جهاز ثاني.",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            when {
+                here -> androidx.compose.material3.Button(modifier = Modifier.fillMaxWidth().focusFrame(), onClick = { com.alyoushw.watchhub.data.GoalRecorderService.stop(context) }) { Text("⏹ أوقف التسجيل") }
+                m.state == "post" -> Text("المباراة انتهت.", fontSize = 13.sp)
+                carriers.isEmpty() -> Text("ما عرفنا القناة الناقلة للمباراة بعد؛ تظهر هنا فور إعلانها.", fontSize = 13.sp)
+                running != null -> Text("يسجّل الحين مباراة ثانية؛ أوقفه أول.", fontSize = 13.sp)
+                else -> androidx.compose.material3.Button(modifier = Modifier.fillMaxWidth().focusFrame(), onClick = { com.alyoushw.watchhub.data.GoalRecorderService.start(context, m, carriers) }) { Text("⏺ ابدأ التسجيل (${carriers.first()})") }
+            }
+        }
+        if (clips.isEmpty()) Text("ما فيه لقطات بعد.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        clips.forEach { c ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer).focusFrame(RoundedCornerShape(14.dp))
+                    .clickable {
+                        val item = com.alyoushw.watchhub.player.QueueItem(
+                            listOf(android.net.Uri.fromFile(c.file).toString()),
+                            com.alyoushw.watchhub.data.WatchEntry(key = "clip:${c.file.name}", kind = com.alyoushw.watchhub.data.WatchEntry.MOVIE, itemId = c.file.name, title = c.label),
+                            recordHistory = false,
+                        )
+                        com.alyoushw.watchhub.player.PlayerActivity.start(context, listOf(item), 0)
+                    }.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("▶", color = MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f)) {
+                    Text("⚽ ${c.label}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(clock(c.at), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = { c.file.delete(); java.io.File(c.file.parentFile, c.file.nameWithoutExtension + ".txt").delete(); clips = clips - c }) { Text("حذف", color = MaterialTheme.colorScheme.error) }
+            }
         }
     }
 }

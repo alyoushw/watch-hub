@@ -708,3 +708,23 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         }
     }
 }
+
+/**
+ * The stream of a match's carrying channel (e.g. «ثمانية 1») from your accounts, found through the same folder tree:
+ * the HD feed when there is one, else the last (lowest) quality. Used by the goal-clip recorder.
+ */
+internal suspend fun carrierStream(container: com.alyoushw.watchhub.AppContainer, carrier: String): Pair<XtreamItem, XtreamAccount>? {
+    val accounts = container.settings.xtreamAccounts.value.filter { it.isComplete } + FourU.account
+    val key = accountsKey(accounts)
+    val tree = folderCache?.takeIf { it.key == key }?.all
+        ?: withContext(Dispatchers.IO) { loadFolderDisk(container.liveFolderCache, key) }?.all
+        ?: runCatching { loadFolderTree(container.xtream, accounts, container.liveFolderCache)?.second }.getOrNull()
+        ?: return null
+    val num = numberOf(stripFeedPrefix(deSuper(carrier)))
+    val brand = canonicalBrand(carrier)
+    val node = tree.values.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == brand }
+        .maxByOrNull { n -> n.qualities.sumOf { it.hits.size } } ?: return null
+    val quality = node.qualities.firstOrNull { it.label.equals("HD", true) } ?: node.qualities.lastOrNull() ?: return null
+    val hit = quality.hits.firstOrNull { it.account.id != FourU.account.id } ?: return null
+    return hit.channel to hit.account
+}
