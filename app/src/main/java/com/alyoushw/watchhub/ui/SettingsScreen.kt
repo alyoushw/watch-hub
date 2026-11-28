@@ -197,7 +197,6 @@ private fun SettingsHome(onOpen: (SettingsPage) -> Unit, onOpenHistory: () -> Un
         SettingsRow("⬆️", "التحديثات وعن التطبيق", "النسخة ${com.alyoushw.watchhub.BuildConfig.VERSION_NAME}") { onOpen(SettingsPage.ABOUT) }
     }
     SettingsGroup {
-        SettingsRow("✨", "البحث الذكي بـ Claude", if (claudeKey.isNotBlank() && useClaude) "مفعّل" else "مطفي") { onOpen(SettingsPage.CLAUDE) }
         SettingsRow("⚽", "رابط كوره", android.net.Uri.parse(kora.ifBlank { KORA_HOME }).host.orEmpty()) { onOpen(SettingsPage.KORA) }
         SettingsRow("🏟️", "مبارياتي", "الدوريات والأندية المفضلة") { onOpen(SettingsPage.MATCHES) }
         SettingsRow("🧩", "تطبيقاتي الإضافية", if (apps.isEmpty()) "ما فيه" else "${apps.size} تطبيقات") { onOpen(SettingsPage.APPS) }

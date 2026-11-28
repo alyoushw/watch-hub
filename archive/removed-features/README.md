@@ -16,3 +16,9 @@ To bring it back: add the two dependency lines again and copy `ArabicTranslator.
 `app/src/main/java/com/alyoushw/watchhub/data/ArabicTranslator.kt` and `CaptionTranslator.kt`.
 
 This is also one revertable commit: `git revert <the slim commit>`.
+
+## Smart search with Claude (about 40% of the app's code)
+Removed from `app/build.gradle.kts`: `implementation(libs.anthropic.java)` (the library and what it pulls in: Jackson, kotlin-reflect).
+`ClaudeAssistant` is now an empty stand-in (search uses the offline parser), and its row in Settings is hidden.
+To bring it back: add the line again, copy `ClaudeAssistant.kt.txt` over `app/src/main/java/com/alyoushw/watchhub/data/ClaudeAssistant.kt`,
+and restore the `SettingsRow("✨", "البحث الذكي بـ Claude", ...)` line in `SettingsScreen.kt`.
