@@ -174,7 +174,7 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                 }
                 item {
                     Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("التفاصيل", "الفريقان", "الإحصائيات", "الأحداث", "التشكيلة", "لقطات").forEachIndexed { i, t ->
+                        listOf("التفاصيل", "الفريقان", "الإحصائيات", "الأحداث", "التشكيلة").forEachIndexed { i, t ->
                             Text(
                                 t, fontSize = 14.sp, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Medium,
                                 color = if (tab == i) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface,
@@ -193,11 +193,10 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                     else Text(if (loaded) "ما قدرنا نجيب الإحصائيات من المصدر." else "نجلب التفاصيل…", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else if (tab == 3) item {
-                    if (tifo?.events?.isNotEmpty() == true) TifoEventsPane(m, tifo!!) else if (x != null) EventsPane(m, x)
+                    if (tifo?.events?.isNotEmpty() == true) TifoEventsPane(m, tifo!!, x?.videos.orEmpty()) else if (x != null) EventsPane(m, x, x.videos)
                     else Text(if (loaded) "ما فيه أحداث بعد." else "نجلب التفاصيل…", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                else if (tab == 4) item { LineupsTab(m, tifo, x) }
-                else item { VideosPane(x, loaded) }
+                else item { LineupsTab(m, tifo, x) }
                 item {
                     // Tifo's terms: a visible link to the source next to its numbers.
                     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -240,8 +239,10 @@ private fun StatsPane(m: LiveMatch, d: MatchDetails) {
 }
 
 @Composable
-private fun EventsPane(m: LiveMatch, d: MatchDetails) {
+private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.watchhub.data.MatchVideo>) {
     if (d.events.isEmpty()) { Text("ما فيه أحداث بعد.", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant); return }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    SummaryButton(videos)
     Card2 {
         d.events.forEach { e ->
             val icon = when {
@@ -252,13 +253,15 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails) {
                 else -> "•"
             }
             val team = if (e.teamId == m.homeId) m.home else if (e.teamId == m.awayId) m.away else ""
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val clip = if (icon == "⚽") goalClip(videos, e.player, e.minute) else null
+            Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { playClip(context, clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(e.minute, Modifier.width(44.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
                 Column(Modifier.weight(1f)) {
                     Text(e.player.ifBlank { e.kind } + (e.other?.let { " ⇄ $it" } ?: ""), fontSize = 14.sp)
                     Text(e.kind + if (team.isNotBlank()) " · $team" else "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (clip != null) Text("▶ شاهد", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -435,13 +438,16 @@ private fun TifoStatsPane(t: TifoMatch) {
 }
 
 @Composable
-private fun TifoEventsPane(m: LiveMatch, t: TifoMatch) {
+private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw.watchhub.data.MatchVideo>) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    SummaryButton(videos)
     Card2 {
         t.events.forEach { e ->
             val icon = when {
                 e.type.startsWith("هدف") -> "⚽"; e.type == "بطاقة صفراء" -> "🟨"; e.type == "بطاقة حمراء" -> "🟥"; e.type == "تبديل" -> "🔁"; else -> "•"
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val clip = if (icon == "⚽") goalClip(videos, e.player, e.minute) else null
+            Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { playClip(context, clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(e.minute, Modifier.width(48.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
                 Column(Modifier.weight(1f)) {
@@ -451,6 +457,7 @@ private fun TifoEventsPane(m: LiveMatch, t: TifoMatch) {
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (clip != null) Text("▶ شاهد", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -518,38 +525,32 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
 }
 
 
-/** Goal clips and highlights from the match feed (the European leagues mostly; the Saudi league has none there). */
+
+/** The goal's own clip from the feed: its headline names the scorer («Iván Romero scores in the 42'») or the minute. */
+private fun goalClip(videos: List<com.alyoushw.watchhub.data.MatchVideo>, player: String, minute: String): com.alyoushw.watchhub.data.MatchVideo? {
+    fun plain(x: String) = java.text.Normalizer.normalize(x, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
+    val clips = videos.filter { !plain(it.title).contains("highlights") }
+    val surname = plain(player).split(Regex("[^a-z]+")).filter { it.length >= 3 }.lastOrNull()
+    val min = Regex("\\d+").find(minute)?.value
+    return clips.firstOrNull { surname != null && plain(it.title).contains(surname) }
+        ?: clips.firstOrNull { min != null && Regex("(?<!\\d)$min'").containsMatchIn(it.title) }
+}
+
+private fun playClip(context: android.content.Context, v: com.alyoushw.watchhub.data.MatchVideo) {
+    val item = com.alyoushw.watchhub.player.QueueItem(
+        v.urls,
+        com.alyoushw.watchhub.data.WatchEntry(key = "clip:" + v.urls.first().hashCode(), kind = com.alyoushw.watchhub.data.WatchEntry.MOVIE, itemId = "clip", title = v.title),
+        recordHistory = false,
+    )
+    com.alyoushw.watchhub.player.PlayerActivity.start(context, listOf(item), 0)
+}
+
+/** «▶ ملخص المباراة» above the timeline, when the feed has the match highlights. */
 @Composable
-private fun VideosPane(d: MatchDetails?, loaded: Boolean) {
+private fun SummaryButton(videos: List<com.alyoushw.watchhub.data.MatchVideo>) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val list = d?.videos.orEmpty()
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (list.isEmpty()) {
-            Text(if (!loaded) "نجلب اللقطات…" else "ما فيه لقطات لهذي المباراة من المصدر (تتوفر غالباً للدوريات الأوروبية، وتنزل بعد الهدف بدقايق).",
-                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        list.forEach { v ->
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer).focusFrame(RoundedCornerShape(14.dp))
-                    .clickable {
-                        val item = com.alyoushw.watchhub.player.QueueItem(
-                            v.urls,
-                            com.alyoushw.watchhub.data.WatchEntry(key = "clip:" + v.urls.first().hashCode(), kind = com.alyoushw.watchhub.data.WatchEntry.MOVIE, itemId = "clip", title = v.title),
-                            recordHistory = false,
-                        )
-                        com.alyoushw.watchhub.player.PlayerActivity.start(context, listOf(item), 0)
-                    }.padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(Modifier.width(120.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
-                    v.thumbnail?.let { coil.compose.AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
-                    Text("▶", color = Color.White, fontSize = 22.sp)
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(v.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 3)
-                    if (v.seconds > 0) Text("%d:%02d".format(v.seconds / 60, v.seconds % 60), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
+    val summary = videos.firstOrNull { it.title.contains("highlights", ignoreCase = true) } ?: return
+    androidx.compose.material3.OutlinedButton(onClick = { playClip(context, summary) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusFrame()) {
+        Text("▶ ملخص المباراة", fontWeight = FontWeight.Bold)
     }
 }
