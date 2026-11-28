@@ -142,6 +142,9 @@ private val SleepChoices = listOf(15, 30, 45, 60, 90, -1)
 private data class Indicator(val icon: ImageVector, val text: String, val level: Float? = null)
 
 @OptIn(UnstableApi::class)
+/** Lets the activity (key events, media session) reach the player screen's media-key actions. */
+object PlayerKeyBridge { @Volatile var handler: ((Int) -> Boolean)? = null }
+
 @Composable
 fun PlayerScreen(
     player: ExoPlayer,
@@ -439,6 +442,24 @@ fun PlayerScreen(
         val level = (v.coerceIn(0f, 1f) * maxVolume).toInt()
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0)
         flash(Indicator(PlayerIcons.Volume, "الصوت ${level * 100 / maxVolume}%", level.toFloat() / maxVolume))
+    }
+
+    // Media keys (the car's steering-wheel buttons, a headset, the remote): the same actions whether the key reaches the screen
+    // or only the media session. Next/previous switch the channel (live) or the episode.
+    val mediaKey: (Int) -> Boolean = { code ->
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> { poke(); togglePlay(); true }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { poke(); seekBy(30_000); true }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> { poke(); seekBy(-30_000); true }
+            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> { poke(); if (live) switchChannel(true) else if (session.hasNext) onNext(); true }
+            KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { poke(); if (live) switchChannel(false) else if (session.hasPrevious) onPrevious(); true }
+            else -> false
+        }
+    }
+    val latestMediaKey by androidx.compose.runtime.rememberUpdatedState(mediaKey)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        PlayerKeyBridge.handler = { c -> latestMediaKey(c) }
+        onDispose { PlayerKeyBridge.handler = null }
     }
 
     // Player UI is laid out left to right (timeline, gestures), with Arabic text inside.

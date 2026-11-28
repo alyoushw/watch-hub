@@ -178,6 +178,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        startMediaSession()
         queue = PlayerQueue.items
         position = PlayerQueue.index.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
         if (queue.isEmpty()) {
@@ -859,6 +860,46 @@ class PlayerActivity : ComponentActivity() {
         history.save(saved, important)
     }
 
+    // Media keys (steering wheel, headset) reach the player here even when no control on the screen has focus.
+    private var mediaKeyDown = false
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val code = event.keyCode
+        val media = code == android.view.KeyEvent.KEYCODE_MEDIA_NEXT || code == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS ||
+            code == android.view.KeyEvent.KEYCODE_CHANNEL_UP || code == android.view.KeyEvent.KEYCODE_CHANNEL_DOWN ||
+            code == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == android.view.KeyEvent.KEYCODE_MEDIA_PLAY ||
+            code == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE || code == android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
+            code == android.view.KeyEvent.KEYCODE_MEDIA_REWIND
+        if (media) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount == 0 && PlayerKeyBridge.handler?.invoke(code) == true) { mediaKeyDown = true; return true }
+            } else if (mediaKeyDown) { mediaKeyDown = false; return true }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    // A media session, so the system sends the car's next/previous/play buttons here (the player is what is playing).
+    private var mediaSession: android.media.session.MediaSession? = null
+    private fun startMediaSession() {
+        runCatching {
+            val s = android.media.session.MediaSession(this, "WatchHubPlayer")
+            s.setCallback(object : android.media.session.MediaSession.Callback() {
+                override fun onSkipToNext() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_NEXT) }
+                override fun onSkipToPrevious() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
+                override fun onPlay() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
+                override fun onPause() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
+                override fun onFastForward() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) }
+                override fun onRewind() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_REWIND) }
+            })
+            val actions = android.media.session.PlaybackState.ACTION_PLAY or android.media.session.PlaybackState.ACTION_PAUSE or
+                android.media.session.PlaybackState.ACTION_PLAY_PAUSE or android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT or
+                android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS or android.media.session.PlaybackState.ACTION_FAST_FORWARD or
+                android.media.session.PlaybackState.ACTION_REWIND
+            s.setPlaybackState(android.media.session.PlaybackState.Builder().setActions(actions).setState(android.media.session.PlaybackState.STATE_PLAYING, 0, 1f).build())
+            s.isActive = true
+            mediaSession = s
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         stoppedSourcePosition?.let { position -> stoppedSourcePosition = null; setMedia(position) }
@@ -885,6 +926,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         phoneCast?.close()
+        runCatching { mediaSession?.release() }
         resolveJob?.cancel()
         if (::player.isInitialized) player.release()
         activeSourceUri?.let(container.playbackEngines::release)
