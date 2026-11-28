@@ -115,6 +115,18 @@ class WatchHubApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // The slim build has no torrents or translation: free what they left on the phone (torrent pieces, language packs,
+        // the trial goal recordings), once and quietly.
+        Thread {
+            runCatching {
+                File(filesDir, "source-torrents").deleteRecursively()
+                File(filesDir, "goal-clips").deleteRecursively()
+                cacheDir.listFiles { f -> f.name.startsWith("rec-") }?.forEach { it.deleteRecursively() }
+                listOf(filesDir, noBackupFilesDir).forEach { dir ->
+                    dir.listFiles { f -> f.isDirectory && (f.name.contains("mlkit", true) || f.name.contains("translate", true)) }?.forEach { it.deleteRecursively() }
+                }
+            }
+        }.start()
         // A crash leaves its reason in a file; the next start shows it (see CrashNotice).
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
