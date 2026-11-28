@@ -1054,7 +1054,10 @@ fun ContinueWatchingRow(
             items(list, key = { it.key }) { e ->
                 val shape = RoundedCornerShape(12.dp)
                 val resume = {
-                    if (e.sourceRef != null || e.fourURef != null) {
+                    if (e.sourceRef?.providerId == "tuktuk") {
+                        // A TukTuk link cannot be reopened later: open the title's page to pick the server again (the position resumes).
+                        openPlatformPage(e)
+                    } else if (e.sourceRef != null || e.fourURef != null) {
                         if (e.finished) openPlatformPage(e)
                         else PlayerActivity.start(context, listOf(com.alyoushw.watchhub.player.QueueItem(emptyList(), e)), 0)
                     } else if (e.animeRef != null) {

@@ -333,10 +333,11 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
             if (videos.isNotEmpty()) item { Text("سيرفرات المشاهدة الشغالة", style = MaterialTheme.typography.titleMedium) }
             items(videos, key = { it.stream.url }) { v ->
                 Button(onClick = {
-                    val item = QueueItem(listOf(v.stream.url), WatchEntry(
-                        key = "web-session:${java.util.UUID.randomUUID()}", kind = if (series) WatchEntry.EPISODE else WatchEntry.MOVIE,
-                        itemId = "tuktuk", title = lookup.title, accountId = "web"),
-                        mimeType = v.stream.mimeType, httpHeaders = v.stream.headers, recordHistory = false)
+                    // Saved in «تابع المشاهدة» under the episode's own stable key (not the temporary link), so it shows there with its
+                    // progress; tapping it opens the title's page to pick TukTuk again, and the position resumes by that key.
+                    val ref = com.alyoushw.watchhub.data.WatchSourceRef("tuktuk", query.tmdbId.toString(), query, "tuktuk", "TukTuk")
+                    val item = QueueItem(listOf(v.stream.url), sourceEntry(lookup, ref),
+                        mimeType = v.stream.mimeType, httpHeaders = v.stream.headers)
                     PlayerActivity.start(context, listOf(item), 0)
                 }, modifier = Modifier.fillMaxWidth().focusFrame()) {
                     Text("TukTuk · ${v.server} · ${v.stream.transport.name}")

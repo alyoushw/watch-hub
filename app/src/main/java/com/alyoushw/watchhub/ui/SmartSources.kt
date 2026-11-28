@@ -261,13 +261,10 @@ internal fun sourceEntry(lookup: SourceLookup, ref: WatchSourceRef): WatchEntry 
 fun SourceSettingsSection() {
     val settings = appContainer().settings
     val saved by settings.sourceCatalogue.collectAsStateWithLifecycle()
-    val indexed by settings.torrentIndexEnabled.collectAsStateWithLifecycle()
     var url by remember(saved) { mutableStateOf(saved) }
     var message by remember { mutableStateOf<String?>(null) }
     SectionTitle("مصادر المشاهدة")
-    Text("ابحث عن العمل ثم افتح «تشغيل تورنت» للمواسم والحلقات واختيار المصدر. البحث في Internet Archive للأفلام تلقائي؛ الكتالوج الإضافي اختياري.", style = MaterialTheme.typography.bodySmall)
-    FilterChip(selected = indexed, onClick = { settings.setTorrentIndexEnabled(!indexed) },
-        label = { Text("البحث التلقائي في The Pirate Bay") }, modifier = Modifier.focusFrame())
+    Text("ابحث عن العمل ثم افتح «المشاهدة» للمواسم والحلقات واختيار المصدر. البحث في Internet Archive للأفلام تلقائي؛ الكتالوج الإضافي اختياري.", style = MaterialTheme.typography.bodySmall)
     OutlinedTextField(url, { url = it; message = null }, label = { Text("كتالوج إضافي اختياري") }, singleLine = true,
         modifier = Modifier.fillMaxWidth().tvTextField(), keyboardOptions = tvKeyboard())
     Button(onClick = { settings.setSourceCatalogue(url); message = "حُفظ الكتالوج" }, modifier = Modifier.focusFrame()) { Text("حفظ المصادر") }

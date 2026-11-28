@@ -434,7 +434,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun setMedia(startAt: Long) {
-        val sourceRef = entry?.sourceRef
+        // TukTuk plays a link already found in the page, so there is nothing to resolve again.
+        val sourceRef = entry?.sourceRef?.takeIf { it.providerId != "tuktuk" }
         if (sourceRef != null) {
             resolveJob?.cancel()
             session.preparingSource = true

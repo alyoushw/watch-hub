@@ -69,6 +69,10 @@ class MainActivity : ComponentActivity() {
                 android.widget.Toast.makeText(this, "هذا العمل لم يعد ضمن متابعة المشاهدة", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
+            if (e.sourceRef?.providerId == "tuktuk") {
+                android.widget.Toast.makeText(this, "افتح صفحة العمل واختر توك توك لتكمل", android.widget.Toast.LENGTH_LONG).show()
+                return
+            }
             val sourced = e.animeRef != null || e.sourceRef != null || e.fourURef != null
             if (!sourced && container.settings.xtreamAccount(e.accountId)?.isComplete != true) {
                 android.widget.Toast.makeText(this, "أضف حساب المشاهدة من الإعدادات أولاً", android.widget.Toast.LENGTH_LONG).show()
