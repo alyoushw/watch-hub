@@ -49,7 +49,7 @@ fun DetailInfo.sourceLookup(): SourceLookup {
 }
 
 @Composable
-fun SourceWatchButton(lookup: SourceLookup, onOpen: (SourceLookup) -> Unit, modifier: Modifier = Modifier, label: String = "تشغيل تورنت") {
+fun SourceWatchButton(lookup: SourceLookup, onOpen: (SourceLookup) -> Unit, modifier: Modifier = Modifier, label: String) {
     Button(onClick = { onOpen(lookup) },
         colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
         modifier = modifier.height(44.dp).focusFrame()) {
