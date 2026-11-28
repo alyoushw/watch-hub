@@ -863,6 +863,7 @@ class PlayerActivity : ComponentActivity() {
 
     // Media keys (steering wheel, headset) reach the player here even when no control on the screen has focus.
     private var mediaKeyDown = false
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         val code = event.keyCode
         val media = code == android.view.KeyEvent.KEYCODE_MEDIA_NEXT || code == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS ||
