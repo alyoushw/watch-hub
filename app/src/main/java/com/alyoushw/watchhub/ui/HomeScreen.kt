@@ -426,6 +426,9 @@ fun HomeScreen(
     // «مباريات»: the matches, tables and clubs tab (full page, like «مباشر»).
     var matchesTab by rememberSaveable { mutableStateOf(false) }
     androidx.activity.compose.BackHandler(enabled = matchesTab) { matchesTab = false }
+    // A match reminder was tapped: show the matches tab (its page opens from there).
+    val openMatchReq by container.openMatch.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(openMatchReq) { if (openMatchReq != null) { matchesTab = true; live = false } }
     // «مباشر» takes the whole screen (no bottom bar); Back returns to the series tab.
     LaunchedEffect(live) { onLiveChange(live) }
     androidx.activity.compose.BackHandler(enabled = live) { live = false }

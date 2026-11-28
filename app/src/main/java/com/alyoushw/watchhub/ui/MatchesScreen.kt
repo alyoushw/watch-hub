@@ -151,6 +151,14 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
         }
     }
 
+    // A tapped match reminder opens that match's page directly.
+    val request by container.openMatch.collectAsStateWithLifecycle()
+    LaunchedEffect(request, all) {
+        val req = request ?: return@LaunchedEffect
+        val list = all ?: return@LaunchedEffect
+        list.firstOrNull { it.id == req.substringAfter('|') }?.let { detailMatch = it }
+        container.openMatch.value = null
+    }
     openMatch?.let { MatchSourcesDialog(it) { openMatch = null } }
     detailMatch?.let { m -> MatchDetailsDialog(m, onSources = { openMatch = m }, onClub = openClub) { detailMatch = null } }
     club?.let { ClubDialog(it, favTeams, all.orEmpty(), onOpenMatch = { m -> openMatch = m }, onOpenDetails = { m -> detailMatch = m }, onOpenClub = openClub) { club = null } }

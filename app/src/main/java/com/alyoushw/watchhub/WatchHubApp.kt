@@ -25,6 +25,8 @@ class AppContainer(context: Context) {
     val openAdmin = kotlinx.coroutines.flow.MutableStateFlow(false)
     // «⚙ مبارياتي» in the matches tab: open that settings page.
     val openMatchSettings = kotlinx.coroutines.flow.MutableStateFlow(false)
+    // A tap on a match reminder: open that match's page ("<league slug>|<match id>").
+    val openMatch = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val watchNextRequest = kotlinx.coroutines.flow.MutableStateFlow<Pair<MediaType, Int>?>(null)
     // Saudi Arabia always: the region choice was removed from Settings.
     val settings = SettingsStore(context).also { if (it.region.value != "SA") it.setRegion("SA") }

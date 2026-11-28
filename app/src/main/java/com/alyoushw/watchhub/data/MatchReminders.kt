@@ -48,6 +48,7 @@ import java.util.concurrent.TimeUnit
  */
 object MatchReminders {
     private const val TAG = "match-remind"
+    const val ACTION_OPEN_MATCH = "com.alyoushw.watchhub.OPEN_MATCH"
     private fun prefs(c: Context) = c.getSharedPreferences("match_remind", Context.MODE_PRIVATE)
 
     fun enabled(c: Context) = prefs(c).getBoolean("on", false)
@@ -140,12 +141,12 @@ object MatchReminders {
         return bmp
     }
 
-    suspend fun notify(c: Context, id: String, home: String, away: String, homeLogo: String?, awayLogo: String?, league: String, startMs: Long, kind: Int) {
+    suspend fun notify(c: Context, id: String, slug: String, home: String, away: String, homeLogo: String?, awayLogo: String?, league: String, startMs: Long, kind: Int) {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val chan = ensureChannel(c)
         val pic = runCatching { cover(home, away, homeLogo, awayLogo, league, startMs) }.getOrNull()
         val title = if (kind == 15) "⏰ $home × $away بعد ربع ساعة" else "⚽ بدأت الآن: $home × $away"
-        val open = PendingIntent.getActivity(c, id.hashCode(), Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open = PendingIntent.getActivity(c, ("mr$id").hashCode(), Intent(c, MainActivity::class.java).setAction(ACTION_OPEN_MATCH).putExtra("slug", slug).putExtra("id", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val b = NotificationCompat.Builder(c, chan)
             .setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText("$league · ${clock(startMs)}")
             .setPriority(NotificationCompat.PRIORITY_HIGH).setCategory(NotificationCompat.CATEGORY_EVENT).setContentIntent(open).setAutoCancel(true)
@@ -178,7 +179,7 @@ class MatchRemindScanWorker(context: Context, params: WorkerParameters) : Corout
                 if (!on) continue
                 val delay = m.startMs - (if (kind == 15) 15 * 60_000L else 0L) - now
                 if (delay < -2 * 60_000L) continue
-                val data = Data.Builder().putString("id", m.id).putString("home", m.home).putString("away", m.away).putString("hl", m.homeLogo).putString("al", m.awayLogo)
+                val data = Data.Builder().putString("id", m.id).putString("slug", m.leagueSlug).putString("home", m.home).putString("away", m.away).putString("hl", m.homeLogo).putString("al", m.awayLogo)
                     .putString("league", m.league).putLong("start", m.startMs).putInt("kind", kind).build()
                 wm.enqueueUniqueWork("mr-${m.id}-$kind", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<MatchRemindWorker>().setInitialDelay(delay.coerceAtLeast(0), TimeUnit.MILLISECONDS).addTag("match-remind").setInputData(data).build())
             }
@@ -192,7 +193,7 @@ class MatchRemindWorker(context: Context, params: WorkerParameters) : CoroutineW
         val d = inputData
         if (!MatchReminders.enabled(applicationContext)) return Result.success()
         MatchReminders.notify(
-            applicationContext, d.getString("id").orEmpty(), d.getString("home").orEmpty(), d.getString("away").orEmpty(),
+            applicationContext, d.getString("id").orEmpty(), d.getString("slug").orEmpty(), d.getString("home").orEmpty(), d.getString("away").orEmpty(),
             d.getString("hl"), d.getString("al"), d.getString("league").orEmpty(), d.getLong("start", 0), d.getInt("kind", 0),
         )
         return Result.success()

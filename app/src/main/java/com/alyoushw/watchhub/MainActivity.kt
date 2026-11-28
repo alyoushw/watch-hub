@@ -45,6 +45,12 @@ class MainActivity : ComponentActivity() {
             (application as WatchHubApp).container.openAdmin.value = true
             return
         }
+        // A match reminder was tapped: open that match's page.
+        if (intent?.action == com.alyoushw.watchhub.data.MatchReminders.ACTION_OPEN_MATCH) {
+            val slug = intent.getStringExtra("slug").orEmpty(); val id = intent.getStringExtra("id").orEmpty()
+            if (id.isNotBlank()) (application as WatchHubApp).container.openMatch.value = "$slug|$id"
+            return
+        }
         // A programme reminder was tapped: open its channel.
         if (intent?.action == com.alyoushw.watchhub.data.Reminders.ACTION_PLAY_LIVE) {
             val container = (application as WatchHubApp).container
