@@ -72,6 +72,10 @@ data class MatchVideo(
     val at: Long? = null,
     /** "goal", "summary" or "full" for clips from the video list. */
     val kind: String = "",
+    /** For a goal post: the side that scored ("home" / "away"), when the post says it. */
+    val team: String = "",
+    /** The commentator named in the post («بصوت معلّق ثمانية …»). */
+    val commentator: String? = null,
 )
 
 data class Leader(val player: String, val teamId: String, val value: Int)

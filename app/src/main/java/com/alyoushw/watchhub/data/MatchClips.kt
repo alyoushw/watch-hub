@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 object MatchClips {
     private const val SERVER = "https://watch-hub-ddfg.onrender.com"
     private val http = OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build()
-    private class Item(val id: String, val platform: String, val kind: String, val title: String, val thumb: String?, val slug: String, val home: String, val away: String, val at: Long?, val date: String?)
+    private class Item(val id: String, val platform: String, val kind: String, val title: String, val thumb: String?, val slug: String, val home: String, val away: String, val at: Long?, val date: String?, val team: String, val commentator: String?)
     @Volatile private var cache: Pair<Long, List<Item>>? = null
 
     private suspend fun items(): List<Item> {
@@ -29,7 +29,8 @@ object MatchClips {
                         val o = a.optJSONObject(i) ?: return@mapNotNull null
                         Item(o.optString("id"), o.optString("platform"), o.optString("kind"), o.optString("title"),
                             o.optString("thumb").takeIf { it.isNotBlank() && it != "null" }, o.optString("slug"), o.optString("home"), o.optString("away"),
-                            if (o.isNull("at")) null else o.optLong("at"), if (o.isNull("date")) null else o.optString("date"))
+                            if (o.isNull("at")) null else o.optLong("at"), if (o.isNull("date")) null else o.optString("date"),
+                            o.optString("team"), if (o.isNull("commentator")) null else o.optString("commentator").takeIf { it.isNotBlank() })
                     }
                 }
             }.getOrNull()
@@ -63,5 +64,5 @@ object MatchClips {
     }.sortedBy { it.at ?: Long.MAX_VALUE }
         // beIN sometimes posts the same goal twice («…الرابع القادسية» / «…الرابع للقادسية»): keep the first.
         .distinctBy { c -> if (c.kind == "goal") "g:" + ar(c.title).replace("ل", "").take(14) else c.platform + c.id }
-        .map { c -> MatchVideo(c.title, c.thumb, emptyList(), 0, embed = c.platform + ":" + c.id, at = c.at, kind = c.kind) }
+        .map { c -> MatchVideo(c.title, c.thumb, emptyList(), 0, embed = c.platform + ":" + c.id, at = c.at, kind = c.kind, team = c.team, commentator = c.commentator) }
 }

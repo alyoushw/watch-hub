@@ -248,13 +248,84 @@ async function tvDay(url: URL): Promise<Response> {
 
 
 // ---- Goal clips and match summaries (korascore.net's video list: beIN's own clips on X, official YouTube summaries) ----
-type ClipItem = { id: string; platform: "x" | "yt"; kind: string; title: string; thumb: string | null; slug: string; home: string; away: string; at: number | null; date: string | null };
+type ClipItem = { id: string; platform: "x" | "yt"; kind: string; title: string; thumb: string | null; slug: string; home: string; away: string; at: number | null; date: string | null; source?: string; team?: string; commentator?: string | null };
 let clipsCache: { at: number; items: ClipItem[] } | null = null;
 // The older pages (about two weeks back) change slowly: read them every 30 minutes.
 let clipsOld: { at: number; pages: string[] } | null = null;
+
+// ---- Thmanyah's own goal clips (its official X posts, found through btolat's Saudi league video list) and its YouTube summaries.
+// Only official posts are used, shown in X's / YouTube's own player (sharing an official post is what Thmanyah's content guide
+// allows); nothing is downloaded.
+const thmPage = new Map<string, { tweet: string | null; yt: string | null }>();   // btolat video id -> what it embeds
+const thmTweet = new Map<string, { user: string; text: string; at: number } | null>();
+let thmCache: { at: number; items: ClipItem[] } | null = null;
+const UA_HDR = { "user-agent": "WatchHub/1.0 (personal app; cached 75 s)", "accept-language": "ar" };
+function arn(s: string) { return s.replace(/ـ/g, "").replace(/[\u064B-\u0652]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه"); }
+function clubKey(s: string) { return arn(s).trim().replace(/^ال/, ""); }
+/** Which club scored, from the post's words: the conceding club follows «شباك» / «مرمى»; the first other club named scored. */
+function scorerSide(text: string, home: string, away: string): string {
+  const t = arn(text.replace(/#\S+/g, " ")).replace(/(شباك|مرمى|مرمي)\s+\S+/g, " ");
+  const h = clubKey(home), a = clubKey(away);
+  const ih = h.length > 2 ? t.indexOf(h) : -1, ia = a.length > 2 ? t.indexOf(a) : -1;
+  if (ih < 0 && ia < 0) return "";
+  if (ia < 0 || (ih >= 0 && ih < ia)) return "home";
+  return "away";
+}
+async function thmanyahItems(): Promise<ClipItem[]> {
+  if (thmCache && Date.now() - thmCache.at < 75_000) return thmCache.items;
+  const items: ClipItem[] = [];
+  try {
+    const list = await fetch("https://www.btolat.com/league/videos/1368/saudi-professional-league", { headers: UA_HDR }).then((r) => r.ok ? r.text() : "");
+    const cards = [...list.matchAll(/<a href='\/video\/(\d+)'>[\s\S]*?<h3>([^<]*)<\/h3>/g)].map((m) => ({ id: m[1], title: m[2].trim() }));
+    let fetched = 0;
+    for (const c of cards) {
+      if (!thmPage.has(c.id) && fetched < 12) {
+        fetched++;
+        const page = await fetch("https://www.btolat.com/video/" + c.id, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+        thmPage.set(c.id, { tweet: (page.match(/Tweet\.html\?id=(\d+)/) || [])[1] || null, yt: (page.match(/youtube\.com\/embed\/([A-Za-z0-9_-]{11})/) || [])[1] || null });
+      }
+      const e = thmPage.get(c.id); if (!e?.tweet) continue;
+      if (!thmTweet.has(e.tweet)) {
+        // X's public embed data for one post (what the official embed reads): who posted it, its words, when.
+        const j = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${e.tweet}&lang=ar&token=4`, { headers: UA_HDR }).then((r) => r.ok ? r.json() : null).catch(() => null);
+        thmTweet.set(e.tweet, j ? { user: String(j.user?.screen_name || ""), text: String(j.text || ""), at: Date.parse(j.created_at) } : null);
+      }
+    }
+    const seen = new Set<string>();
+    for (const [, e] of thmPage) {
+      if (!e.tweet || seen.has(e.tweet)) continue; seen.add(e.tweet);
+      const tw = thmTweet.get(e.tweet); if (!tw || tw.user.toLowerCase() !== "thmanyahsports") continue;
+      const tag = (tw.text.match(/#([^\s#_]+)_([^\s#]+)/) || []);
+      const home = tag[1] || "", away = (tag[2] || "").replace(/[\u2066-\u2069]/g, "");
+      const plain = arn(tw.text);
+      const cancelled = /الغاء|ملغي|يلغي|الفار|VAR/i.test(plain) && !/يحتسب|احتسب/.test(plain);
+      // A goal post says it scored; a near miss (the bar, the post) without a goal is not one; a goal ruled out by VAR is not one.
+      const scored = /هدف|اهداف|يسجل|سجل|يمنح|يعدل|يعزز/.test(plain);
+      const nearMiss = /العارضه|القائم/.test(plain) && !/يسجل|سجل|هدف/.test(plain);
+      const kind = !cancelled && scored && !nearMiss ? "goal" : "other";
+      const com = (tw.text.match(/بصوت\s+معلّ?ق\s*«?ثمانية»?\s+([^@\n\u2066]+)/) || [])[1]?.trim() || null;
+      items.push({ id: e.tweet, platform: "x", kind, title: tw.text.split("\n")[0].trim(), thumb: null, slug: "", home, away, at: tw.at,
+        date: new Date(tw.at + 3 * 3600_000).toISOString().slice(0, 10), source: "thmanyah", team: kind === "goal" ? scorerSide(tw.text, home, away) : "", commentator: com });
+    }
+    // Thmanyah's YouTube: «أهداف المباراة: الأهلي ضد التعاون 3-1» / «ملخص المباراة: …» shortly after the match.
+    const feed = await fetch("https://www.youtube.com/feeds/videos.xml?channel_id=UCj-2hfXdYPPNcLqcBeW3y8g", { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    for (const m of feed.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
+      const title = ((m[1].match(/<title>([^<]*)<\/title>/) || [])[1] || "").replace(/&amp;/g, "&");
+      const t = title.match(/^(أهداف|ملخص) المباراة:\s*(.+?)\s+ضد\s+(.+?)\s+\d+\s*-\s*\d+/);
+      if (!t) continue;
+      const vid = (m[1].match(/<yt:videoId>([^<]+)</) || [])[1]; const pub = Date.parse((m[1].match(/<published>([^<]+)</) || [])[1] || "");
+      if (!vid) continue;
+      items.push({ id: vid, platform: "yt", kind: t[1] === "أهداف" ? "summary" : "summary2", title, thumb: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`, slug: "", home: t[2], away: t[3], at: null,
+        date: isNaN(pub) ? null : new Date(pub + 3 * 3600_000).toISOString().slice(0, 10), source: "thmanyah" });
+    }
+    thmCache = { at: Date.now(), items };
+  } catch (_e) { return thmCache?.items ?? []; }
+  return items;
+}
+
 async function clipsList(): Promise<Response> {
   const hdr = { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" };
-  if (clipsCache && Date.now() - clipsCache.at < 90_000) return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, items: clipsCache.items }), { headers: hdr });
+  if (clipsCache && Date.now() - clipsCache.at < 75_000) return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, items: clipsCache.items }), { headers: hdr });
   try {
     const get = (p: string) => fetch("https://korascore.net/videos/" + p, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 90 s)", "accept-language": "ar" } }).then((r) => r.ok ? r.text() : "").catch(() => "");
     const fresh = await Promise.all(["", "page/2/", "page/3/"].map(get));
@@ -294,6 +365,7 @@ async function clipsList(): Promise<Response> {
         items.push({ id, platform: x ? "x" : "yt", kind, title, thumb, slug: slug.replace(/-(goal|highlights|full-match)$/, ""), home: alts[0] || "", away: alts[1] || "", at, date });
       }
     }
+    items.push(...await thmanyahItems().catch(() => [] as ClipItem[]));
     if (!items.length) throw new Error("no clips parsed");
     clipsCache = { at: Date.now(), items };
     return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, items }), { headers: hdr });
