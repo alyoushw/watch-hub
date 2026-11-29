@@ -2,8 +2,6 @@ package com.alyoushw.watchhub
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.compose.foundation.layout.fillMaxSize
-import com.alyoushw.watchhub.ui.steeringKeys
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,11 +24,29 @@ class MainActivity : ComponentActivity() {
                 ) {
                     // TV: the keyboard opens only after OK on a text box, not when the remote lands on it.
                     com.alyoushw.watchhub.ui.TvKeyboardGate {
-                        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().steeringKeys()) { WatchHubRoot() }
+                        WatchHubRoot()
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Car steering-wheel buttons arrive as media keys: «next»/«previous» move to the next/previous control (like Tab), and
+     * play-pause presses the focused one (like OK). Nothing here takes focus, so the TV remote moves exactly as before.
+     */
+    @android.annotation.SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val mapped = when (event.keyCode) {
+            android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> android.view.KeyEvent.KEYCODE_TAB to 0
+            android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> android.view.KeyEvent.KEYCODE_TAB to android.view.KeyEvent.META_SHIFT_ON
+            android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, android.view.KeyEvent.KEYCODE_HEADSETHOOK -> android.view.KeyEvent.KEYCODE_DPAD_CENTER to 0
+            else -> null
+        }
+        if (mapped != null) {
+            return super.dispatchKeyEvent(android.view.KeyEvent(event.downTime, event.eventTime, event.action, mapped.first, event.repeatCount, mapped.second))
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {

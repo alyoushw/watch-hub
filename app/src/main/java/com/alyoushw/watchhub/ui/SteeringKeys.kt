@@ -1,14 +1,9 @@
 package com.alyoushw.watchhub.ui
 
 import android.view.KeyEvent
-import androidx.compose.foundation.focusable
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -24,10 +19,8 @@ import androidx.compose.ui.platform.LocalView
 fun Modifier.steeringKeys(): Modifier {
     val focus = LocalFocusManager.current
     val view = LocalView.current
-    val fr = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+    // Never takes focus itself: a focusable wrapper here broke moving with the TV remote.
     return this
-        .focusRequester(fr)
         .onPreviewKeyEvent { e ->
             val code = e.nativeKeyEvent.keyCode
             val down = e.type == KeyEventType.KeyDown
@@ -44,5 +37,4 @@ fun Modifier.steeringKeys(): Modifier {
                 else -> false
             }
         }
-        .focusable()
 }
