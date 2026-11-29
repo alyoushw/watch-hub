@@ -204,7 +204,7 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                     // The commentator Thmanyah names in its own goal posts, when the other sources have none for it.
                     val fromPost = webClips.firstNotNullOfOrNull { it.commentator }
                     val all = if (fromPost != null && chans.none { it.commentator.contains(fromPost) || fromPost.contains(it.commentator.ifBlank { "\u0000" }) }) chans + TChannel("ثمانية", fromPost, "من منشور ثمانية") else chans
-                    InfoPane(m, x, tifo, all, tifoChecked)
+                    InfoPane(m, x, tifo, all, tifoChecked) { onLeague(m.leagueSlug) }
                 }
                 else if (tab == 1) item { TeamsPane(m, x, homeRow, awayRow, homeLast, awayLast, onClub, tifo) }
                 else if (tab == 2) item {
@@ -316,7 +316,7 @@ private fun PlayerLine(number: String, name: String, pos: String) {
 }
 
 @Composable
-private fun InfoPane(m: LiveMatch, d: MatchDetails?, t: TifoMatch?, chans: List<TChannel>, checked: Boolean) {
+private fun InfoPane(m: LiveMatch, d: MatchDetails?, t: TifoMatch?, chans: List<TChannel>, checked: Boolean, onLeague: () -> Unit) {
     val date = java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", java.util.Locale("ar")).format(java.time.Instant.ofEpochMilli(m.startMs).atZone(java.time.ZoneId.systemDefault()))
     Card2 {
         listOfNotNull(
@@ -324,9 +324,11 @@ private fun InfoPane(m: LiveMatch, d: MatchDetails?, t: TifoMatch?, chans: List<
             "الساعة" to clock(m.startMs), "الملعب" to (t?.venue ?: t?.id?.let { TifoApi.venues[it] } ?: d?.venue ?: "—"),
             t?.referee?.let { "الحكم" to it }, (t?.attendance ?: d?.attendance?.toIntOrNull())?.let { "الحضور" to it.toString() },
         ).forEach { (k, v) ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            // «البطولة» opens the league's page, like the league name anywhere else.
+            val isLeague = k == "البطولة"
+            Row(Modifier.fillMaxWidth().then(if (isLeague) Modifier.focusFrame(RoundedCornerShape(8.dp)).clickable(onClick = onLeague) else Modifier), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(k, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(v, fontWeight = FontWeight.Bold, fontSize = 14.sp, textAlign = TextAlign.End, modifier = Modifier.weight(1f).padding(start = 12.dp))
+                Text(if (isLeague) "$v ‹" else v, fontWeight = FontWeight.Bold, fontSize = 14.sp, textAlign = TextAlign.End, color = if (isLeague) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f).padding(start = 12.dp))
             }
         }
     }

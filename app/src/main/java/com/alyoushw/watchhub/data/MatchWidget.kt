@@ -136,11 +136,14 @@ object MatchWidget {
         class Row(val right: String, val rightLogo: String?, val mid: String, val left: String, val leftLogo: String?, val midAccent: Boolean, val open: Intent?)
         val rows = ArrayList<Row>()
         var title: String
+        var leagueOpen: Intent? = null
         var empty = "ما فيه مباريات."
         if (content == "table") {
             val slug = league(c)
             val info = ScoresApi.league(slug)
             title = "جدول " + (info?.name ?: "الدوري")
+            // The table opens the league's page in the app.
+            leagueOpen = Intent(c, MainActivity::class.java).setAction(MatchReminders.ACTION_OPEN_MATCH).putExtra("slug", slug).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             val table = runCatching { ScoresApi.standings(slug) }.getOrDefault(emptyList())
             // Your club stays in view: the top rows, and yours if it is lower down.
             val mine = table.filter { it.teamId in favIds }
@@ -175,6 +178,7 @@ object MatchWidget {
             }
         }
         v.setTextViewText(R.id.w_title, title)
+        leagueOpen?.let { v.setOnClickPendingIntent(R.id.w_title, PendingIntent.getActivity(c, 7003, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)) }
         v.setViewVisibility(R.id.w_empty, if (rows.isEmpty()) View.VISIBLE else View.GONE)
         v.setTextViewText(R.id.w_empty, empty)
         rows.take(8).forEachIndexed { i, r ->
@@ -185,7 +189,7 @@ object MatchWidget {
             val hb = logo(r.rightLogo); val ab = logo(r.leftLogo)
             if (hb != null) { v.setImageViewBitmap(hLogoIds[i], hb); v.setViewVisibility(hLogoIds[i], View.VISIBLE) } else v.setViewVisibility(hLogoIds[i], if (r.rightLogo == null) View.GONE else View.INVISIBLE)
             if (ab != null) { v.setImageViewBitmap(aLogoIds[i], ab); v.setViewVisibility(aLogoIds[i], View.VISIBLE) } else v.setViewVisibility(aLogoIds[i], if (r.leftLogo == null) View.GONE else View.INVISIBLE)
-            val open = r.open ?: Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val open = r.open ?: leagueOpen ?: Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             v.setOnClickPendingIntent(rowIds[i], PendingIntent.getActivity(c, 7100 + i, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         }
         AppWidgetManager.getInstance(c).updateAppWidget(ids, v)

@@ -160,6 +160,8 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     val request by container.openMatch.collectAsStateWithLifecycle()
     LaunchedEffect(request, all) {
         val req = request ?: return@LaunchedEffect
+        // «L:slug» (the widget's league table): open that league's page.
+        if (req.startsWith("L:")) { leaguePage = req.removePrefix("L:"); container.openMatch.value = null; return@LaunchedEffect }
         val list = all ?: return@LaunchedEffect
         // A match from the widget may be from a league not in your list: then it is looked up in its own league.
         val hit = list.firstOrNull { it.id == req.substringAfter('|') }
@@ -272,7 +274,7 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
                     }
                 }
             }
-            1 -> item(key = "standings") { StandingsPane(favLeagues, favTeams, favIds) { club = it } }
+            1 -> item(key = "standings") { StandingsPane(favLeagues, favTeams, favIds, onLeague = { leaguePage = it }) { club = it } }
             else -> item(key = "mine") { MyClubsPane(favTeams, all.orEmpty()) { club = it } }
         }
     }
@@ -372,7 +374,7 @@ private fun TeamLine(logo: String?, name: String, score: String, mine: Boolean, 
 }
 
 @Composable
-private fun StandingsPane(favLeagues: Set<String>, favTeams: Set<String>, favIds: Set<String>, fixed: String? = null, onClub: (ClubRef) -> Unit) {
+private fun StandingsPane(favLeagues: Set<String>, favTeams: Set<String>, favIds: Set<String>, fixed: String? = null, onLeague: (String) -> Unit = {}, onClub: (ClubRef) -> Unit) {
     val slugs = remember(favLeagues, favTeams, fixed) {
         if (fixed != null) listOf(fixed)
         else (favLeagues + favTeams.map { it.substringBefore(':') }).filter { ScoresApi.league(it) != null }.distinct().ifEmpty { listOf("ksa.1") }
@@ -393,7 +395,8 @@ private fun StandingsPane(favLeagues: Set<String>, favTeams: Set<String>, favIds
                 val on = s == slug
                 Row(
                     Modifier.focusFrame(CircleShape).clip(CircleShape).background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer)
-                        .clickable { slug = s }.padding(horizontal = 14.dp, vertical = 8.dp),
+                        // A league chip opens the league's full page (and its table stays chosen here for when you come back).
+                        .clickable { slug = s; onLeague(s) }.padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ScoresApi.leagueLogos[s]?.let { TeamLogo(it, "", 20.dp) }
