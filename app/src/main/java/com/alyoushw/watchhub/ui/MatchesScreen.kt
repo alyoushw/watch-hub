@@ -125,6 +125,8 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     var club by remember { mutableStateOf<ClubRef?>(null) }
     // A competition's own page (its matches, table and top scorers), opened from anywhere its name shows.
     var leaguePage by remember { mutableStateOf<String?>(null) }
+    // The two clubs of the match the league page was opened from (marked in its table).
+    var leagueMarks by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // A club tapped anywhere opens its page; a club met in a cup is shown under its own league (table, squad).
     val openClub: (String, String, String, String?) -> Unit = { slug, id, name, logo ->
@@ -159,13 +161,16 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     LaunchedEffect(request, all) {
         val req = request ?: return@LaunchedEffect
         val list = all ?: return@LaunchedEffect
-        list.firstOrNull { it.id == req.substringAfter('|') }?.let { detailMatch = it }
+        // A match from the widget may be from a league not in your list: then it is looked up in its own league.
+        val hit = list.firstOrNull { it.id == req.substringAfter('|') }
+            ?: ScoresApi.league(req.substringBefore('|'))?.let { l -> runCatching { ScoresApi.fetchMonths(3, listOf(l)) }.getOrNull() }?.firstOrNull { it.id == req.substringAfter('|') }
+        hit?.let { detailMatch = it }
         container.openMatch.value = null
     }
     openMatch?.let { MatchSourcesDialog(it) { openMatch = null } }
-    detailMatch?.let { m -> MatchDetailsDialog(m, onSources = { openMatch = m }, onClub = openClub, onLeague = { leaguePage = it }) { detailMatch = null } }
+    detailMatch?.let { m -> MatchDetailsDialog(m, onSources = { openMatch = m }, onClub = openClub, onLeague = { leaguePage = it; leagueMarks = setOf(m.homeEn, m.awayEn) }) { detailMatch = null } }
     club?.let { ClubDialog(it, favTeams, all.orEmpty(), onOpenMatch = { m -> openMatch = m }, onOpenDetails = { m -> detailMatch = m }, onOpenClub = openClub, onLeague = { s -> leaguePage = s }) { club = null } }
-    leaguePage?.let { s -> LeagueDialog(s, favLeagues, favTeams, favIds, all.orEmpty(), onClub = { club = it }, onOpenDetails = { m -> detailMatch = m }, onSources = { m -> openMatch = m }) { leaguePage = null } }
+    leaguePage?.let { s -> LeagueDialog(s, favLeagues, favTeams, favIds, all.orEmpty(), onClub = { club = it }, onOpenDetails = { m -> detailMatch = m }, onSources = { m -> openMatch = m }, marks = leagueMarks) { leaguePage = null; leagueMarks = emptySet() } }
 
     fun mine(m: LiveMatch) = m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds
     val hasFavs = favLeagues.isNotEmpty() || favTeams.isNotEmpty()
@@ -627,14 +632,14 @@ private fun Modifier.statusBarsPaddingCompat(): Modifier = this.padding(top = 8.
 @Composable
 private fun LeagueDialog(
     slug: String, favLeagues: Set<String>, favTeams: Set<String>, favIds: Set<String>, matches: List<LiveMatch>,
-    onClub: (ClubRef) -> Unit, onOpenDetails: (LiveMatch) -> Unit, onSources: (LiveMatch) -> Unit, onClose: () -> Unit,
+    onClub: (ClubRef) -> Unit, onOpenDetails: (LiveMatch) -> Unit, onSources: (LiveMatch) -> Unit, marks: Set<String> = emptySet(), onClose: () -> Unit,
 ) {
     // The league's own page (table, matches, players, transfers, team of the round) where the open feed covers it.
     TifoApi.compOf[slug]?.let { comp ->
         val st = appContainer().settings
         LeaguePage(slug, comp, slug in favLeagues, onFollow = {
             st.setMatchPrefs(if (slug in st.matchLeagues.value) st.matchLeagues.value - slug else st.matchLeagues.value + slug, st.matchTeams.value)
-        }, matches, onClub, onOpenDetails, onClose)
+        }, matches, onClub, onOpenDetails, onClose, marks)
         return
     }
     var board by remember(slug) { mutableStateOf(matches.filter { it.leagueSlug == slug }) }

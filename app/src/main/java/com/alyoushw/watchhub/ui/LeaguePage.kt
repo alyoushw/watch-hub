@@ -65,7 +65,7 @@ private fun sameTeam(a: String, b: String): Boolean { val x = en(a); val y = en(
 @Composable
 internal fun LeaguePage(
     slug: String, comp: Int, followed: Boolean, onFollow: () -> Unit, matches: List<LiveMatch>,
-    onClub: (ClubRef) -> Unit, onOpenDetails: (LiveMatch) -> Unit, onClose: () -> Unit,
+    onClub: (ClubRef) -> Unit, onOpenDetails: (LiveMatch) -> Unit, onClose: () -> Unit, marks: Set<String> = emptySet(),
 ) {
     var standings by remember(comp) { mutableStateOf<JSONObject?>(null) }
     var fixtures by remember(comp) { mutableStateOf<JSONObject?>(null) }
@@ -155,7 +155,7 @@ internal fun LeaguePage(
                     }
                 }
                 when (tab) {
-                    0 -> item(key = "table") { TablePane(standings, teams) { openClub(it) } }
+                    0 -> item(key = "table") { TablePane(standings, teams, marks) { openClub(it) } }
                     1 -> item(key = "fixtures") { FixturesPane(fixtures, teams, { openMatch(it) }) }
                     2 -> item(key = "players") { PlayersPane(players, teams) }
                     3 -> item(key = "transfers") { TransfersPane(transfers) }
@@ -196,9 +196,20 @@ private fun Loading(data: Any?) {
 private fun colorOf(hex: String?): Color? = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrNull()
 
 @Composable
-private fun TablePane(standings: JSONObject?, teams: Map<Int, LTeam>, onClub: (LTeam) -> Unit) {
+private fun TablePane(standings: JSONObject?, teams: Map<Int, LTeam>, marks: Set<String>, onClub: (LTeam) -> Unit) {
     val groups = standings?.optJSONArray("groups").objs()
     if (groups.isEmpty()) { Loading(standings); return }
+    // Opened from a match: its two clubs are marked, with a short pulse to catch the eye.
+    val pulse = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(marks) {
+        if (marks.isEmpty()) return@LaunchedEffect
+        repeat(3) {
+            pulse.animateTo(1f, androidx.compose.animation.core.tween(450))
+            pulse.animateTo(0.35f, androidx.compose.animation.core.tween(450))
+        }
+        pulse.animateTo(0.55f, androidx.compose.animation.core.tween(300))
+    }
+    val markColor = MaterialTheme.colorScheme.primary
     var mode by remember { mutableIntStateOf(1) }     // مختصر / كامل / النتائج
     var where by remember { mutableIntStateOf(0) }    // الإجمالي / أرضه / خارج أرضه
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -217,15 +228,19 @@ private fun TablePane(standings: JSONObject?, teams: Map<Int, LTeam>, onClub: (L
                 rows.forEach { r ->
                     val t = r.optJSONObject("team")?.team() ?: return@forEach
                     val zone = colorOf(r.optJSONObject("zone")?.optString("color"))
+                    val marked = marks.any { sameTeam(it, t.name) }
                     Row(
-                        Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(10.dp)).clickable { onClub(teams[t.id] ?: t) }.padding(horizontal = 8.dp, vertical = 9.dp),
+                        Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))
+                            .background(if (marked) markColor.copy(alpha = 0.12f + 0.25f * pulse.value) else Color.Transparent)
+                            .clickable { onClub(teams[t.id] ?: t) }.padding(horizontal = 8.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.width(4.dp).height(28.dp).clip(RoundedCornerShape(2.dp)).background(if (where == 0 && zone != null) zone else Color.Transparent))
                         Text(r.optInt("rank").toString(), Modifier.width(28.dp), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold)
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TeamLogo(t.logo, t.nameAr, 24.dp)
-                            Text(t.nameAr, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
+                            Text(t.nameAr, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = if (marked) FontWeight.Bold else FontWeight.Normal)
+                            if (marked) Text("● المباراة", fontSize = 10.sp, color = markColor)
                         }
                         val gd = r.optInt("gd").let { if (it > 0) "+$it" else "$it" }
                         val vals = when (mode) {

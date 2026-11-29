@@ -108,6 +108,18 @@
             android:hardwareAccelerated="true"
             android:theme="@style/Theme.WatchHub" />
         <receiver android:name=".data.ReminderReceiver" android:exported="false" />
+        <!-- The matches widget on the home screen. -->
+        <receiver
+            android:name=".data.MatchWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_matches_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_matches_info" />
+        </receiver>
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"

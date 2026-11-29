@@ -1,6 +1,7 @@
 package com.alyoushw.watchhub.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -500,7 +501,8 @@ private fun LineupsTab(m: LiveMatch, t: TifoMatch?, d: MatchDetails?) {
                 Text("$name · المدرب: ${l.coach ?: "—"}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text("الاحتياط", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 l.subs.forEach { p ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Each name takes the remote's focus, so the list scrolls a line at a time on TV.
+                    Row(Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(8.dp)).focusable(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(p.number, Modifier.width(28.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                         Text(p.name, Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(p.role, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -520,7 +522,13 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
             Text("${m.away} · ${a.formation}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             Text("${m.home} · ${h.formation}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
-        BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(0.68f).clip(RoundedCornerShape(16.dp)).background(Color(0xFF1E6B3A))) {
+        // On a wide screen (TV, car) the pitch fits the screen's height instead of its width, so it is seen whole; it can
+        // take the remote's focus, so the remote stops on it instead of jumping past it to the lists below.
+        val conf = androidx.compose.ui.platform.LocalConfiguration.current
+        val wide = conf.screenWidthDp > conf.screenHeightDp
+        val pitchMod = if (wide) Modifier.height((conf.screenHeightDp - 90).coerceAtLeast(280).dp).aspectRatio(0.68f) else Modifier.fillMaxWidth().aspectRatio(0.68f)
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        BoxWithConstraints(pitchMod.focusFrame(RoundedCornerShape(16.dp)).focusable().clip(RoundedCornerShape(16.dp)).background(Color(0xFF1E6B3A))) {
             val w = maxWidth; val hh = maxHeight
             Canvas(Modifier.fillMaxSize()) {
                 val line = Color.White.copy(alpha = 0.55f); val st = Stroke(width = 2f)
@@ -546,6 +554,7 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
                 }
             }
             place(h, true); place(a, false)
+        }
         }
     }
 }

@@ -111,9 +111,52 @@ fun MatchesSettingsSection() {
         if (all.isNotEmpty() && shown.isEmpty()) Text("ما لقينا أندية لهذا الدوري من المصدر.", Modifier.padding(14.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     ReminderSettings()
+    WidgetSettings()
     Text("المباريات تطلع للنادي في كل البطولات (الدوري والأبطال وغيرها) من اختيار واحد.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+
+/** The home-screen widget: add it, what it shows, and its colours. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun WidgetSettings() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val w = com.alyoushw.watchhub.data.MatchWidget
+    var theme by remember { mutableStateOf(w.theme(context)) }
+    var content by remember { mutableStateOf(w.content(context)) }
+    var league by remember { mutableStateOf(w.league(context)) }
+    fun save() = w.configure(context, theme, content, league)
+    @Composable fun chip(label: String, on: Boolean, onClick: () -> Unit) = Text(
+        label, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+        color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.focusFrame().clip(RoundedCornerShape(50)).background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+    )
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("ويدجت المباريات على الشاشة الرئيسية", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        androidx.compose.material3.Button(modifier = Modifier.focusFrame(), onClick = {
+            if (!w.requestPin(context)) android.widget.Toast.makeText(context, "اضغط مطولاً على الشاشة الرئيسية ← الأدوات (Widgets) ← Watch Hub", android.widget.Toast.LENGTH_LONG).show()
+        }) { Text("➕ أضف الويدجت للشاشة الرئيسية") }
+        Text("يعرض", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            w.contents.forEach { (k, n) -> chip(n, content == k) { content = k; save() } }
+        }
+        if (content == "table") {
+            Text("الدوري", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ScoresApi.leagues.forEach { l -> chip(l.name, league == l.slug) { league = l.slug; save() } }
+            }
+        }
+        Text("اللون", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            w.themes.forEach { (k, n, _) -> chip(n, theme == k) { theme = k; save() } }
+        }
+        Text("يتحدث كل ربع ساعة، واضغط الوقت في أعلاه لتحديثه الحين. الضغط على مباراة يفتح بطاقتها.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
 
 /** Reminders before a match: when, for which matches, and the notification sound. */
 @Composable
