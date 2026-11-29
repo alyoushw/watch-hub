@@ -243,8 +243,11 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
     if (d.events.isEmpty()) { Text("ما فيه أحداث بعد.", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant); return }
     val context = androidx.compose.ui.platform.LocalContext.current
     SummaryButton(videos)
+    val clips = remember(d.events, videos) {
+        assignClips(d.events.map { e -> (e.kind.startsWith("هدف") || e.kind.startsWith("ركلة جزاء (هدف")) to (e.player to e.minute) }, videos)
+    }
     Card2 {
-        d.events.forEach { e ->
+        d.events.forEachIndexed { index, e ->
             val icon = when {
                 e.kind.startsWith("هدف") || e.kind.startsWith("ركلة جزاء (هدف") -> "⚽"
                 e.kind == "بطاقة صفراء" -> "🟨"
@@ -253,7 +256,7 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
                 else -> "•"
             }
             val team = if (e.teamId == m.homeId) m.home else if (e.teamId == m.awayId) m.away else ""
-            val clip = if (icon == "⚽") goalClip(videos, e.player, e.minute) else null
+            val clip = clips.getOrNull(index)
             Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { playClip(context, clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(e.minute, Modifier.width(44.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
@@ -441,12 +444,13 @@ private fun TifoStatsPane(t: TifoMatch) {
 private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw.watchhub.data.MatchVideo>) {
     val context = androidx.compose.ui.platform.LocalContext.current
     SummaryButton(videos)
+    val clips = remember(t.events, videos) { assignClips(t.events.map { e -> e.type.startsWith("هدف") to (e.player to e.minute) }, videos) }
     Card2 {
-        t.events.forEach { e ->
+        t.events.forEachIndexed { index, e ->
             val icon = when {
                 e.type.startsWith("هدف") -> "⚽"; e.type == "بطاقة صفراء" -> "🟨"; e.type == "بطاقة حمراء" -> "🟥"; e.type == "تبديل" -> "🔁"; else -> "•"
             }
-            val clip = if (icon == "⚽") goalClip(videos, e.player, e.minute) else null
+            val clip = clips.getOrNull(index)
             Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { playClip(context, clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(e.minute, Modifier.width(48.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
@@ -526,14 +530,26 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
 
 
 
-/** The goal's own clip from the feed: its headline names the scorer («Iván Romero scores in the 42'») or the minute. */
-private fun goalClip(videos: List<com.alyoushw.watchhub.data.MatchVideo>, player: String, minute: String): com.alyoushw.watchhub.data.MatchVideo? {
+/**
+ * Each goal's own clip from the feed, one clip per goal: the headline names the scorer («Iván Romero scores in the 42'»);
+ * a scorer with two goals gets the clip whose minute matches, then the next unused one. Null where there is none
+ * (the feed publishes goal clips for the Spanish league; the others get studio talk, which never matches).
+ */
+private fun assignClips(events: List<Pair<Boolean, Pair<String, String>>>, videos: List<com.alyoushw.watchhub.data.MatchVideo>): List<com.alyoushw.watchhub.data.MatchVideo?> {
     fun plain(x: String) = java.text.Normalizer.normalize(x, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
     val clips = videos.filter { !plain(it.title).contains("highlights") }
-    val surname = plain(player).split(Regex("[^a-z]+")).filter { it.length >= 3 }.lastOrNull()
-    val min = Regex("\\d+").find(minute)?.value
-    return clips.firstOrNull { surname != null && plain(it.title).contains(surname) }
-        ?: clips.firstOrNull { min != null && Regex("(?<!\\d)$min'").containsMatchIn(it.title) }
+    val used = HashSet<com.alyoushw.watchhub.data.MatchVideo>()
+    return events.map { (isGoal, pm) ->
+        if (!isGoal) return@map null
+        val (player, minute) = pm
+        val surname = plain(player).split(Regex("[^a-z]+")).filter { it.length >= 3 }.lastOrNull()
+        val min = Regex("\\d+").find(minute)?.value
+        fun atMinute(v: com.alyoushw.watchhub.data.MatchVideo) = min != null && Regex("(?<!\\d)$min'").containsMatchIn(v.title)
+        val free = clips.filter { it !in used }
+        val byName = free.filter { surname != null && plain(it.title).contains(surname) }
+        val pick = byName.firstOrNull(::atMinute) ?: byName.firstOrNull { v -> !Regex("\\d+'").containsMatchIn(v.title) } ?: byName.firstOrNull() ?: free.firstOrNull(::atMinute)
+        pick?.also { used += it }
+    }
 }
 
 private fun playClip(context: android.content.Context, v: com.alyoushw.watchhub.data.MatchVideo) {
