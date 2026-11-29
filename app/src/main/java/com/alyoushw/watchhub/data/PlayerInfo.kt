@@ -80,11 +80,18 @@ object PlayerInfo {
     private val gate = Semaphore(2)
     private var prefs: android.content.SharedPreferences? = null
     fun init(c: Context) { if (prefs == null) prefs = c.getSharedPreferences("player_ar", Context.MODE_PRIVATE) }
+    private val images = ConcurrentHashMap<String, String>()
+    /** The player's wide photo (Wikimedia Commons, through Wikidata), once his name was looked up. */
+    fun wideImage(name: String): String? {
+        val k = key(name)
+        val f = images[k] ?: prefs?.getString("$k#img", null)?.also { images[k] = it } ?: return null
+        return "https://commons.wikimedia.org/wiki/Special:FilePath/" + URLEncoder.encode(f.replace(' ', '_'), "UTF-8").replace("+", "_") + "?width=900"
+    }
     fun arabicCached(name: String): String? = arabic[key(name)] ?: prefs?.getString(key(name), null)?.also { arabic[key(name)] = it }
 
-    suspend fun arabicName(name: String): String? {
+    suspend fun arabicName(name: String, needImage: Boolean = false): String? {
         val k = key(name); if (k.length < 3) return null
-        arabicCached(name)?.let { return it.ifBlank { null } }
+        arabicCached(name)?.let { if (!needImage || it.isBlank() || prefs?.contains("$k#tried") == true || wideImage(name) != null) return it.ifBlank { null } else { arabic.remove(k); prefs?.edit()?.putBoolean("$k#tried", true)?.apply() } }
         val found = gate.withPermit {
             arabic[k]?.let { return@withPermit it }
             val s = json("https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&type=item&limit=4&search=" + URLEncoder.encode(name, "UTF-8"))
@@ -99,7 +106,11 @@ object PlayerInfo {
                 val footballer = jobs != null && (0 until jobs.length()).any { i ->
                     jobs.optJSONObject(i)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id") == "Q937857"
                 }
-                if (footballer) ent.optJSONObject("labels")?.optJSONObject("ar")?.optString("value")?.takeIf { it.isNotBlank() } ?: "" else null
+                if (!footballer) return@firstNotNullOfOrNull null
+                // His picture on Wikimedia Commons (P18), often from a match: the wide photo on his page.
+                ent.optJSONObject("claims")?.optJSONArray("P18")?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optString("value")
+                    ?.takeIf { it.isNotBlank() }?.let { f -> images[k] = f; prefs?.edit()?.putString("$k#img", f)?.apply() }
+                ent.optJSONObject("labels")?.optJSONObject("ar")?.optString("value")?.takeIf { it.isNotBlank() } ?: ""
             } ?: ""
         } ?: return null
         arabic[k] = found; prefs?.edit()?.putString(k, found)?.apply()
@@ -110,7 +121,7 @@ object PlayerInfo {
     data class Club(val name: String, val logo: String?, val seasons: String)
     data class Move(val date: String, val from: String, val fromLogo: String?, val to: String, val toLogo: String?, val fee: String)
     data class Profile(
-        val name: String, val arabic: String?, val photo: String?, val age: String?, val born: String?, val country: String?, val flag: String?,
+        val name: String, val arabic: String?, val photo: String?, val wide: String?, val age: String?, val born: String?, val country: String?, val flag: String?,
         val position: String?, val number: String?, val height: String?, val weight: String?, val team: String?, val teamLogo: String?,
         val club: ClubTarget?, val countryEn: String?,
         val career: List<Club>, val moves: List<Move>, val season: List<Pair<String, String>>,
@@ -207,7 +218,7 @@ object PlayerInfo {
             if (p.has("rating") && !p.isNull("rating")) season += "التقييم" to String.format(Locale.ENGLISH, "%.2f", p.optDouble("rating"))
         }
         return Profile(
-            name = name, arabic = arabicName(name), photo = photo(fm), age = a?.optString("age")?.ifBlank { null }, born = dob,
+            name = name, arabic = arabicName(name, needImage = true), photo = photo(fm), wide = wideImage(name), age = a?.optString("age")?.ifBlank { null }, born = dob,
             country = countryAr(a?.optString("citizenship"), iso3), flag = flag,
             position = positionAr(a?.optJSONObject("position")?.optString("displayName")), number = a?.optString("jersey")?.ifBlank { null },
             height = inches?.let { "${(it * 2.54).toInt()} سم" }, weight = lbs?.let { "${(it * 0.4536).toInt()} كغ" },

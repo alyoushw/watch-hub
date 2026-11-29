@@ -160,6 +160,9 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     val clubReq by com.alyoushw.watchhub.data.PlayerInfo.openClub.collectAsStateWithLifecycle()
     LaunchedEffect(clubReq) {
         val c = clubReq ?: return@LaunchedEffect
+        // Closed first, so the page opens anew on top (even when that club's page was open underneath).
+        club = null
+        delay(60)
         club = ClubRef(c.slug, c.id, c.name, c.logo)
         com.alyoushw.watchhub.data.PlayerInfo.openClub.value = null
     }
