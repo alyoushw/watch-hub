@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 object MatchClips {
     private const val SERVER = "https://watch-hub-ddfg.onrender.com"
     private val http = OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build()
-    private class Item(val id: String, val platform: String, val kind: String, val title: String, val thumb: String?, val slug: String, val home: String, val away: String, val at: Long?)
+    private class Item(val id: String, val platform: String, val kind: String, val title: String, val thumb: String?, val slug: String, val home: String, val away: String, val at: Long?, val date: String?)
     @Volatile private var cache: Pair<Long, List<Item>>? = null
 
     private suspend fun items(): List<Item> {
@@ -29,7 +29,7 @@ object MatchClips {
                         val o = a.optJSONObject(i) ?: return@mapNotNull null
                         Item(o.optString("id"), o.optString("platform"), o.optString("kind"), o.optString("title"),
                             o.optString("thumb").takeIf { it.isNotBlank() && it != "null" }, o.optString("slug"), o.optString("home"), o.optString("away"),
-                            if (o.isNull("at")) null else o.optLong("at"))
+                            if (o.isNull("at")) null else o.optLong("at"), if (o.isNull("date")) null else o.optString("date"))
                     }
                 }
             }.getOrNull()
@@ -51,8 +51,15 @@ object MatchClips {
         val byAr = same(c.home, m.home, ::ar) && same(c.away, m.away, ::ar)
         val parts = c.slug.split("-vs-")
         val byEn = parts.size == 2 && same(parts[0], m.homeEn, ::en) && same(parts[1], m.awayEn, ::en)
-        // A goal clip must also be from this match's day (the same clubs meet more than once).
-        (byAr || byEn) && (c.at == null || c.at in (m.startMs - 30 * 60_000L)..(m.startMs + 4 * 3600_000L))
+        // It must also be from this match's day (the same clubs meet more than once): a goal clip by its posting time,
+        // a summary by the list's date (the match day or the day after).
+        val day = java.time.Instant.ofEpochMilli(m.startMs).atZone(java.time.ZoneId.of("Asia/Riyadh")).toLocalDate()
+        val sameDay = when {
+            c.at != null -> c.at in (m.startMs - 30 * 60_000L)..(m.startMs + 4 * 3600_000L)
+            c.date != null -> runCatching { java.time.LocalDate.parse(c.date) }.getOrNull()?.let { it == day || it == day.plusDays(1) } ?: false
+            else -> false
+        }
+        (byAr || byEn) && sameDay
     }.sortedBy { it.at ?: Long.MAX_VALUE }
         // beIN sometimes posts the same goal twice («…الرابع القادسية» / «…الرابع للقادسية»): keep the first.
         .distinctBy { c -> if (c.kind == "goal") "g:" + ar(c.title).replace("ل", "").take(14) else c.platform + c.id }

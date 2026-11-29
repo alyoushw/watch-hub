@@ -248,14 +248,21 @@ async function tvDay(url: URL): Promise<Response> {
 
 
 // ---- Goal clips and match summaries (korascore.net's video list: beIN's own clips on X, official YouTube summaries) ----
-type ClipItem = { id: string; platform: "x" | "yt"; kind: string; title: string; thumb: string | null; slug: string; home: string; away: string; at: number | null };
+type ClipItem = { id: string; platform: "x" | "yt"; kind: string; title: string; thumb: string | null; slug: string; home: string; away: string; at: number | null; date: string | null };
 let clipsCache: { at: number; items: ClipItem[] } | null = null;
+// The older pages (about two weeks back) change slowly: read them every 30 minutes.
+let clipsOld: { at: number; pages: string[] } | null = null;
 async function clipsList(): Promise<Response> {
   const hdr = { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" };
   if (clipsCache && Date.now() - clipsCache.at < 90_000) return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, items: clipsCache.items }), { headers: hdr });
   try {
-    const pages = await Promise.all(["", "page/2/", "page/3/"].map((p) =>
-      fetch("https://korascore.net/videos/" + p, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 90 s)", "accept-language": "ar" } }).then((r) => r.ok ? r.text() : "")));
+    const get = (p: string) => fetch("https://korascore.net/videos/" + p, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 90 s)", "accept-language": "ar" } }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    const fresh = await Promise.all(["", "page/2/", "page/3/"].map(get));
+    if (!clipsOld || Date.now() - clipsOld.at > 30 * 60_000) {
+      const old = await Promise.all([4, 5, 6, 7, 8, 9].map((n) => get(`page/${n}/`)));
+      if (old.some((h) => h)) clipsOld = { at: Date.now(), pages: old };
+    }
+    const pages = [...fresh, ...(clipsOld?.pages ?? [])];
     const seen = new Set<string>(); const items: ClipItem[] = [];
     for (const html of pages) {
       for (const m of html.matchAll(/<a class="ksl-vc" href="https:\/\/korascore\.net\/video\/([^"\/]+)\/">([\s\S]*?)<\/a>/g)) {
@@ -272,7 +279,19 @@ async function clipsList(): Promise<Response> {
         const thumb = (body.match(/<img src="([^"]+)"/) || [])[1] || null;
         // An X post id holds its own time (when beIN posted the clip).
         const at = x ? Number((BigInt(id) >> 22n) + 1288834974657n) : null;
-        items.push({ id, platform: x ? "x" : "yt", kind, title, thumb, slug: slug.replace(/-(goal|highlights|full-match)$/, ""), home: alts[0] || "", away: alts[1] || "", at });
+        // The listing's own date ("24 نوفمبر 2026"), so a summary is tied to the right meeting of the two clubs.
+        const dm = (body.match(/class="ksl-vc-d">(\d{1,2}) (\S+) (\d{4})</) || []);
+        let date = dm[1] && AR_MONTHS[dm[2]] ? `${dm[3]}-${String(AR_MONTHS[dm[2]]).padStart(2, "0")}-${dm[1].padStart(2, "0")}` : null;
+        if (!date) {
+          // Recent ones say «منذ 10 ساعات» / «منذ 5 دقائق» / «منذ يوم»: turn that into a date (Saudi time).
+          const rel = (body.match(/class="ksl-vc-d">منذ\s*(\d+)?\s*([^<]*)</) || []);
+          if (rel[2] !== undefined) {
+            const n = Number(rel[1] || 1); const unit = rel[2];
+            const ms = /دقيق|دقائق/.test(unit) ? n * 60_000 : /ساع/.test(unit) ? n * 3600_000 : /يوم|أيام/.test(unit) ? n * 86400_000 : 0;
+            date = new Date(Date.now() - ms + 3 * 3600_000).toISOString().slice(0, 10);
+          }
+        }
+        items.push({ id, platform: x ? "x" : "yt", kind, title, thumb, slug: slug.replace(/-(goal|highlights|full-match)$/, ""), home: alts[0] || "", away: alts[1] || "", at, date });
       }
     }
     if (!items.length) throw new Error("no clips parsed");
