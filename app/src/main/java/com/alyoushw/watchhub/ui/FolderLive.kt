@@ -417,6 +417,9 @@ private val SERVER_COLORS = listOf(
     Color(0xFFE0863C), Color(0xFFE5894D), Color(0xFF8AA4FF), Color(0xFFD98AC0),
 )
 
+/** The open folders, remembered across leaving the screen (player, other tabs). */
+private object FolderNav { var stack: List<Level> = listOf(Level.Root) }
+
 private sealed interface Level {
     data object Root : Level
     data object Favorites : Level
@@ -439,7 +442,10 @@ fun FolderLiveScreen() {
         FolderLiveViewModel(container.xtream, accounts, container.liveFolderCache)
     }
 
-    var stack by remember { mutableStateOf<List<Level>>(listOf(Level.Root)) }
+    // Where you were (section ▸ channel ▸ quality) is kept for as long as the app runs: coming back from the player or
+    // from another tab opens the same folder, and Back goes up one folder at a time.
+    var stack by remember { mutableStateOf(FolderNav.stack) }
+    LaunchedEffect(stack) { FolderNav.stack = stack }
     BackHandler(enabled = stack.size > 1) { stack = stack.dropLast(1) }
 
     if (vm.loading && vm.sections.isEmpty()) { CenteredLoading(); return }

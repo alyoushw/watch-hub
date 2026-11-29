@@ -181,7 +181,11 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     }
     openMatch?.let { MatchSourcesDialog(it) { openMatch = null } }
     detailMatch?.let { m -> MatchDetailsDialog(m, onSources = { openMatch = m }, onClub = openClub, onLeague = { leaguePage = it; leagueMarks = setOf(m.homeEn, m.awayEn) }) { detailMatch = null } }
-    club?.let { ClubDialog(it, favTeams, all.orEmpty(), onOpenMatch = { m -> openMatch = m }, onOpenDetails = { m -> detailMatch = m }, onOpenClub = openClub, onLeague = { s -> leaguePage = s }) { club = null } }
+    club?.let { ClubDialog(it, favTeams, all.orEmpty(), onOpenMatch = { m -> openMatch = m }, onOpenDetails = { m -> detailMatch = m }, onOpenClub = openClub, onLeague = { s -> leaguePage = s }) {
+        club = null
+        // Opened from a player's page: Back returns to that player.
+        com.alyoushw.watchhub.data.PlayerInfo.back?.let { com.alyoushw.watchhub.data.PlayerInfo.back = null; com.alyoushw.watchhub.data.PlayerInfo.show(it) }
+    } }
     leaguePage?.let { s -> LeagueDialog(s, favLeagues, favTeams, favIds, all.orEmpty(), onClub = { club = it }, onOpenDetails = { m -> detailMatch = m }, onSources = { m -> openMatch = m }, marks = leagueMarks) { leaguePage = null; leagueMarks = emptySet() } }
 
     fun mine(m: LiveMatch) = m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds

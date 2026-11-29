@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -91,28 +92,43 @@ private fun PlayerPage(r: PlayerInfo.Ref, onClose: () -> Unit) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth()) { TextButton(modifier = Modifier.focusFrame(), onClick = onClose) { Text("‹ رجوع") } }
                         val photo = p?.photo ?: PlayerInfo.photo(r.fotmob)
-                        // The wide photo (from a match, when there is one) across the top.
-                        p?.wide?.let { wide ->
-                            AsyncImage(
-                                model = wide, contentDescription = r.name, contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter,
-                                modifier = Modifier.fillMaxWidth().height(300.dp).clip(RoundedCornerShape(22.dp)),
+                        // A player card: the player large on one side (his cut-out picture, over his match photo when
+                        // there is one), his name, club and country on the other.
+                        Box(
+                            Modifier.fillMaxWidth().height(330.dp).clip(RoundedCornerShape(24.dp))
+                                .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF2A2F45), Color(0xFF12141D)))),
+                        ) {
+                            p?.wide?.let { wide ->
+                                AsyncImage(model = wide, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize(), alpha = 0.45f)
+                                Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xE612141D), Color(0x3312141D)))))
+                            }
+                            if (photo != null) AsyncImage(
+                                model = photo, contentDescription = r.name, contentScale = ContentScale.Fit, alignment = Alignment.BottomCenter,
+                                modifier = Modifier.align(Alignment.BottomEnd).height(310.dp).width(250.dp),
                             )
+                            Column(Modifier.align(Alignment.TopStart).padding(18.dp).fillMaxWidth(0.58f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Box(Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)).background(Color.White), contentAlignment = Alignment.Center) {
+                                    Text(r.name.split(' ').mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString("").uppercase(), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.DarkGray)
+                                    if (photo != null) AsyncImage(model = photo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(64.dp))
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    p?.teamLogo?.let { TeamLogo(it, p?.team.orEmpty(), 30.dp) }
+                                    p?.number?.let { Text(it, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(Color(0xFF3D5AFE)).padding(horizontal = 7.dp, vertical = 2.dp)) }
+                                    p?.flag?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.size(30.dp)) }
+                                }
+                                Text(p?.arabic ?: playerName(r.name), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White, lineHeight = 30.sp)
+                                p?.team?.let { Text(it, fontSize = 15.sp, color = Color(0xFFB8BCCB)) }
+                                val latin = p?.name ?: r.name
+                                if ((p?.arabic ?: "") != latin) Text(latin, fontSize = 13.sp, color = Color(0xFF8E93A6))
+                            }
                         }
-                        Box(Modifier.size(150.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
-                            Text(r.name.split(' ').mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString("").uppercase(), fontSize = 44.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (photo != null) AsyncImage(model = photo, contentDescription = r.name, contentScale = ContentScale.Crop, modifier = Modifier.size(150.dp))
-                        }
-                        Text(p?.arabic ?: playerName(r.name), fontSize = 26.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                        val latin = p?.name ?: r.name
-                        if ((p?.arabic ?: "") != latin) Text(latin, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         // The club and the national team, like a player card: each opens its own page.
                         val scope = androidx.compose.runtime.rememberCoroutineScope()
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             p?.team?.let { t ->
                                 Row(
                                     Modifier.focusFrame(RoundedCornerShape(50)).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainer)
-                                        .clickable { p?.club?.let { PlayerInfo.open.value = null; PlayerInfo.openClub.value = it } }.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        .clickable { p?.club?.let { PlayerInfo.back = r; PlayerInfo.open.value = null; PlayerInfo.openClub.value = it } }.padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     TeamLogo(p?.teamLogo, t, 26.dp)
@@ -124,7 +140,7 @@ private fun PlayerPage(r: PlayerInfo.Ref, onClose: () -> Unit) {
                                     Modifier.focusFrame(RoundedCornerShape(50)).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainer)
                                         .clickable { val en = p?.countryEn ?: return@clickable; scope.launch {
                                             val t = PlayerInfo.nationalTeam(en, c)
-                                            if (t != null) { PlayerInfo.open.value = null; PlayerInfo.openClub.value = t }
+                                            if (t != null) { PlayerInfo.back = r; PlayerInfo.open.value = null; PlayerInfo.openClub.value = t }
                                             else android.widget.Toast.makeText(context, "ما لقينا صفحة منتخب $c", android.widget.Toast.LENGTH_SHORT).show()
                                         } }
                                         .padding(horizontal = 12.dp, vertical = 6.dp),

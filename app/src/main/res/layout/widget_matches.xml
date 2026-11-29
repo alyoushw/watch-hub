@@ -68,9 +68,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="end|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
         <ImageView
             android:id="@+id/w_hlogo0"
             android:layout_width="26dp"
@@ -103,9 +103,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
     </LinearLayout>
     <LinearLayout
         android:id="@+id/w_row1"
@@ -124,9 +124,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="end|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
         <ImageView
             android:id="@+id/w_hlogo1"
             android:layout_width="26dp"
@@ -159,9 +159,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
     </LinearLayout>
     <LinearLayout
         android:id="@+id/w_row2"
@@ -180,9 +180,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="end|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
         <ImageView
             android:id="@+id/w_hlogo2"
             android:layout_width="26dp"
@@ -215,9 +215,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
     </LinearLayout>
     <LinearLayout
         android:id="@+id/w_row3"
@@ -236,9 +236,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="end|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
         <ImageView
             android:id="@+id/w_hlogo3"
             android:layout_width="26dp"
@@ -271,9 +271,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
     </LinearLayout>
     <LinearLayout
         android:id="@+id/w_row4"
@@ -292,9 +292,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="end|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
         <ImageView
             android:id="@+id/w_hlogo4"
             android:layout_width="26dp"
@@ -327,9 +327,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
     </LinearLayout>
     <LinearLayout
         android:id="@+id/w_row5"
@@ -348,9 +348,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="end|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
         <ImageView
             android:id="@+id/w_hlogo5"
             android:layout_width="26dp"
@@ -383,9 +383,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
     </LinearLayout>
     <LinearLayout
         android:id="@+id/w_row6"
@@ -404,9 +404,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="end|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
         <ImageView
             android:id="@+id/w_hlogo6"
             android:layout_width="26dp"
@@ -439,9 +439,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
     </LinearLayout>
     <LinearLayout
         android:id="@+id/w_row7"
@@ -460,9 +460,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="end|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
         <ImageView
             android:id="@+id/w_hlogo7"
             android:layout_width="26dp"
@@ -495,8 +495,8 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
     </LinearLayout>
 </LinearLayout>

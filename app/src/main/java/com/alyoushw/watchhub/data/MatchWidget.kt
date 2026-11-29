@@ -185,9 +185,13 @@ object MatchWidget {
             }
         }
         // The same content in each size, with as many rows as that size holds.
-        for (size in sizes) {
-            val sizeIds = idsOf(c, size); if (sizeIds.isEmpty()) continue
-            val limit = size.rows
+        val awm = AppWidgetManager.getInstance(c)
+        for (size in sizes) for (wid in idsOf(c, size)) {
+            // As many rows as this widget's height holds (about 46 dp each under the title), so names are not squeezed.
+            val o = awm.getAppWidgetOptions(wid)
+            val portrait = c.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+            val h = o.getInt(if (portrait) AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
+            val limit = if (h > 0) ((h - 48) / 46).coerceIn(1, 8) else size.rows
             val v = RemoteViews(c.packageName, R.layout.widget_matches)
             v.setInt(R.id.w_root, "setBackgroundResource", theme.third)
             v.setTextColor(R.id.w_title, fg); v.setTextColor(R.id.w_updated, fg2); v.setTextColor(R.id.w_empty, fg2)
@@ -205,7 +209,9 @@ object MatchWidget {
             rows.take(limit).forEachIndexed { i, r ->
                 v.setViewVisibility(rowIds[i], View.VISIBLE)
                 v.setTextViewText(homeIds[i], r.right); v.setTextColor(homeIds[i], fg)
-                v.setTextViewText(timeIds[i], r.mid); v.setTextColor(timeIds[i], if (r.midAccent) accent else fg)
+                // The second line (day, minute, «انتهت») smaller than the time / score.
+            val mid = android.text.SpannableString(r.mid).also { sp -> r.mid.indexOf('\n').takeIf { it > 0 }?.let { n -> sp.setSpan(android.text.style.RelativeSizeSpan(0.72f), n, r.mid.length, 0) } }
+            v.setTextViewText(timeIds[i], mid); v.setTextColor(timeIds[i], if (r.midAccent) accent else fg)
                 v.setTextViewText(awayIds[i], r.left); v.setTextColor(awayIds[i], if (r.leftLogo == null) fg2 else fg)
                 val hb = logo(r.rightLogo); val ab = logo(r.leftLogo)
                 if (hb != null) { v.setImageViewBitmap(hLogoIds[i], hb); v.setViewVisibility(hLogoIds[i], View.VISIBLE) } else v.setViewVisibility(hLogoIds[i], if (r.rightLogo == null) View.GONE else View.INVISIBLE)
@@ -213,7 +219,7 @@ object MatchWidget {
                 val open = r.open ?: leagueOpen ?: Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 v.setOnClickPendingIntent(rowIds[i], PendingIntent.getActivity(c, 7100 + i, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             }
-            AppWidgetManager.getInstance(c).updateAppWidget(sizeIds, v)
+            awm.updateAppWidget(wid, v)
         }
     }
 }
@@ -221,6 +227,8 @@ object MatchWidget {
 open class MatchWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) = MatchWidget.refresh(context)
     override fun onEnabled(context: Context) = MatchWidget.refresh(context)
+    // Resized: fit the rows to the new height.
+    override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: android.os.Bundle) = MatchWidget.refresh(context)
     override fun onDisabled(context: Context) { WorkManager.getInstance(context).cancelUniqueWork("match-widget") }
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)

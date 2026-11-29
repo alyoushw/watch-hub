@@ -29,6 +29,8 @@ object PlayerInfo {
     /** A club's (or a national team's) page to open from the player page: league slug, ESPN id, name, crest. */
     data class ClubTarget(val slug: String, val id: String, val name: String, val logo: String?)
     val openClub = MutableStateFlow<ClubTarget?>(null)
+    /** The player page a club page was opened from (Back on the club returns to it). */
+    @Volatile var back: Ref? = null
 
     /** The national team's page target, from the country's English name (ESPN's international teams). */
     suspend fun nationalTeam(countryEn: String, arabic: String?): ClubTarget? {
@@ -91,11 +93,21 @@ object PlayerInfo {
 
     suspend fun arabicName(name: String, needImage: Boolean = false): String? {
         val k = key(name); if (k.length < 3) return null
-        arabicCached(name)?.let { if (!needImage || it.isBlank() || prefs?.contains("$k#tried") == true || wideImage(name) != null) return it.ifBlank { null } else { arabic.remove(k); prefs?.edit()?.putBoolean("$k#tried", true)?.apply() } }
+        arabicCached(name)?.let {
+            // Found before (with its photo, or no photo asked): use it. Not found before: look once more when his page
+            // opens (an earlier lookup may have failed on the network).
+            val again = needImage && prefs?.contains("$k#tried") != true && (it.isBlank() || wideImage(name) == null)
+            if (!again) return it.ifBlank { null }
+            arabic.remove(k); prefs?.edit()?.putBoolean("$k#tried", true)?.apply()
+        }
         val found = gate.withPermit {
             arabic[k]?.let { return@withPermit it }
-            val s = json("https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&type=item&limit=4&search=" + URLEncoder.encode(name, "UTF-8"))
-            val ids = s?.optJSONArray("search")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("id") } }.orEmpty()
+            suspend fun search(q: String) = json("https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&type=item&limit=5&search=" + URLEncoder.encode(q, "UTF-8"))
+            fun idsOf(j: JSONObject?) = j?.optJSONArray("search")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("id") } }.orEmpty()
+            // As written («Rúben Neves»), then without accents («Ruben Neves»).
+            var s = search(name)
+            var ids = idsOf(s)
+            if (ids.isEmpty() && k != name.lowercase()) { s = search(k); ids = idsOf(s) }
             if (ids.isEmpty()) return@withPermit if (s != null) "" else null
             val e = json("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=labels%7Cclaims&languages=ar&ids=" + ids.joinToString("%7C"))?.optJSONObject("entities")
                 ?: return@withPermit null
