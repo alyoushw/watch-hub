@@ -248,7 +248,7 @@ async function tvDay(url: URL): Promise<Response> {
 
 
 // ---- Goal clips and match summaries (korascore.net's video list: beIN's own clips on X, official YouTube summaries) ----
-type ClipItem = { id: string; platform: "x" | "yt"; kind: string; title: string; thumb: string | null; slug: string; home: string; away: string; at: number | null; date: string | null; source?: string; team?: string; commentator?: string | null };
+type ClipItem = { id: string; platform: "x" | "yt"; kind: string; title: string; thumb: string | null; slug: string; home: string; away: string; at: number | null; date: string | null; source?: string; team?: string; commentator?: string | null; video?: string[]; nth?: number };
 let clipsCache: { at: number; items: ClipItem[] } | null = null;
 // The older pages (about two weeks back) change slowly: read them every 30 minutes.
 let clipsOld: { at: number; pages: string[] } | null = null;
@@ -257,7 +257,33 @@ let clipsOld: { at: number; pages: string[] } | null = null;
 // Only official posts are used, shown in X's / YouTube's own player (sharing an official post is what Thmanyah's content guide
 // allows); nothing is downloaded.
 const thmPage = new Map<string, { tweet: string | null; yt: string | null }>();   // btolat video id -> what it embeds
-const thmTweet = new Map<string, { user: string; text: string; at: number } | null>();
+const thmTweet = new Map<string, { user: string; text: string; at: number; video: string[] } | null>();
+/** The playable files X's own embed uses for a post's video (its CDN, video.twimg.com): a 720p MP4, then the adaptive HLS list. */
+function xVideo(j: any): string[] {
+  const v = (j?.mediaDetails || []).find((m: any) => m?.type === "video")?.video_info?.variants || [];
+  const mp4 = v.filter((x: any) => x.content_type === "video/mp4" && x.bitrate).sort((a: any, b: any) => b.bitrate - a.bitrate);
+  const best = mp4.find((x: any) => x.bitrate <= 2_500_000) || mp4[mp4.length - 1];
+  const hls = v.find((x: any) => x.content_type === "application/x-mpegURL");
+  return [best?.url, hls?.url].filter((u: unknown): u is string => typeof u === "string" && u.startsWith("https://video.twimg.com/"));
+}
+async function xPost(id: string): Promise<{ user: string; text: string; at: number; video: string[] } | null> {
+  if (thmTweet.has(id)) return thmTweet.get(id)!;
+  // X's public embed data for one post (what the official embed reads): who posted it, its words, when, its video files.
+  const j = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&lang=ar&token=4`, { headers: UA_HDR }).then((r) => r.ok ? r.json() : null).catch(() => null);
+  const v = j ? { user: String(j.user?.screen_name || ""), text: String(j.text || ""), at: Date.parse(j.created_at), video: xVideo(j) } : null;
+  if (v || thmTweet.size > 3000) thmTweet.set(id, v);
+  return v;
+}
+/** «ثالث أهداف الهلال» / «الهدف الثاني للأهلي» / «هدف التعاون الأول»: which of the club's goals this is (0 when not said). */
+function goalNumber(plain: string): number {
+  if (!/هدف|اهداف/.test(plain)) return 0;
+  const w = ["اول", "ثاني", "ثالث", "رابع", "خامس", "سادس", "سابع"];
+  // Only an ordinal tied to the word goal: «ثالث اهداف», «الهدف الثالث», «هدف التعاون الاول» (not «الشوط الاول»).
+  const o = "(اول|ثاني|ثالث|رابع|خامس|سادس|سابع)";
+  const m = plain.match(new RegExp(`(?:^|\\s)(?:ال)?${o}\\s+(?:ال)?اهداف`)) || plain.match(new RegExp(`(?:^|\\s)الهدف\\s+ال${o}(?:ه)?(?=\\s|$)`))
+    || plain.match(new RegExp(`(?:^|\\s)هدف\\s+\\S+\\s+ال${o}(?:ه)?(?=\\s|$)`));
+  return m ? w.indexOf(m[1]) + 1 : 0;
+}
 let thmCache: { at: number; items: ClipItem[] } | null = null;
 const UA_HDR = { "user-agent": "WatchHub/1.0 (personal app; cached 75 s)", "accept-language": "ar" };
 function arn(s: string) { return s.replace(/ـ/g, "").replace(/[\u064B-\u0652]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه"); }
@@ -285,11 +311,7 @@ async function thmanyahItems(): Promise<ClipItem[]> {
         thmPage.set(c.id, { tweet: (page.match(/Tweet\.html\?id=(\d+)/) || [])[1] || null, yt: (page.match(/youtube\.com\/embed\/([A-Za-z0-9_-]{11})/) || [])[1] || null });
       }
       const e = thmPage.get(c.id); if (!e?.tweet) continue;
-      if (!thmTweet.has(e.tweet)) {
-        // X's public embed data for one post (what the official embed reads): who posted it, its words, when.
-        const j = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${e.tweet}&lang=ar&token=4`, { headers: UA_HDR }).then((r) => r.ok ? r.json() : null).catch(() => null);
-        thmTweet.set(e.tweet, j ? { user: String(j.user?.screen_name || ""), text: String(j.text || ""), at: Date.parse(j.created_at) } : null);
-      }
+      await xPost(e.tweet);
     }
     const seen = new Set<string>();
     for (const [, e] of thmPage) {
@@ -305,7 +327,8 @@ async function thmanyahItems(): Promise<ClipItem[]> {
       const kind = !cancelled && scored && !nearMiss ? "goal" : "other";
       const com = (tw.text.match(/بصوت\s+معلّ?ق\s*«?ثمانية»?\s+([^@\n\u2066]+)/) || [])[1]?.trim() || null;
       items.push({ id: e.tweet, platform: "x", kind, title: tw.text.split("\n")[0].trim(), thumb: null, slug: "", home, away, at: tw.at,
-        date: new Date(tw.at + 3 * 3600_000).toISOString().slice(0, 10), source: "thmanyah", team: kind === "goal" ? scorerSide(tw.text, home, away) : "", commentator: com });
+        date: new Date(tw.at + 3 * 3600_000).toISOString().slice(0, 10), source: "thmanyah", team: kind === "goal" ? scorerSide(tw.text, home, away) : "", commentator: com,
+        video: tw.video, nth: kind === "goal" ? goalNumber(plain) : 0 });
     }
     // Thmanyah's YouTube: «أهداف المباراة: الأهلي ضد التعاون 3-1» / «ملخص المباراة: …» shortly after the match.
     const feed = await fetch("https://www.youtube.com/feeds/videos.xml?channel_id=UCj-2hfXdYPPNcLqcBeW3y8g", { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
@@ -345,7 +368,9 @@ async function clipsList(): Promise<Response> {
         const id = x ? x[1] : yt![1]; const slug = (x ? x[2] : yt![2]) || "";
         const alts = [...body.matchAll(/<img class="[^"]*" src="[^"]*ksl-logos[^"]*" alt="([^"]*)"/g)].map((a) => a[1]);
         const kindAr = (body.match(/class="ksl-vc-b[^"]*">([^<]*)</) || [])[1] || "";
-        const kind = /هدف/.test(kindAr) || slug.endsWith("-goal") ? "goal" : /ملخص/.test(kindAr) || slug.endsWith("-highlights") ? "summary" : /كاملة/.test(kindAr) || slug.endsWith("-full-match") ? "full" : "other";
+        // «… يهدر فرصة» / a save / the bar, with no goal in it, is not a goal clip even when the list files it as one.
+        const missOnly = /يهدر|اهدار|إهدار|العارضة|القائم|يتصدى|تصدي|ينقذ/.test(m[2]) && !/يسجل|سجّل|سجل|هدف|يضاعف|يدرك|يمنح|يفتتح|يقلص|يعادل|يتقدم/.test((m[2].match(/class="ksl-vc-t">([^<]*)</) || [])[1] || "");
+        const kind = missOnly ? "other" : /هدف/.test(kindAr) || slug.endsWith("-goal") ? "goal" : /ملخص/.test(kindAr) || slug.endsWith("-highlights") ? "summary" : /كاملة/.test(kindAr) || slug.endsWith("-full-match") ? "full" : "other";
         const title = ((body.match(/class="ksl-vc-t">([^<]*)</) || [])[1] || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").trim();
         const thumb = (body.match(/<img src="([^"]+)"/) || [])[1] || null;
         // An X post id holds its own time (when beIN posted the clip).
@@ -365,6 +390,10 @@ async function clipsList(): Promise<Response> {
         items.push({ id, platform: x ? "x" : "yt", kind, title, thumb, slug: slug.replace(/-(goal|highlights|full-match)$/, ""), home: alts[0] || "", away: alts[1] || "", at, date });
       }
     }
+    // beIN's goal posts: the same official video files, read a few posts at a time (kept once read).
+    const need = items.filter((c) => c.platform === "x" && c.kind === "goal" && !thmTweet.has(c.id)).slice(0, 24);
+    for (let i = 0; i < need.length; i += 6) await Promise.all(need.slice(i, i + 6).map((c) => xPost(c.id)));
+    for (const c of items) if (c.platform === "x") { const p = thmTweet.get(c.id); if (p?.video.length) c.video = p.video; }
     items.push(...await thmanyahItems().catch(() => [] as ClipItem[]));
     if (!items.length) throw new Error("no clips parsed");
     clipsCache = { at: Date.now(), items };

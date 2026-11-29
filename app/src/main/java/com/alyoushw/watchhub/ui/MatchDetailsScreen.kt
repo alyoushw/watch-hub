@@ -100,9 +100,10 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
     var tifoChecked by remember { mutableStateOf(false) }
     // beIN's goal clips (X) and the official summaries (YouTube), checked every minute while the match is on.
     var webClips by remember { mutableStateOf<List<com.alyoushw.watchhub.data.MatchVideo>>(emptyList()) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(m.id) {
         while (true) {
-            webClips = runCatching { com.alyoushw.watchhub.data.MatchClips.forMatch(m) }.getOrDefault(webClips)
+            webClips = runCatching { com.alyoushw.watchhub.data.MatchClips.forMatch(m, context.applicationContext) }.getOrDefault(webClips)
             if (m.state == "pre" && m.startMs - System.currentTimeMillis() > 3600_000L) break
             delay(if (m.state == "post") 5 * 60_000L else 60_000L)
         }
@@ -260,9 +261,9 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
     if (d.events.isEmpty()) { Text("ما فيه أحداث بعد.", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant); return }
     val context = androidx.compose.ui.platform.LocalContext.current
     SummaryButton(videos)
-    val clips = remember(d.events, videos) {
-        assignClips(d.events.map { e -> GoalRef(e.kind.startsWith("هدف") || e.kind.startsWith("ركلة جزاء (هدف"), e.player, e.minute, if (e.teamId == m.homeId) "home" else if (e.teamId == m.awayId) "away" else "") }, videos, m.startMs)
-    }
+    val refs = remember(d.events) { d.events.map { e -> GoalRef(e.kind.startsWith("هدف") || e.kind.startsWith("ركلة جزاء (هدف"), e.player, e.minute, if (e.teamId == m.homeId) "home" else if (e.teamId == m.awayId) "away" else "") } }
+    val clips = remember(refs, videos) { assignClips(refs, videos, m.startMs) }
+    val notes = remember(refs, clips) { refs.map { g -> if (g.isGoal) clipNote(g, videos, clips, m.startMs) else null } }
     Card2 {
         d.events.forEachIndexed { index, e ->
             val icon = when {
@@ -282,6 +283,7 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
                     Text(e.kind + if (team.isNotBlank()) " · $team" else "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (clip != null) Text("▶ شاهد الهدف", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                else notes.getOrNull(index)?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
     }
@@ -461,7 +463,9 @@ private fun TifoStatsPane(t: TifoMatch) {
 private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw.watchhub.data.MatchVideo>) {
     val context = androidx.compose.ui.platform.LocalContext.current
     SummaryButton(videos)
-    val clips = remember(t.events, videos) { assignClips(t.events.map { e -> GoalRef(e.type.startsWith("هدف"), e.player, e.minute, e.side) }, videos, m.startMs) }
+    val refs = remember(t.events) { t.events.map { e -> GoalRef(e.type.startsWith("هدف"), e.player, e.minute, e.side) } }
+    val clips = remember(refs, videos) { assignClips(refs, videos, m.startMs) }
+    val notes = remember(refs, clips) { refs.map { g -> if (g.isGoal) clipNote(g, videos, clips, m.startMs) else null } }
     Card2 {
         t.events.forEachIndexed { index, e ->
             val icon = when {
@@ -479,6 +483,7 @@ private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw
                     )
                 }
                 if (clip != null) Text("▶ شاهد الهدف", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                else notes.getOrNull(index)?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
     }
@@ -554,25 +559,71 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
  */
 private class GoalRef(val isGoal: Boolean, val player: String, val minute: String, val side: String)
 
+/** A goal's rough time on the clock (kick-off + minute, plus the half-time break). */
+private fun goalTime(minute: String, startMs: Long): Long? {
+    val nums = Regex("\\d+").findAll(minute).map { it.value.toInt() }.toList()
+    val base = nums.firstOrNull() ?: return null
+    return startMs + ((base + (if (base > 45) 15 else 0) + (nums.getOrNull(1) ?: 0)) * 60_000L)
+}
+
+/** The consonants of a name, so «Watkins» and «واتكينز» both read «tkns». */
+private fun nameSkeleton(s: String, arabic: Boolean): String {
+    val t = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
+    val sb = StringBuilder()
+    for ((i, ch) in t.withIndex()) {
+        val c = if (arabic) when (ch) {
+            'ب', 'پ' -> 'b'; 'ت', 'ط' -> 't'; 'د', 'ض', 'ذ' -> 'd'; 'ك', 'ق', 'غ', 'گ', 'خ' -> 'k'; 'ج' -> 'j'
+            'س', 'ص', 'ز', 'ث', 'ش' -> 's'; 'ف', 'ڤ' -> 'f'; 'ل' -> 'l'; 'م' -> 'm'; 'ن' -> 'n'; 'ر' -> 'r'; else -> null
+        } else when (ch) {
+            'b', 'p' -> 'b'; 't' -> 't'; 'd' -> 'd'; 'k', 'q', 'g' -> 'k'; 'c' -> if (t.getOrNull(i + 1) in setOf('e', 'i', 'y')) 's' else 'k'
+            'j' -> 'j'; 's', 'z', 'x' -> 's'; 'f', 'v' -> 'f'; 'l' -> 'l'; 'm' -> 'm'; 'n' -> 'n'; 'r' -> 'r'; else -> null
+        }
+        if (c != null && (sb.isEmpty() || sb.last() != c)) sb.append(c)
+    }
+    return sb.toString()
+}
+
+/** The post names this scorer (one of his names, in Arabic letters). */
+private fun namesScorer(post: String, player: String): Boolean {
+    val keys = player.split(Regex("[\\s-]+")).filter { it.length >= 4 }.map { nameSkeleton(it, false) }.filter { it.length >= 3 }
+    if (keys.isEmpty()) return false
+    val words = post.split(Regex("[\\s،,.:!؟\"«»]+")).map { nameSkeleton(it.removePrefix("لل").removePrefix("ل"), true) }.filter { it.length >= 3 }
+    return keys.any { k -> words.any { w -> w == k || (w.length >= 4 && k.length >= 4 && (w.startsWith(k) || k.startsWith(w))) } }
+}
+
 private fun assignClips(events: List<GoalRef>, videos: List<com.alyoushw.watchhub.data.MatchVideo>, startMs: Long): List<com.alyoushw.watchhub.data.MatchVideo?> {
     fun plain(x: String) = java.text.Normalizer.normalize(x, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
-    val clips = videos.filter { it.embed == null && !plain(it.title).contains("highlights") }
-    // Posts that carry their time (beIN, Thmanyah on X): a Thmanyah post also says which club scored, so it only goes to
-    // that club's goals, in order; otherwise the first unused post from just before the goal's approximate time to 25–30
-    // minutes after it. A goal ruled out by VAR has no event, so its post is simply never used.
+    val clips = videos.filter { it.embed?.startsWith("x:") != true && it.embed?.startsWith("yt:") != true && !plain(it.title).contains("highlights") }
+    // Posts that carry their time (beIN, Thmanyah on X). A Thmanyah post says which club scored, and sometimes which of
+    // its goals it is («ثالث أهداف الهلال») or who scored: it only goes to a goal of that club, never before the goal.
+    // A goal ruled out by VAR has no event, so its post is never used.
     val timed = videos.filter { it.kind == "goal" && it.at != null }.sortedBy { it.at }
     val used = HashSet<com.alyoushw.watchhub.data.MatchVideo>()
-    return events.map { g ->
-        if (!g.isGoal) return@map null
+    val pre = HashMap<Int, com.alyoushw.watchhub.data.MatchVideo>()
+    // 1) «the club's n-th goal»: the n-th goal event of that side.
+    val count = HashMap<String, Int>()
+    val nthOf = events.map { g -> if (g.isGoal && g.side.isNotBlank()) count.merge(g.side, 1, Int::plus)!! else 0 }
+    timed.filter { it.nth > 0 && it.team.isNotBlank() }.forEach { c ->
+        val i = events.indices.firstOrNull { events[it].side == c.team && nthOf[it] == c.nth } ?: return@forEach
+        val t = goalTime(events[i].minute, startMs) ?: return@forEach
+        if (i !in pre && c.at!! in (t - 5 * 60_000L)..(t + 6 * 3600_000L)) { pre[i] = c; used += c }
+    }
+    return events.mapIndexed { i, g ->
+        if (!g.isGoal) return@mapIndexed null
+        pre[i]?.let { return@mapIndexed it }
         val player = g.player; val minute = g.minute
-        val nums = Regex("\\d+").findAll(minute).map { it.value.toInt() }.toList()
-        val base = nums.firstOrNull()
-        if (base != null) {
-            val approx = startMs + ((base + (if (base > 45) 15 else 0) + (nums.getOrNull(1) ?: 0)) * 60_000L)
-            val window = (approx - 5 * 60_000L)..(approx + 30 * 60_000L)
-            val bySide = if (g.side.isNotBlank()) timed.firstOrNull { it !in used && it.team == g.side && it.at!! in window } else null
-            val anyTime = bySide ?: timed.firstOrNull { it !in used && it.team.isBlank() && it.at!! in (approx - 5 * 60_000L)..(approx + 25 * 60_000L) }
-            anyTime?.let { used += it; return@map it }
+        val approx = goalTime(minute, startMs)
+        if (approx != null) {
+            // A post that names another of the match's scorers (and not this one) belongs to that goal, not this one.
+            val others = events.filter { it.isGoal && it.player.isNotBlank() && it.player != player }.map { it.player }
+            fun fits(c: com.alyoushw.watchhub.data.MatchVideo) = namesScorer(c.title, player) || others.none { o -> namesScorer(c.title, o) }
+            val free = timed.filter { (it !in used && it.nth == 0 || it !in used && it.team.isBlank()) && fits(it) }
+            // 2) same club, in the half hour after the goal: the one naming the scorer first, else the earliest.
+            val bySide = if (g.side.isNotBlank()) free.filter { it.team == g.side && it.at!! in (approx - 5 * 60_000L)..(approx + 30 * 60_000L) } else emptyList()
+            val pick = bySide.firstOrNull { namesScorer(it.title, player) } ?: bySide.firstOrNull()
+                // 3) beIN's posts (no club given): the first one just before/after the goal's time.
+                ?: free.filter { it.team.isBlank() && it.at!! in (approx - 5 * 60_000L)..(approx + 25 * 60_000L) }.let { l -> l.firstOrNull { namesScorer(it.title, player) } ?: l.firstOrNull() }
+            pick?.let { used += it; return@mapIndexed it }
         }
         val surname = plain(player).split(Regex("[^a-z]+")).filter { it.length >= 3 }.lastOrNull()
         val min = Regex("\\d+").find(minute)?.value
@@ -585,13 +636,36 @@ private fun assignClips(events: List<GoalRef>, videos: List<com.alyoushw.watchhu
 }
 
 private fun playClip(context: android.content.Context, v: com.alyoushw.watchhub.data.MatchVideo) {
-    v.embed?.let { com.alyoushw.watchhub.player.EmbedPlayerActivity.start(context, it); return }
+    // YouTube (the official summaries): in the YouTube app itself, TV app first.
+    v.embed?.takeIf { it.startsWith("yt:") && v.urls.isEmpty() }?.let { openYouTube(context, it.substringAfter(':')); return }
+    // An X post with no video file found: its official embed.
+    if (v.urls.isEmpty()) { v.embed?.let { com.alyoushw.watchhub.player.EmbedPlayerActivity.start(context, it); return }; return }
     val item = com.alyoushw.watchhub.player.QueueItem(
         v.urls,
         com.alyoushw.watchhub.data.WatchEntry(key = "clip:" + v.urls.first().hashCode(), kind = com.alyoushw.watchhub.data.WatchEntry.MOVIE, itemId = "clip", title = v.title),
         recordHistory = false,
     )
     com.alyoushw.watchhub.player.PlayerActivity.start(context, listOf(item), 0)
+}
+
+private fun openYouTube(context: android.content.Context, id: String) {
+    val uri = android.net.Uri.parse("https://www.youtube.com/watch?v=$id")
+    for (pkg in listOf("com.google.android.youtube.tv", "com.google.android.youtube", null)) {
+        val i = android.content.Intent(android.content.Intent.ACTION_VIEW, if (pkg == null) uri else android.net.Uri.parse("vnd.youtube:$id"))
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (pkg != null) i.setPackage(pkg)
+        if (runCatching { context.startActivity(i) }.isSuccess) return
+        if (pkg != null) runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri).setPackage(pkg).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); return }
+    }
+    android.widget.Toast.makeText(context, "ما لقيت تطبيق يفتح يوتيوب", android.widget.Toast.LENGTH_SHORT).show()
+}
+
+/** Under a goal with no clip: whether the sources posted nothing for it, or posted something we could not tie to it. */
+private fun clipNote(g: GoalRef, videos: List<com.alyoushw.watchhub.data.MatchVideo>, assigned: List<com.alyoushw.watchhub.data.MatchVideo?>, startMs: Long): String? {
+    val t = goalTime(g.minute, startMs) ?: return null
+    if (System.currentTimeMillis() < t + 12 * 60_000L) return null
+    val loose = videos.any { v -> v.kind == "goal" && v.at != null && v !in assigned && (v.team.isBlank() || v.team == g.side) && v.at in (t - 5 * 60_000L)..(t + 3 * 3600_000L) }
+    return if (loose) "مقطع غير مؤكد لهذا الهدف" else "لم يُنشر مقطع لهذا الهدف"
 }
 
 /** «▶ ملخص المباراة» above the timeline, when the feed has the match highlights. */

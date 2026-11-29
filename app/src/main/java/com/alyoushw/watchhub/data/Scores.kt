@@ -76,6 +76,8 @@ data class MatchVideo(
     val team: String = "",
     /** The commentator named in the post («بصوت معلّق ثمانية …»). */
     val commentator: String? = null,
+    /** «ثالث أهداف الهلال»: which of its club's goals the post shows (0 when it does not say). */
+    val nth: Int = 0,
 )
 
 data class Leader(val player: String, val teamId: String, val value: Int)
