@@ -64,7 +64,15 @@ data class MatchDetails(
     val videos: List<MatchVideo> = emptyList(),
 )
 
-data class MatchVideo(val title: String, val thumbnail: String?, val urls: List<String>, val seconds: Int)
+data class MatchVideo(
+    val title: String, val thumbnail: String?, val urls: List<String>, val seconds: Int,
+    /** Played in the publisher's own player: "x:<post id>" (beIN on X) or "yt:<video id>" (YouTube). */
+    val embed: String? = null,
+    /** When it was published (X posts carry their own time); used to tie a goal clip to its goal. */
+    val at: Long? = null,
+    /** "goal", "summary" or "full" for clips from the video list. */
+    val kind: String = "",
+)
 
 data class Leader(val player: String, val teamId: String, val value: Int)
 data class Player(val id: String, val name: String, val number: String, val position: String, val age: String, val country: String)

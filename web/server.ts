@@ -246,6 +246,44 @@ async function tvDay(url: URL): Promise<Response> {
   }
 }
 
+
+// ---- Goal clips and match summaries (korascore.net's video list: beIN's own clips on X, official YouTube summaries) ----
+type ClipItem = { id: string; platform: "x" | "yt"; kind: string; title: string; thumb: string | null; slug: string; home: string; away: string; at: number | null };
+let clipsCache: { at: number; items: ClipItem[] } | null = null;
+async function clipsList(): Promise<Response> {
+  const hdr = { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" };
+  if (clipsCache && Date.now() - clipsCache.at < 90_000) return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, items: clipsCache.items }), { headers: hdr });
+  try {
+    const pages = await Promise.all(["", "page/2/", "page/3/"].map((p) =>
+      fetch("https://korascore.net/videos/" + p, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 90 s)", "accept-language": "ar" } }).then((r) => r.ok ? r.text() : "")));
+    const seen = new Set<string>(); const items: ClipItem[] = [];
+    for (const html of pages) {
+      for (const m of html.matchAll(/<a class="ksl-vc" href="https:\/\/korascore\.net\/video\/([^"\/]+)\/">([\s\S]*?)<\/a>/g)) {
+        const key = m[1]; if (seen.has(key)) continue; seen.add(key);
+        const body = m[2];
+        const x = key.match(/^x(\d+)(?:-(.*))?$/);
+        const yt = x ? null : key.match(/^([A-Za-z0-9_-]{11})(?:-(.*))?$/);
+        if (!x && !yt) continue;
+        const id = x ? x[1] : yt![1]; const slug = (x ? x[2] : yt![2]) || "";
+        const alts = [...body.matchAll(/<img class="[^"]*" src="[^"]*ksl-logos[^"]*" alt="([^"]*)"/g)].map((a) => a[1]);
+        const kindAr = (body.match(/class="ksl-vc-b[^"]*">([^<]*)</) || [])[1] || "";
+        const kind = /هدف/.test(kindAr) || slug.endsWith("-goal") ? "goal" : /ملخص/.test(kindAr) || slug.endsWith("-highlights") ? "summary" : /كاملة/.test(kindAr) || slug.endsWith("-full-match") ? "full" : "other";
+        const title = ((body.match(/class="ksl-vc-t">([^<]*)</) || [])[1] || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").trim();
+        const thumb = (body.match(/<img src="([^"]+)"/) || [])[1] || null;
+        // An X post id holds its own time (when beIN posted the clip).
+        const at = x ? Number((BigInt(id) >> 22n) + 1288834974657n) : null;
+        items.push({ id, platform: x ? "x" : "yt", kind, title, thumb, slug: slug.replace(/-(goal|highlights|full-match)$/, ""), home: alts[0] || "", away: alts[1] || "", at });
+      }
+    }
+    if (!items.length) throw new Error("no clips parsed");
+    clipsCache = { at: Date.now(), items };
+    return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, items }), { headers: hdr });
+  } catch (e) {
+    if (clipsCache) return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, stale: true, items: clipsCache.items }), { headers: hdr });
+    return new Response(JSON.stringify({ error: String(e) }), { status: 502, headers: hdr });
+  }
+}
+
 async function footballProxy(url: URL): Promise<Response> {
   const json = (status: number, obj: unknown, extra: Record<string, string> = {}) =>
     new Response(JSON.stringify(obj), { status, headers: { ...CORS, "content-type": "application/json; charset=utf-8", ...extra } });
@@ -719,6 +757,7 @@ Deno.serve({ port }, (req) => {
   if (url.pathname.startsWith("/sources/")) return handleSources(req, url, proxy);
   if (url.pathname.startsWith("/football/")) return footballProxy(url);
   if (url.pathname === "/tv/day") return tvDay(url);
+  if (url.pathname === "/clips") return clipsList();
   if (url.pathname.startsWith("/fouru/")) return fourU(req, url);
   if (url.pathname === "/proxy") return proxy(req, url);
   if (url.pathname.startsWith("/remux/")) return fail(410, "تحويل الفيديو على السيرفر متوقف. افتحه في VLC.");
