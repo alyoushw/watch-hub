@@ -40,6 +40,9 @@ import java.util.concurrent.TimeUnit
 object MatchWidget {
     private const val PREFS = "match_widget"
     const val ACTION_REFRESH = "com.alyoushw.watchhub.WIDGET_REFRESH"
+    const val ACTION_SETTINGS = "com.alyoushw.watchhub.WIDGET_SETTINGS"
+    /** Set when the widget's ⚙ was tapped: the matches settings open on the widget's page. */
+    val openSettings = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     /** Styles: key, Arabic name, background, text colour. */
     val themes = listOf(
@@ -189,6 +192,9 @@ object MatchWidget {
             v.setInt(R.id.w_root, "setBackgroundResource", theme.third)
             v.setTextColor(R.id.w_title, fg); v.setTextColor(R.id.w_updated, fg2); v.setTextColor(R.id.w_empty, fg2)
             v.setTextViewText(R.id.w_updated, "⟳ " + clock(System.currentTimeMillis()))
+            // ⚙ opens this widget's settings in the app (what it shows, size, colours).
+            v.setTextColor(R.id.w_settings, fg2)
+            v.setOnClickPendingIntent(R.id.w_settings, PendingIntent.getActivity(c, 7004, Intent(c, MainActivity::class.java).setAction(ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             v.setOnClickPendingIntent(R.id.w_updated, PendingIntent.getBroadcast(c, 7001, Intent(c, MatchWidgetProvider::class.java).setAction(ACTION_REFRESH), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             v.setOnClickPendingIntent(R.id.w_title, PendingIntent.getActivity(c, 7002, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             rowIds.forEach { v.setViewVisibility(it, View.GONE) }

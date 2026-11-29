@@ -53,6 +53,8 @@ fun MatchesSettingsSection() {
     // A clean list like the app's settings: one line per area, each opening its own page (Back returns to the list).
     var sub by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
     androidx.activity.compose.BackHandler(enabled = sub != 0) { sub = 0 }
+    val widgetAsk by com.alyoushw.watchhub.data.MatchWidget.openSettings.collectAsStateWithLifecycle()
+    LaunchedEffect(widgetAsk) { if (widgetAsk) { sub = 4; com.alyoushw.watchhub.data.MatchWidget.openSettings.value = false } }
     val context = androidx.compose.ui.platform.LocalContext.current
     if (sub == 0) {
         Text("اختر الدوريات والأندية اللي تهمك. تبويب «مباريات» يعرض لك مبارياتهم فقط، وتتزامن اختياراتك مع حسابك على كل أجهزتك.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

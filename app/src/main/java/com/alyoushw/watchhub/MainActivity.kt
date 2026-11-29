@@ -62,6 +62,12 @@ class MainActivity : ComponentActivity() {
             return
         }
         // A match reminder was tapped: open that match's page.
+        // The widget's ⚙: the matches settings, on the widget's page.
+        if (intent?.action == com.alyoushw.watchhub.data.MatchWidget.ACTION_SETTINGS) {
+            com.alyoushw.watchhub.data.MatchWidget.openSettings.value = true
+            (application as WatchHubApp).container.openMatchSettings.value = true
+            return
+        }
         if (intent?.action == com.alyoushw.watchhub.data.MatchReminders.ACTION_OPEN_MATCH) {
             val slug = intent.getStringExtra("slug").orEmpty(); val id = intent.getStringExtra("id").orEmpty()
             if (id.isBlank() && slug.isNotBlank()) { (application as WatchHubApp).container.openMatch.value = "L:$slug"; return }
