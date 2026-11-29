@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alyoushw.watchhub.data.ScoresApi
 import com.alyoushw.watchhub.data.TeamInfo
+import kotlinx.coroutines.launch
 
 /** «مبارياتي»: choose the leagues and clubs whose matches show in the «مباريات» tab (synced with the account). */
 @Composable
@@ -178,6 +179,30 @@ private fun ReminderSettings() {
                 }) { Text("جرّب الصوت") }
                 if (sound.isNotBlank()) androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = { sound = ""; save() }) { Text("الافتراضي") }
             }
+            // A real notice now, for your next match (or the latest one), so you can check the picture, the sound and that a tap
+            // opens that match's page.
+            val cs = androidx.compose.runtime.rememberCoroutineScope()
+            val st = appContainer().settings
+            var testing by remember { mutableStateOf<String?>(null) }
+            androidx.compose.material3.OutlinedButton(modifier = Modifier.fillMaxWidth().focusFrame(), enabled = testing != "…", onClick = {
+                if (android.os.Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    permission.launch(android.Manifest.permission.POST_NOTIFICATIONS); testing = "اسمح بالإشعارات ثم اضغط مرة ثانية"; return@OutlinedButton
+                }
+                testing = "…"
+                cs.launch {
+                    val leagues = st.matchLeagues.value; val teams = st.matchTeams.value
+                    val ids = teams.map { it.substringAfter(':') }.toSet()
+                    val list = runCatching { ScoresApi.fetchMonths(7, ScoresApi.relevant(leagues, teams)) }.getOrDefault(emptyList())
+                        .filter { it.homeId in ids || it.awayId in ids || it.leagueSlug in leagues }
+                    val now = System.currentTimeMillis()
+                    val m = list.filter { it.startMs >= now }.minByOrNull { it.startMs } ?: list.filter { it.startMs < now }.maxByOrNull { it.startMs }
+                    testing = if (m == null) "ما لقينا مباراة لدورياتك وأنديتك، اختر أندية فوق أول" else {
+                        com.alyoushw.watchhub.data.MatchReminders.notify(context, m.id, m.leagueSlug, m.home, m.away, m.homeLogo, m.awayLogo, m.league, m.startMs, 15)
+                        "أرسلنا إشعار تجربة لمباراة ${m.home} × ${m.away}؛ اضغط عليه"
+                    }
+                }
+            }) { Text("🔔 جرّب الإشعار الآن") }
+            testing?.takeIf { it != "…" }?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary) }
             Text("التنبيه يوصلك بصورة المباراة (شعارا الفريقين بألوانهما). الدقة بحدود دقيقة أو دقيقتين، وقد تتأخر لو الجوال في توفير الطاقة.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
