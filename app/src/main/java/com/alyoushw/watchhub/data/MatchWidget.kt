@@ -53,7 +53,7 @@ object MatchWidget {
         Triple("maroon", "عنابي", R.drawable.widget_bg_maroon),
     )
     /** What it shows. */
-    val contents = listOf("next" to "مبارياتي القادمة", "today" to "مباريات اليوم", "live" to "المباشر والقادمة اليوم", "table" to "جدول الدوري")
+    val contents = listOf("next" to "مبارياتي القادمة", "teams" to "مباريات أنديتي المفضلة", "today" to "مباريات اليوم", "live" to "المباشر والقادمة اليوم", "table" to "جدول الدوري")
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     fun theme(c: Context) = prefs(c).getString("theme", "glass").orEmpty()
@@ -65,13 +65,23 @@ object MatchWidget {
         refresh(c)
     }
 
-    fun ids(c: Context): IntArray = AppWidgetManager.getInstance(c).getAppWidgetIds(ComponentName(c, MatchWidgetProvider::class.java))
+    /** The sizes offered in the launcher's widget list (each can still be resized): provider, Arabic name, rows shown. */
+    class Size(val key: String, val label: String, val provider: Class<out AppWidgetProvider>, val rows: Int)
+    val sizes = listOf(
+        Size("s", "صغير 2×2", MatchWidgetSmall::class.java, 2),
+        Size("m", "متوسط 4×2", MatchWidgetProvider::class.java, 3),
+        Size("l", "كبير 4×3", MatchWidgetLarge::class.java, 5),
+        Size("xl", "كبير جداً 4×4", MatchWidgetXL::class.java, 8),
+    )
+    private fun idsOf(c: Context, s: Size): IntArray = AppWidgetManager.getInstance(c).getAppWidgetIds(ComponentName(c, s.provider))
+    fun ids(c: Context): IntArray = sizes.flatMap { idsOf(c, it).toList() }.toIntArray()
 
     /** Asks the launcher to add the widget (Android 8+ launchers that support it); false when it can't. */
-    fun requestPin(c: Context): Boolean {
+    fun requestPin(c: Context, size: String = "m"): Boolean {
         val m = AppWidgetManager.getInstance(c)
         if (!m.isRequestPinAppWidgetSupported) return false
-        return runCatching { m.requestPinAppWidget(ComponentName(c, MatchWidgetProvider::class.java), null, null) }.getOrDefault(false)
+        val p = (sizes.firstOrNull { it.key == size } ?: sizes[1]).provider
+        return runCatching { m.requestPinAppWidget(ComponentName(c, p), null, null) }.getOrDefault(false)
     }
 
     fun refresh(c: Context) {
@@ -124,14 +134,6 @@ object MatchWidget {
         val fg = if (dark) Color.parseColor("#141414") else Color.WHITE
         val fg2 = if (dark) Color.parseColor("#99141414") else Color.parseColor("#B3FFFFFF")
         val accent = Color.parseColor(if (dark) "#0A7A46" else "#4CE38A")
-        val v = RemoteViews(c.packageName, R.layout.widget_matches)
-        v.setInt(R.id.w_root, "setBackgroundResource", theme.third)
-        v.setTextColor(R.id.w_title, fg); v.setTextColor(R.id.w_updated, fg2); v.setTextColor(R.id.w_empty, fg2)
-        v.setTextViewText(R.id.w_updated, "⟳ " + clock(System.currentTimeMillis()))
-        v.setOnClickPendingIntent(R.id.w_updated, PendingIntent.getBroadcast(c, 7001, Intent(c, MatchWidgetProvider::class.java).setAction(ACTION_REFRESH), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-        v.setOnClickPendingIntent(R.id.w_title, PendingIntent.getActivity(c, 7002, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-        rowIds.forEach { v.setViewVisibility(it, View.GONE) }
-
         // One row: right side, middle, left side; and where a tap goes.
         class Row(val right: String, val rightLogo: String?, val mid: String, val left: String, val leftLogo: String?, val midAccent: Boolean, val open: Intent?)
         val rows = ArrayList<Row>()
@@ -153,19 +155,21 @@ object MatchWidget {
             }
             empty = "ما قدرنا نجيب الجدول."
         } else {
-            val leagues = if (content == "next" && (favL.isNotEmpty() || favT.isNotEmpty())) ScoresApi.relevant(favL, favT) else ScoresApi.leagues
-            val all = runCatching { ScoresApi.fetchMonths(if (content == "next") 7 else 1, leagues) }.getOrDefault(emptyList())
+            val leagues = if ((content == "next" || content == "teams") && (favL.isNotEmpty() || favT.isNotEmpty())) ScoresApi.relevant(if (content == "teams") emptySet() else favL, favT) else ScoresApi.leagues
+            val all = runCatching { ScoresApi.fetchMonths(if (content == "next" || content == "teams") 7 else 1, leagues) }.getOrDefault(emptyList())
             val now = System.currentTimeMillis()
             val today = LocalDate.now(ZoneId.systemDefault())
             fun day(m: LiveMatch) = Instant.ofEpochMilli(m.startMs).atZone(ZoneId.systemDefault()).toLocalDate()
             fun mine(m: LiveMatch) = m.leagueSlug in favL || m.homeId in favIds || m.awayId in favIds || (favL.isEmpty() && favT.isEmpty())
             val picked = when (content) {
                 "today" -> all.filter { day(it) == today }.sortedWith(compareBy<LiveMatch> { if (mine(it)) 0 else 1 }.thenBy { it.startMs })
+                "teams" -> all.filter { (it.homeId in favIds || it.awayId in favIds) && (it.state == "in" || (it.state == "pre" && it.startMs > now - 3 * 3600_000L)) }.sortedWith(compareBy<LiveMatch> { if (it.state == "in") 0 else 1 }.thenBy { it.startMs })
                 "live" -> all.filter { it.state == "in" || (it.state == "pre" && day(it) == today) }.sortedWith(compareBy<LiveMatch> { if (it.state == "in") 0 else 1 }.thenBy { it.startMs })
                 else -> all.filter { mine(it) && (it.state == "in" || (it.state == "pre" && it.startMs > now - 3 * 3600_000L)) }.sortedWith(compareBy<LiveMatch> { if (it.state == "in") 0 else 1 }.thenBy { it.startMs })
             }.distinctBy { it.id }.take(8)
             title = contents.firstOrNull { it.first == content }?.second ?: "المباريات"
             if (content == "next" && favL.isEmpty() && favT.isEmpty()) empty = "اختر دورياتك وأنديتك من إعدادات المباريات."
+            if (content == "teams" && favT.isEmpty()) empty = "اختر أنديتك المفضلة من إعدادات المباريات."
             picked.forEach { m ->
                 val mid = when (m.state) {
                     "in" -> "${m.homeScore} - ${m.awayScore}\n${m.clock.ifBlank { "مباشر" }}"
@@ -177,26 +181,38 @@ object MatchWidget {
                 rows += Row(m.home, m.homeLogo, mid, m.away, m.awayLogo, m.state == "in", open)
             }
         }
-        v.setTextViewText(R.id.w_title, title)
-        leagueOpen?.let { v.setOnClickPendingIntent(R.id.w_title, PendingIntent.getActivity(c, 7003, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)) }
-        v.setViewVisibility(R.id.w_empty, if (rows.isEmpty()) View.VISIBLE else View.GONE)
-        v.setTextViewText(R.id.w_empty, empty)
-        rows.take(8).forEachIndexed { i, r ->
-            v.setViewVisibility(rowIds[i], View.VISIBLE)
-            v.setTextViewText(homeIds[i], r.right); v.setTextColor(homeIds[i], fg)
-            v.setTextViewText(timeIds[i], r.mid); v.setTextColor(timeIds[i], if (r.midAccent) accent else fg)
-            v.setTextViewText(awayIds[i], r.left); v.setTextColor(awayIds[i], if (r.leftLogo == null) fg2 else fg)
-            val hb = logo(r.rightLogo); val ab = logo(r.leftLogo)
-            if (hb != null) { v.setImageViewBitmap(hLogoIds[i], hb); v.setViewVisibility(hLogoIds[i], View.VISIBLE) } else v.setViewVisibility(hLogoIds[i], if (r.rightLogo == null) View.GONE else View.INVISIBLE)
-            if (ab != null) { v.setImageViewBitmap(aLogoIds[i], ab); v.setViewVisibility(aLogoIds[i], View.VISIBLE) } else v.setViewVisibility(aLogoIds[i], if (r.leftLogo == null) View.GONE else View.INVISIBLE)
-            val open = r.open ?: leagueOpen ?: Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            v.setOnClickPendingIntent(rowIds[i], PendingIntent.getActivity(c, 7100 + i, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        // The same content in each size, with as many rows as that size holds.
+        for (size in sizes) {
+            val sizeIds = idsOf(c, size); if (sizeIds.isEmpty()) continue
+            val limit = size.rows
+            val v = RemoteViews(c.packageName, R.layout.widget_matches)
+            v.setInt(R.id.w_root, "setBackgroundResource", theme.third)
+            v.setTextColor(R.id.w_title, fg); v.setTextColor(R.id.w_updated, fg2); v.setTextColor(R.id.w_empty, fg2)
+            v.setTextViewText(R.id.w_updated, "⟳ " + clock(System.currentTimeMillis()))
+            v.setOnClickPendingIntent(R.id.w_updated, PendingIntent.getBroadcast(c, 7001, Intent(c, MatchWidgetProvider::class.java).setAction(ACTION_REFRESH), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            v.setOnClickPendingIntent(R.id.w_title, PendingIntent.getActivity(c, 7002, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            rowIds.forEach { v.setViewVisibility(it, View.GONE) }
+            v.setTextViewText(R.id.w_title, title)
+            leagueOpen?.let { v.setOnClickPendingIntent(R.id.w_title, PendingIntent.getActivity(c, 7003, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)) }
+            v.setViewVisibility(R.id.w_empty, if (rows.isEmpty()) View.VISIBLE else View.GONE)
+            v.setTextViewText(R.id.w_empty, empty)
+            rows.take(limit).forEachIndexed { i, r ->
+                v.setViewVisibility(rowIds[i], View.VISIBLE)
+                v.setTextViewText(homeIds[i], r.right); v.setTextColor(homeIds[i], fg)
+                v.setTextViewText(timeIds[i], r.mid); v.setTextColor(timeIds[i], if (r.midAccent) accent else fg)
+                v.setTextViewText(awayIds[i], r.left); v.setTextColor(awayIds[i], if (r.leftLogo == null) fg2 else fg)
+                val hb = logo(r.rightLogo); val ab = logo(r.leftLogo)
+                if (hb != null) { v.setImageViewBitmap(hLogoIds[i], hb); v.setViewVisibility(hLogoIds[i], View.VISIBLE) } else v.setViewVisibility(hLogoIds[i], if (r.rightLogo == null) View.GONE else View.INVISIBLE)
+                if (ab != null) { v.setImageViewBitmap(aLogoIds[i], ab); v.setViewVisibility(aLogoIds[i], View.VISIBLE) } else v.setViewVisibility(aLogoIds[i], if (r.leftLogo == null) View.GONE else View.INVISIBLE)
+                val open = r.open ?: leagueOpen ?: Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                v.setOnClickPendingIntent(rowIds[i], PendingIntent.getActivity(c, 7100 + i, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            }
+            AppWidgetManager.getInstance(c).updateAppWidget(sizeIds, v)
         }
-        AppWidgetManager.getInstance(c).updateAppWidget(ids, v)
     }
 }
 
-class MatchWidgetProvider : AppWidgetProvider() {
+open class MatchWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) = MatchWidget.refresh(context)
     override fun onEnabled(context: Context) = MatchWidget.refresh(context)
     override fun onDisabled(context: Context) { WorkManager.getInstance(context).cancelUniqueWork("match-widget") }
@@ -205,6 +221,11 @@ class MatchWidgetProvider : AppWidgetProvider() {
         if (intent.action == MatchWidget.ACTION_REFRESH) MatchWidget.refresh(context)
     }
 }
+
+/** The other sizes: the same widget, a different starting size in the launcher's list. */
+class MatchWidgetSmall : MatchWidgetProvider()
+class MatchWidgetLarge : MatchWidgetProvider()
+class MatchWidgetXL : MatchWidgetProvider()
 
 class MatchWidgetWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {

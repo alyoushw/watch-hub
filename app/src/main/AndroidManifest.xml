@@ -120,6 +120,42 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_matches_info" />
         </receiver>
+        <!-- The same widget, another size. -->
+        <receiver
+            android:name=".data.MatchWidgetSmall"
+            android:exported="true"
+            android:label="@string/widget_matches_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_matches_small" />
+        </receiver>
+        <!-- The same widget, another size. -->
+        <receiver
+            android:name=".data.MatchWidgetLarge"
+            android:exported="true"
+            android:label="@string/widget_matches_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_matches_large" />
+        </receiver>
+        <!-- The same widget, another size. -->
+        <receiver
+            android:name=".data.MatchWidgetXL"
+            android:exported="true"
+            android:label="@string/widget_matches_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_matches_xl" />
+        </receiver>
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"

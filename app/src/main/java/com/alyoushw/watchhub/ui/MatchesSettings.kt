@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
@@ -49,10 +50,31 @@ fun MatchesSettingsSection() {
         }
     }
 
-    Text("اختر الدوريات والأندية اللي تهمك. تبويب «مباريات» يعرض لك مبارياتهم فقط، وتتزامن اختياراتك مع حسابك على كل أجهزتك.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    // A clean list like the app's settings: one line per area, each opening its own page (Back returns to the list).
+    var sub by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+    androidx.activity.compose.BackHandler(enabled = sub != 0) { sub = 0 }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    if (sub == 0) {
+        Text("اختر الدوريات والأندية اللي تهمك. تبويب «مباريات» يعرض لك مبارياتهم فقط، وتتزامن اختياراتك مع حسابك على كل أجهزتك.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
+            MenuRow("🏆", "الدوريات", if (leagues.isEmpty()) "ما اخترت دوري" else "${leagues.size} مختارة") { sub = 1 }
+            MenuRow("⭐", "أنديتي المفضلة", if (teams.isEmpty()) "ما اخترت نادي" else "${teams.size} نادي") { sub = 2 }
+            MenuRow("🔔", "تذكير المباريات", if (com.alyoushw.watchhub.data.MatchReminders.enabled(context)) "مفعّل" else "متوقف") { sub = 3 }
+            MenuRow("🧩", "ويدجت الشاشة الرئيسية", "الحجم والمحتوى والألوان") { sub = 4 }
+        }
+        Text("المباريات تطلع للنادي في كل البطولات (الدوري والأبطال وغيرها) من اختيار واحد.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    Text(
+        "‹ " + listOf("", "الدوريات", "أنديتي المفضلة", "تذكير المباريات", "ويدجت الشاشة الرئيسية")[sub], fontWeight = FontWeight.Bold, fontSize = 18.sp,
+        modifier = Modifier.focusFrame(RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).clickable { sub = 0 }.padding(horizontal = 6.dp, vertical = 6.dp),
+    )
+    when (sub) {
+        3 -> { ReminderSettings(); return }
+        4 -> { WidgetSettings(); return }
+    }
 
-    Text("الدوريات", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.padding(top = 8.dp))
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
+    if (sub == 1) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
         ScoresApi.leagues.forEach { l ->
             val on = l.slug in leagues
             Row(
@@ -69,11 +91,12 @@ fun MatchesSettingsSection() {
         }
     }
 
+    if (sub != 2) return
     // Clubs: pick a league, and all its clubs are listed to tick (no typing needed). Each club shows once, under its own league.
     val domestic = remember { ScoresApi.leagues.filter { ScoresApi.isDomestic(it.slug) } }
     var pickLeague by remember { mutableStateOf(domestic.first().slug) }
     val clubs = remember(all) { all.filter { ScoresApi.isDomestic(it.leagueSlug) }.distinctBy { it.id } }
-    Text("أنديتي المفضلة (${teams.size})", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.padding(top = 12.dp))
+    Text("المختارة: ${teams.size}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(domestic) { l ->
             val on = l.slug == pickLeague
@@ -110,9 +133,21 @@ fun MatchesSettingsSection() {
         }
         if (all.isNotEmpty() && shown.isEmpty()) Text("ما لقينا أندية لهذا الدوري من المصدر.", Modifier.padding(14.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    ReminderSettings()
-    WidgetSettings()
-    Text("المباريات تطلع للنادي في كل البطولات (الدوري والأبطال وغيرها) من اختيار واحد.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun MenuRow(icon: String, title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        androidx.compose.foundation.layout.Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) { Text(icon, fontSize = 17.sp) }
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+        Text("‹", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 20.sp)
+    }
 }
 
 
@@ -125,6 +160,7 @@ private fun WidgetSettings() {
     var theme by remember { mutableStateOf(w.theme(context)) }
     var content by remember { mutableStateOf(w.content(context)) }
     var league by remember { mutableStateOf(w.league(context)) }
+    var size by remember { mutableStateOf("m") }
     fun save() = w.configure(context, theme, content, league)
     @Composable fun chip(label: String, on: Boolean, onClick: () -> Unit) = Text(
         label, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
@@ -136,9 +172,13 @@ private fun WidgetSettings() {
         Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("ويدجت المباريات على الشاشة الرئيسية", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text("الحجم", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            w.sizes.forEach { z -> chip(z.label, size == z.key) { size = z.key } }
+        }
+        Text("وبعد ما تضيفه تقدر تكبّره أو تصغّره بالضغط المطوّل عليه.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         androidx.compose.material3.Button(modifier = Modifier.focusFrame(), onClick = {
-            if (!w.requestPin(context)) android.widget.Toast.makeText(context, "اضغط مطولاً على الشاشة الرئيسية ← الأدوات (Widgets) ← Watch Hub", android.widget.Toast.LENGTH_LONG).show()
+            if (!w.requestPin(context, size)) android.widget.Toast.makeText(context, "اضغط مطولاً على الشاشة الرئيسية ← الأدوات (Widgets) ← Watch Hub", android.widget.Toast.LENGTH_LONG).show()
         }) { Text("➕ أضف الويدجت للشاشة الرئيسية") }
         Text("يعرض", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

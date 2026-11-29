@@ -28,7 +28,8 @@
             android:id="@+id/w_updated"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:paddingHorizontal="8dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
             android:textColor="#B3FFFFFF"
             android:textSize="13sp" />
     </LinearLayout>
@@ -46,10 +47,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:minHeight="40dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="4dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
         android:visibility="gone">
         <TextView
             android:id="@+id/w_home0"
@@ -65,7 +66,8 @@
             android:id="@+id/w_hlogo0"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -81,7 +83,8 @@
             android:id="@+id/w_alogo0"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -100,10 +103,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:minHeight="40dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="4dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
         android:visibility="gone">
         <TextView
             android:id="@+id/w_home1"
@@ -119,7 +122,8 @@
             android:id="@+id/w_hlogo1"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -135,7 +139,8 @@
             android:id="@+id/w_alogo1"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -154,10 +159,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:minHeight="40dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="4dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
         android:visibility="gone">
         <TextView
             android:id="@+id/w_home2"
@@ -173,7 +178,8 @@
             android:id="@+id/w_hlogo2"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -189,7 +195,8 @@
             android:id="@+id/w_alogo2"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -208,10 +215,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:minHeight="40dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="4dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
         android:visibility="gone">
         <TextView
             android:id="@+id/w_home3"
@@ -227,7 +234,8 @@
             android:id="@+id/w_hlogo3"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -243,7 +251,8 @@
             android:id="@+id/w_alogo3"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -262,10 +271,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:minHeight="40dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="4dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
         android:visibility="gone">
         <TextView
             android:id="@+id/w_home4"
@@ -281,7 +290,8 @@
             android:id="@+id/w_hlogo4"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -297,7 +307,8 @@
             android:id="@+id/w_alogo4"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -316,10 +327,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:minHeight="40dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="4dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
         android:visibility="gone">
         <TextView
             android:id="@+id/w_home5"
@@ -335,7 +346,8 @@
             android:id="@+id/w_hlogo5"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -351,7 +363,8 @@
             android:id="@+id/w_alogo5"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -370,10 +383,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:minHeight="40dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="4dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
         android:visibility="gone">
         <TextView
             android:id="@+id/w_home6"
@@ -389,7 +402,8 @@
             android:id="@+id/w_hlogo6"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -405,7 +419,8 @@
             android:id="@+id/w_alogo6"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -424,10 +439,10 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:minHeight="40dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="4dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
         android:visibility="gone">
         <TextView
             android:id="@+id/w_home7"
@@ -443,7 +458,8 @@
             android:id="@+id/w_hlogo7"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
@@ -459,7 +475,8 @@
             android:id="@+id/w_alogo7"
             android:layout_width="26dp"
             android:layout_height="26dp"
-            android:layout_marginHorizontal="8dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
             android:contentDescription="@null"
             android:scaleType="fitCenter" />
         <TextView
