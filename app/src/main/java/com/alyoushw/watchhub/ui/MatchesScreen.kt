@@ -529,6 +529,7 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
     val isFav = "${ref.slug}:${ref.id}" in favTeams
     // The coach: from the club's latest line-up in the open feed (ESPN's list of coaches is historical).
     var coach by remember(ref) { mutableStateOf<String?>(null) }
+    var coachId by remember(ref) { mutableStateOf<Long?>(null) }
     // Everything at once (not one after the other), so the page fills quickly.
     LaunchedEffect(ref) {
         coroutineScope {
@@ -538,7 +539,8 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
                 val lastGame = games.filter { it.state == "post" }.maxByOrNull { it.startMs } ?: return@launch
                 val tid = runCatching { com.alyoushw.watchhub.data.TifoApi.find(lastGame) }.getOrNull() ?: return@launch
                 val t = runCatching { com.alyoushw.watchhub.data.TifoApi.match(tid, false) }.getOrNull() ?: return@launch
-                coach = (if (lastGame.homeId == ref.id) t.home?.coach else t.away?.coach)?.takeIf { it.isNotBlank() }
+                val l = if (lastGame.homeId == ref.id) t.home else t.away
+                coach = l?.coach?.takeIf { it.isNotBlank() }; coachId = l?.coachId
             }
             launch { table = runCatching { ScoresApi.standings(ref.slug) }.getOrDefault(emptyList()) }
             launch { squad = runCatching { ScoresApi.roster(ref.slug, ref.id) }.getOrDefault(emptyList()) }
@@ -644,11 +646,13 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
                 }
                 coach?.let { c ->
                     item {
+                        // The coach opens his own page (photo, career, every club he coached).
                         Row(
-                            Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp),
+                            Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+                                .focusFrame(RoundedCornerShape(18.dp)).clickable { com.alyoushw.watchhub.data.PlayerInfo.show(com.alyoushw.watchhub.data.PlayerInfo.Ref(c, coachId, null, ref.slug, coach = true)) }.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            PlayerAvatar(c, null, 44.dp, clickable = false)
+                            PlayerAvatar(c, coachId, 44.dp, clickable = false)
                             Column(Modifier.weight(1f)) {
                                 Text("المدرب", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                                 Text(playerName(c), fontSize = 16.sp, fontWeight = FontWeight.Bold)

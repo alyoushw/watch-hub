@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Locale
@@ -22,7 +23,7 @@ import java.util.concurrent.TimeUnit
  * season's numbers). Any player name in the app can open the page: [show].
  */
 object PlayerInfo {
-    data class Ref(val name: String, val fotmob: Long? = null, val espn: String? = null, val slug: String? = null)
+    data class Ref(val name: String, val fotmob: Long? = null, val espn: String? = null, val slug: String? = null, val coach: Boolean = false)
 
     /** The player page to show (one page for the whole app, drawn on top of everything). */
     val open = MutableStateFlow<Ref?>(null)
@@ -120,7 +121,7 @@ object PlayerInfo {
                 val ent = e.optJSONObject(id) ?: return@firstNotNullOfOrNull null
                 val jobs = ent.optJSONObject("claims")?.optJSONArray("P106")
                 val footballer = jobs != null && (0 until jobs.length()).any { i ->
-                    jobs.optJSONObject(i)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id") == "Q937857"
+                    jobs.optJSONObject(i)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id").let { it == "Q937857" || it == "Q628099" }  // footballer or football manager
                 }
                 if (!footballer) return@firstNotNullOfOrNull null
                 prefs?.edit()?.putString("$k#q", id)?.apply()
@@ -143,9 +144,19 @@ object PlayerInfo {
         return runCatching { java.time.LocalDate.of(y, mo, d) }.getOrNull()
     }
     private fun commons(file: String, width: Int) = "https://commons.wikimedia.org/wiki/Special:FilePath/" + URLEncoder.encode(file.replace(' ', '_'), "UTF-8").replace("+", "_") + "?width=$width"
-    suspend fun spells(name: String): List<Spell> {
+    /** A coach's birth date and nationality (Wikidata): date, Arabic country, English country. */
+    suspend fun coachFacts(name: String): Triple<java.time.LocalDate?, String?, String?> {
+        val q = prefs?.getString("${key(name)}#q", null) ?: return Triple(null, null, null)
+        val c = json("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=claims&ids=$q")?.optJSONObject("entities")?.optJSONObject(q)?.optJSONObject("claims")
+        val born = c?.optJSONArray("P569")?.optJSONObject(0)?.optJSONObject("mainsnak")?.let { wdDate(JSONObject().put("x", JSONArray().put(it)), "x") }
+        val cid = c?.optJSONArray("P27")?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id")
+        val l = cid?.let { json("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=labels&languages=ar%7Cen&ids=$it") }?.optJSONObject("entities")?.optJSONObject(cid)?.optJSONObject("labels")
+        return Triple(born, l?.optJSONObject("ar")?.optString("value"), l?.optJSONObject("en")?.optString("value"))
+    }
+
+    suspend fun spells(name: String, prop: String = "P54"): List<Spell> {
         val q = prefs?.getString("${key(name)}#q", null) ?: return emptyList()
-        val ent = json("https://www.wikidata.org/w/api.php?action=wbgetclaims&format=json&property=P54&entity=$q")?.optJSONObject("claims")?.optJSONArray("P54") ?: return emptyList()
+        val ent = json("https://www.wikidata.org/w/api.php?action=wbgetclaims&format=json&property=$prop&entity=$q")?.optJSONObject("claims")?.optJSONArray(prop) ?: return emptyList()
         class Raw(val team: String, val start: java.time.LocalDate?, val end: java.time.LocalDate?, val how: String?)
         val raw = (0 until ent.length()).mapNotNull { ent.optJSONObject(it) }.mapNotNull { c ->
             val team = c.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id") ?: return@mapNotNull null
@@ -242,10 +253,12 @@ object PlayerInfo {
 
     // Every source asked at the same time (ESPN, Wikidata, the open feed), not one after the other.
     private suspend fun build(r: Ref): Profile = kotlinx.coroutines.coroutineScope {
-        val idD = async { r.espn ?: espnId(r.name) }
+        // A coach: no ESPN player page; his coaching career (Wikidata «coach of sports team») and his facts instead.
+        val idD = async { if (r.coach) null else r.espn ?: espnId(r.name) }
         val fmD = async { r.fotmob ?: fotmobId(r.name, r.slug) }
         val arD = async { arabicName(r.name, needImage = true) }
         val spD = async { arD.await(); runCatching { spells(r.name) }.getOrDefault(emptyList()) }
+        val coachD = async { if (!r.coach) null else { arD.await(); runCatching { spells(r.name, "P6087") }.getOrDefault(emptyList()) to runCatching { coachFacts(r.name) }.getOrNull() } }
         val seasonD = async {
             val out = ArrayList<Pair<String, String>>()
             fmD.await()?.let { fm -> TifoApi.file("player/$fm.json", 60 * 60_000L) }?.let { p ->
@@ -326,6 +339,27 @@ object PlayerInfo {
             if (built.isNotEmpty()) movesOut = built
         }
         val season = seasonD.await()
+        val coachInfo = coachD.await()
+        if (coachInfo != null) {
+            // The coach's page: the clubs he coached (with each move between them), then his playing days.
+            val (coached, facts) = coachInfo
+            val years = { x: Spell -> (x.start?.year?.toString() ?: "؟") + " - " + (x.end?.year?.toString() ?: if (x.start != null) "الآن" else "؟") }
+            val careerC = coached.reversed().map { x -> Club(x.club + (if (x.national) " (منتخب)" else "") + " · مدرب", x.logo, years(x)) } +
+                sp.reversed().map { x -> Club(x.club + (if (x.national) " (منتخب)" else "") + " · لاعب", x.logo, years(x)) }
+            val movesC = (1 until coached.size).map { i ->
+                val a0 = coached[i - 1]; val b0 = coached[i]
+                Move(b0.start?.format(fmt) ?: "", a0.club, a0.logo, b0.club, b0.logo, "")
+            }.reversed()
+            val now = coached.lastOrNull { it.end == null && !it.national } ?: coached.lastOrNull()
+            val born = facts?.first
+            val iso2 = facts?.third?.let { en -> Locale.getISOCountries().firstOrNull { Locale("", it).getDisplayCountry(Locale.ENGLISH).equals(en, true) } }
+            return@coroutineScope Profile(
+                name = r.name, arabic = arName, photo = photo(fm), wide = wideImage(r.name), age = born?.let { java.time.Period.between(it, java.time.LocalDate.now()).years.toString() },
+                born = born?.format(fmt), country = facts?.second, flag = iso2?.let { "https://flagcdn.com/w80/${it.lowercase()}.png" },
+                position = "مدرب", number = null, height = null, weight = null, team = now?.club, teamLogo = now?.logo, club = null, countryEn = facts?.third,
+                career = careerC, moves = movesC, season = emptyList(),
+            )
+        }
         Profile(
             name = name, arabic = arName, photo = photo(fm), wide = wideImage(r.name) ?: wideImage(name), age = a?.optString("age")?.ifBlank { null }, born = dob,
             country = countryAr(a?.optString("citizenship"), iso3), flag = flag,

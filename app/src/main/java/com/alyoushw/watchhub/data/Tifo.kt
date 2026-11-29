@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 /** One player on the pitch (lineup): [x],[y] are the feed's own pitch coordinates (0..1, own goal at y≈0.1). */
 data class TPlayer(val id: Long, val name: String, val number: String, val role: String, val x: Float, val y: Float, val captain: Boolean, val rating: Double?, val country: String, val age: Int?)
 
-data class TLineup(val formation: String, val coach: String?, val starters: List<TPlayer>, val subs: List<TPlayer>, val unavailable: List<String>)
+data class TLineup(val formation: String, val coach: String?, val starters: List<TPlayer>, val subs: List<TPlayer>, val unavailable: List<String>, val coachId: Long? = null)
 
 data class TEvent(val minute: String, val type: String, val side: String, val player: String, val assist: String?, val out: String?, val how: String?, val score: String?)
 
@@ -117,7 +117,8 @@ object TifoApi {
         val st = players(o.optJSONArray("starters"))
         if (st.isEmpty()) return null
         val un = o.optJSONArray("unavailable")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("name")?.ifBlank { null } } }.orEmpty()
-        return TLineup(o.optString("formation"), o.optJSONObject("coach")?.let { c -> if (c.isNull("name")) null else c.optString("name").ifBlank { null } }, st, players(o.optJSONArray("subs")), un)
+        return TLineup(o.optString("formation"), o.optJSONObject("coach")?.let { c -> if (c.isNull("name")) null else c.optString("name").ifBlank { null } }, st, players(o.optJSONArray("subs")), un,
+            o.optJSONObject("coach")?.optLong("id")?.takeIf { it > 0 })
     }
 
     /** The full match file; a live match is read every 30 s, a finished one every 10 minutes. */

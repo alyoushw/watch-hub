@@ -523,7 +523,16 @@ private fun LineupsTab(m: LiveMatch, t: TifoMatch?, d: MatchDetails?) {
         PitchCard(m, h, a)
         listOf(m.home to h, m.away to a).forEach { (name, l) ->
             Card2 {
-                Text("$name · المدرب: ${l.coach ?: "—"}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Text("$name", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                l.coach?.let { cn ->
+                    Row(
+                        Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(8.dp)).clickable { com.alyoushw.watchhub.data.PlayerInfo.show(com.alyoushw.watchhub.data.PlayerInfo.Ref(cn, l.coachId, null, m.leagueSlug, coach = true)) },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PlayerAvatar(cn, l.coachId, 34.dp, clickable = false)
+                        Text("المدرب: " + playerName(cn), fontSize = 14.sp)
+                    }
+                }
                 Text("الاحتياط", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 l.subs.forEach { p ->
                     // Each name takes the remote's focus, so the list scrolls a line at a time on TV.
