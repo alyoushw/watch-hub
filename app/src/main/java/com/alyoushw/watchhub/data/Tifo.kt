@@ -59,6 +59,16 @@ object TifoApi {
         }?.also { cache[path] = Hit(System.currentTimeMillis(), it) } ?: cache[path]?.json
     }
 
+    /** A file of the open feed as it is (league pages: comp/{id}/standings.json, fixtures, players, transfers, team-of-round). */
+    suspend fun file(path: String, ttl: Long = 10 * 60_000L): JSONObject? = get(path, ttl)
+
+    /** Tifo's competition id for an ESPN league / cup. */
+    val compOf = mapOf(
+        "ksa.1" to 536, "uefa.champions" to 42, "eng.1" to 47, "esp.1" to 87, "ita.1" to 55, "ger.1" to 54, "fra.1" to 53,
+        "uefa.europa" to 73, "afc.champions" to 525, "ksa.kings.cup" to 9942, "afc.cup" to 9469, "fifa.intercontinental_cup" to 10703,
+        "uefa.europa.conf" to 10216,
+    )
+
     private fun norm(s: String): String = s.lowercase().replace(Regex("\\b(fc|cf|sc|fk)\\b"), "").replace(Regex("[^a-z0-9\\u0621-\\u064a]"), "")
 
     /** The Tifo match id of an ESPN match: same kick-off (±25 min) and the same teams (English or Arabic names). */

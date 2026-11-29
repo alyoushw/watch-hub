@@ -649,13 +649,18 @@ private fun playClip(context: android.content.Context, v: com.alyoushw.watchhub.
 }
 
 private fun openYouTube(context: android.content.Context, id: String) {
-    val uri = android.net.Uri.parse("https://www.youtube.com/watch?v=$id")
-    for (pkg in listOf("com.google.android.youtube.tv", "com.google.android.youtube", null)) {
-        val i = android.content.Intent(android.content.Intent.ACTION_VIEW, if (pkg == null) uri else android.net.Uri.parse("vnd.youtube:$id"))
-            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (pkg != null) i.setPackage(pkg)
+    val web = android.net.Uri.parse("https://www.youtube.com/watch?v=$id")
+    // The TV app (Android TV / Google TV) opens the video from the normal watch link (with «vnd.youtube:» it only opens
+    // its home screen); the phone app takes either. Then any app that opens YouTube links, as the last resort.
+    val tries = listOf(
+        android.content.Intent(android.content.Intent.ACTION_VIEW, web).setPackage("com.google.android.youtube.tv"),
+        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("vnd.youtube:$id")).setPackage("com.google.android.youtube"),
+        android.content.Intent(android.content.Intent.ACTION_VIEW, web).setPackage("com.google.android.youtube"),
+        android.content.Intent(android.content.Intent.ACTION_VIEW, web),
+    )
+    for (i in tries) {
+        i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("force_fullscreen", true)
         if (runCatching { context.startActivity(i) }.isSuccess) return
-        if (pkg != null) runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri).setPackage(pkg).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); return }
     }
     android.widget.Toast.makeText(context, "ما لقيت تطبيق يفتح يوتيوب", android.widget.Toast.LENGTH_SHORT).show()
 }

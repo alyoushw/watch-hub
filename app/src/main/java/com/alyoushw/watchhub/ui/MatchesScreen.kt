@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.alyoushw.watchhub.data.LiveMatch
 import com.alyoushw.watchhub.data.ScoresApi
+import com.alyoushw.watchhub.data.TifoApi
 import com.alyoushw.watchhub.data.StandingRow
 import com.alyoushw.watchhub.data.TeamInfo
 import kotlinx.coroutines.async
@@ -628,6 +629,14 @@ private fun LeagueDialog(
     slug: String, favLeagues: Set<String>, favTeams: Set<String>, favIds: Set<String>, matches: List<LiveMatch>,
     onClub: (ClubRef) -> Unit, onOpenDetails: (LiveMatch) -> Unit, onSources: (LiveMatch) -> Unit, onClose: () -> Unit,
 ) {
+    // The league's own page (table, matches, players, transfers, team of the round) where the open feed covers it.
+    TifoApi.compOf[slug]?.let { comp ->
+        val st = appContainer().settings
+        LeaguePage(slug, comp, slug in favLeagues, onFollow = {
+            st.setMatchPrefs(if (slug in st.matchLeagues.value) st.matchLeagues.value - slug else st.matchLeagues.value + slug, st.matchTeams.value)
+        }, matches, onClub, onOpenDetails, onClose)
+        return
+    }
     var board by remember(slug) { mutableStateOf(matches.filter { it.leagueSlug == slug }) }
     LaunchedEffect(slug) {
         val l = ScoresApi.league(slug)
