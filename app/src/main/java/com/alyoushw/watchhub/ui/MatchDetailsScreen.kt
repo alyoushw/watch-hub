@@ -74,6 +74,8 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
     var d by remember { mutableStateOf<MatchDetails?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
+    // ⟳: fetches the events, the goal clips and the line-ups again right away (instead of waiting for the next check).
+    var reload by remember { mutableIntStateOf(0) }
     var homeRow by remember { mutableStateOf<StandingRow?>(null) }
     var awayRow by remember { mutableStateOf<StandingRow?>(null) }
     var homeLast by remember { mutableStateOf<LiveMatch?>(null) }
@@ -89,7 +91,8 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
         }
     }
     if (m.state == "pre") LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
-    LaunchedEffect(m.id) {
+    LaunchedEffect(m.id, reload) {
+        if (reload > 0) ScoresApi.forgetDetails(m.leagueSlug, m.id)
         while (true) {
             d = runCatching { ScoresApi.details(m.leagueSlug, m.id, m.homeId, m.state == "post") }.getOrNull() ?: d
             loaded = true
@@ -104,14 +107,15 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
     // beIN's goal clips (X) and the official summaries (YouTube), checked every minute while the match is on.
     var webClips by remember { mutableStateOf<List<com.alyoushw.watchhub.data.MatchVideo>>(emptyList()) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(m.id) {
+    LaunchedEffect(m.id, reload) {
+        if (reload > 0) com.alyoushw.watchhub.data.MatchClips.forget()
         while (true) {
             webClips = runCatching { com.alyoushw.watchhub.data.MatchClips.forMatch(m, context.applicationContext) }.getOrDefault(webClips)
             if (m.state == "pre" && m.startMs - System.currentTimeMillis() > 3600_000L) break
             delay(if (m.state == "post") 5 * 60_000L else 60_000L)
         }
     }
-    LaunchedEffect(m.id) {
+    LaunchedEffect(m.id, reload) {
         val tid = runCatching { TifoApi.find(m) }.getOrNull()
         if (tid == null) { tifoChecked = true; return@LaunchedEffect }
         while (true) {
@@ -191,6 +195,12 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                 item {
                     // Scrolls sideways on a narrow phone instead of squeezing the last tab.
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "⟳ تحديث", fontSize = 14.sp, maxLines = 1, softWrap = false, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.focusFrame(CircleShape).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer)
+                                .clickable { reload++; android.widget.Toast.makeText(context, "جاري التحديث…", android.widget.Toast.LENGTH_SHORT).show() }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                        )
                         listOf("التفاصيل", "الفريقان", "الإحصائيات", "الأحداث", "التشكيلة").forEachIndexed { i, t ->
                             Text(
                                 t, fontSize = 14.sp, maxLines = 1, softWrap = false, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Medium,

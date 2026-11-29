@@ -17,6 +17,8 @@ object MatchClips {
     private val http = OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build()
     private class Item(val id: String, val platform: String, val kind: String, val title: String, val thumb: String?, val slug: String, val home: String, val away: String, val at: Long?, val date: String?, val team: String, val commentator: String?, val video: List<String>, val nth: Int)
     @Volatile private var cache: Pair<Long, List<Item>>? = null
+    /** The ⟳ on a match page: read the list again now. */
+    fun forget() { cache = null }
 
     private suspend fun items(): List<Item> {
         cache?.let { (at, list) -> if (System.currentTimeMillis() - at < 60_000) return list }

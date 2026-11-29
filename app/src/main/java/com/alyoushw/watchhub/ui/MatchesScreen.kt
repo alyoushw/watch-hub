@@ -103,6 +103,9 @@ private fun dateText(ms: Long): String = java.time.format.DateTimeFormatter.ofPa
 private fun upcoming(m: LiveMatch) = m.state != "post" && m.startMs > System.currentTimeMillis() - 4 * 3600_000L
 
 /** What opens a club page. */
+/** The matches list, kept while the app runs (the tab opens with it, then refreshes). */
+private object MatchesMemo { @Volatile var list: List<LiveMatch>? = null }
+
 internal data class ClubRef(val slug: String, val id: String, val name: String, val logo: String?)
 
 /**
@@ -115,7 +118,9 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     val favLeagues by container.settings.matchLeagues.collectAsStateWithLifecycle()
     val favTeams by container.settings.matchTeams.collectAsStateWithLifecycle()
     val favIds = remember(favTeams) { favTeams.map { it.substringAfter(':') }.toSet() }
-    var all by remember { mutableStateOf<List<LiveMatch>?>(null) }
+    // The last list shows at once when you come back to the tab; it is refreshed underneath.
+    var all by remember { mutableStateOf(MatchesMemo.list) }
+    LaunchedEffect(all) { all?.let { MatchesMemo.list = it } }
     var failed by remember { mutableStateOf(false) }
     var sub by remember { mutableIntStateOf(0) }
     var dayOffset by remember { mutableIntStateOf(0) }
@@ -137,20 +142,24 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     // competitions that matter to you; each club's own page adds its coming match. A live match refreshes every minute.
     LaunchedEffect(favLeagues, favTeams) {
         val leagueList = ScoresApi.relevant(favLeagues, favTeams)
-        val store = HashMap<String, LiveMatch>()
+        val store = java.util.concurrent.ConcurrentHashMap<String, LiveMatch>()
         var round = 0
         while (true) {
-            if (round % 5 == 0) {
-                val own = coroutineScope {
-                    favTeams.map { k -> async { runCatching { ScoresApi.teamMatches(k.substringBefore(':'), k.substringAfter(':')) }.getOrDefault(emptyList()) } }
+            // The leagues' boards and your clubs' own fixtures at the same time; the list shows as soon as the boards come.
+            coroutineScope {
+                if (round % 5 == 0) launch {
+                    val own = favTeams.map { k -> async { runCatching { ScoresApi.teamMatches(k.substringBefore(':'), k.substringAfter(':')) }.getOrDefault(emptyList()) } }
                         .map { it.await() }.flatten()
+                    own.forEach { store.putIfAbsent(it.id, it) }
+                    if (store.isNotEmpty()) all = store.values.sortedBy { it.startMs }
                 }
-                own.forEach { store.putIfAbsent(it.id, it) }
+                launch {
+                    runCatching { ScoresApi.fetchMonths(7, leagueList) }
+                        .onSuccess { list -> list.forEach { store[it.id] = it }; failed = false }
+                        .onFailure { if (store.isEmpty() && all.isNullOrEmpty()) failed = true }
+                    if (store.isNotEmpty()) all = store.values.sortedBy { it.startMs }
+                }
             }
-            runCatching { ScoresApi.fetchMonths(7, leagueList) }
-                .onSuccess { list -> list.forEach { store[it.id] = it }; failed = false }
-                .onFailure { if (store.isEmpty()) failed = true }
-            all = store.values.sortedBy { it.startMs }
             round++
             delay(60_000)
         }
@@ -518,11 +527,22 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
     var squad by remember { mutableStateOf<List<com.alyoushw.watchhub.data.Player>>(emptyList()) }
     val container = appContainer()
     val isFav = "${ref.slug}:${ref.id}" in favTeams
+    // The coach: from the club's latest line-up in the open feed (ESPN's list of coaches is historical).
+    var coach by remember(ref) { mutableStateOf<String?>(null) }
+    // Everything at once (not one after the other), so the page fills quickly.
     LaunchedEffect(ref) {
-        runCatching { ScoresApi.teams(ref.slug) }.getOrNull()?.firstOrNull { it.id == ref.id }?.colorHex?.let { c -> runCatching { color = Color(android.graphics.Color.parseColor(c)) } }
-        games = runCatching { ScoresApi.teamMatches(ref.slug, ref.id) }.getOrDefault(emptyList())
-        table = runCatching { ScoresApi.standings(ref.slug) }.getOrDefault(emptyList())
-        squad = runCatching { ScoresApi.roster(ref.slug, ref.id) }.getOrDefault(emptyList())
+        coroutineScope {
+            launch { runCatching { ScoresApi.teams(ref.slug) }.getOrNull()?.firstOrNull { it.id == ref.id }?.colorHex?.let { c -> runCatching { color = Color(android.graphics.Color.parseColor(c)) } } }
+            launch {
+                games = runCatching { ScoresApi.teamMatches(ref.slug, ref.id) }.getOrDefault(emptyList())
+                val lastGame = games.filter { it.state == "post" }.maxByOrNull { it.startMs } ?: return@launch
+                val tid = runCatching { com.alyoushw.watchhub.data.TifoApi.find(lastGame) }.getOrNull() ?: return@launch
+                val t = runCatching { com.alyoushw.watchhub.data.TifoApi.match(tid, false) }.getOrNull() ?: return@launch
+                coach = (if (lastGame.homeId == ref.id) t.home?.coach else t.away?.coach)?.takeIf { it.isNotBlank() }
+            }
+            launch { table = runCatching { ScoresApi.standings(ref.slug) }.getOrDefault(emptyList()) }
+            launch { squad = runCatching { ScoresApi.roster(ref.slug, ref.id) }.getOrDefault(emptyList()) }
+        }
     }
     val row = table.firstOrNull { it.teamId == ref.id }
     val all = (games + matches.filter { it.homeId == ref.id || it.awayId == ref.id }).distinctBy { it.leagueSlug + it.id }
@@ -622,6 +642,20 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
                         }
                     }
                 }
+                coach?.let { c ->
+                    item {
+                        Row(
+                            Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            PlayerAvatar(c, null, 44.dp, clickable = false)
+                            Column(Modifier.weight(1f)) {
+                                Text("المدرب", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                Text(playerName(c), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
                 if (squad.isNotEmpty()) {
                     val groups = listOf("Goalkeeper" to "حراس المرمى", "Defender" to "المدافعون", "Midfielder" to "لاعبو الوسط", "Forward" to "المهاجمون")
                     groups.forEach { (en, ar) ->
@@ -638,7 +672,7 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
                                         Text(p.number, Modifier.width(28.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                                         PlayerAvatar(p.name, null, 36.dp, ref.slug, clickable = false)
                                         Text(playerName(p.name), Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(listOf(p.country, p.age.takeIf { it.isNotBlank() }?.let { "$it سنة" }).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(listOf(com.alyoushw.watchhub.data.PlayerInfo.countryArabic(p.country), p.age.takeIf { it.isNotBlank() }?.let { "$it سنة" }).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             }

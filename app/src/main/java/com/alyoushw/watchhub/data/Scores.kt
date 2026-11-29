@@ -323,6 +323,8 @@ object ScoresApi {
     )
     private val detailCache = ConcurrentHashMap<String, Pair<Long, MatchDetails>>()
 
+    fun forgetDetails(slug: String, eventId: String) { detailCache.remove("$slug|$eventId") }
+
     /** The match page's data: statistics, timeline, line-ups, form and head-to-head (ESPN's "summary"). */
     suspend fun details(slug: String, eventId: String, homeId: String, finished: Boolean): MatchDetails? {
         val key = "$slug|$eventId"

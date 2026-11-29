@@ -2,6 +2,8 @@ package com.alyoushw.watchhub.data
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -160,11 +162,11 @@ object PlayerInfo {
             }
         }
         // Each club's crest (its logo on Commons), a small request per club.
-        val logos = HashMap<String, String?>()
-        for (t in raw.map { it.team }.distinct().take(20)) {
-            logos[t] = json("https://www.wikidata.org/w/api.php?action=wbgetclaims&format=json&property=P154&entity=$t")?.optJSONObject("claims")?.optJSONArray("P154")
-                ?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optString("value")?.takeIf { it.isNotBlank() }?.let { commons(it, 96) }
-        }
+        val logos = java.util.concurrent.ConcurrentHashMap<String, String>()
+        kotlinx.coroutines.coroutineScope { for (t in raw.map { it.team }.distinct().take(20)) launch {
+            json("https://www.wikidata.org/w/api.php?action=wbgetclaims&format=json&property=P154&entity=$t")?.optJSONObject("claims")?.optJSONArray("P154")
+                ?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optString("value")?.takeIf { it.isNotBlank() }?.let { logos[t] = commons(it, 96) }
+        } }
         return raw.map { r ->
             val (ar, en) = labels[r.team] ?: (null to null)
             val national = (en ?: "").contains("national", true) || (ar ?: "").startsWith("منتخب")
@@ -210,6 +212,9 @@ object PlayerInfo {
         when (e.lowercase()) { "england" -> return "إنجلترا"; "scotland" -> return "اسكتلندا"; "wales" -> return "ويلز"; "northern ireland" -> return "أيرلندا الشمالية" }
         return Locale.getISOCountries().firstOrNull { Locale("", it).getDisplayCountry(Locale.ENGLISH).equals(e, true) }?.let { Locale("", it).getDisplayCountry(ar) } ?: e
     }
+    /** «Brazil» -> «البرازيل» (as given when it isn't a country name). */
+    private val countryMemo = ConcurrentHashMap<String, String>()
+    fun countryArabic(english: String): String = countryMemo.getOrPut(english) { countryAr(english, null) ?: english }
     fun positionAr(p: String?): String? = when (p?.lowercase()?.trim()) {
         null, "" -> null
         "goalkeeper", "g", "gk" -> "حارس مرمى"; "defender", "d", "df", "cb", "lb", "rb" -> "مدافع"
@@ -226,13 +231,40 @@ object PlayerInfo {
     }
     private fun teamAr(name: String, id: String?): String = runCatching { ArabicNames.of(name, id) }.getOrDefault(name)
 
+    /** Pages already built this session (opened again: at once). */
+    private val profiles = ConcurrentHashMap<String, Pair<Long, Profile>>()
+    fun cachedProfile(r: Ref): Profile? = profiles[key(r.name)]?.takeIf { System.currentTimeMillis() - it.first < 30 * 60_000L }?.second
+
     suspend fun profile(r: Ref): Profile {
-        val id = r.espn ?: espnId(r.name)
-        val fm = r.fotmob ?: fotmobId(r.name, r.slug)
-        val athleteDoc = id?.let { json("https://site.web.api.espn.com/apis/common/v3/sports/soccer/athletes/$it") }
+        cachedProfile(r)?.let { return it }
+        return build(r).also { profiles[key(r.name)] = System.currentTimeMillis() to it }
+    }
+
+    // Every source asked at the same time (ESPN, Wikidata, the open feed), not one after the other.
+    private suspend fun build(r: Ref): Profile = kotlinx.coroutines.coroutineScope {
+        val idD = async { r.espn ?: espnId(r.name) }
+        val fmD = async { r.fotmob ?: fotmobId(r.name, r.slug) }
+        val arD = async { arabicName(r.name, needImage = true) }
+        val spD = async { arD.await(); runCatching { spells(r.name) }.getOrDefault(emptyList()) }
+        val seasonD = async {
+            val out = ArrayList<Pair<String, String>>()
+            fmD.await()?.let { fm -> TifoApi.file("player/$fm.json", 60 * 60_000L) }?.let { p ->
+                if (p.has("goals")) out += "الأهداف" to p.optInt("goals").toString()
+                if (p.has("assists")) out += "الصناعة" to p.optInt("assists").toString()
+                if (p.has("minutes")) out += "الدقائق" to p.optInt("minutes").toString()
+                if (p.has("rating") && !p.isNull("rating")) out += "التقييم" to String.format(Locale.ENGLISH, "%.2f", p.optDouble("rating"))
+            }
+            out
+        }
+        val id = idD.await()
+        val docD = async { id?.let { json("https://site.web.api.espn.com/apis/common/v3/sports/soccer/athletes/$it") } }
+        val bioD = async { id?.let { json("https://site.web.api.espn.com/apis/common/v3/sports/soccer/athletes/$it/bio") } }
+        val txD = async { id?.let { json("https://sports.core.api.espn.com/v2/sports/soccer/athletes/$it/transactions") } }
+        val fm = fmD.await()
+        val athleteDoc = docD.await()
         val a = athleteDoc?.optJSONObject("athlete")
-        val bio = id?.let { json("https://site.web.api.espn.com/apis/common/v3/sports/soccer/athletes/$it/bio") }
-        val tx = id?.let { json("https://sports.core.api.espn.com/v2/sports/soccer/athletes/$it/transactions") }
+        val bio = bioD.await()
+        val tx = txD.await()
         val name = a?.optString("displayName")?.ifBlank { null } ?: r.name
         val team = a?.optJSONObject("team")
         val leagueSlug = athleteDoc?.optJSONObject("league")?.optString("slug")?.ifBlank { null }
@@ -261,6 +293,11 @@ object PlayerInfo {
             teamRefs[ref] = out
             return out
         }
+        tx?.optJSONArray("items")?.let { items ->
+            (0 until items.length()).mapNotNull { items.optJSONObject(it) }.take(15)
+                .flatMap { m -> listOfNotNull(m.optJSONObject("from")?.optString("\$ref"), m.optJSONObject("to")?.optString("\$ref")) }
+                .distinct().map { ref -> async { club(ref) } }.forEach { it.await() }
+        }
         val moves = tx?.optJSONArray("items")?.let { items ->
             (0 until items.length()).mapNotNull { items.optJSONObject(it) }.take(15).map { m ->
                 val (f, fl) = club(m.optJSONObject("from")?.optString("\$ref"))
@@ -271,8 +308,8 @@ object PlayerInfo {
         }.orEmpty()
         // The full career from Wikidata (every club, loans, youth, national teams) when it has him; ESPN's fees added to
         // the matching moves.
-        val arName = arabicName(name, needImage = true)
-        val sp = runCatching { spells(name) }.getOrDefault(emptyList())
+        val arName = arD.await()
+        val sp = spD.await()
         val fmt = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ar-u-nu-latn"))
         var careerOut = career; var movesOut = moves
         if (sp.isNotEmpty()) {
@@ -288,16 +325,9 @@ object PlayerInfo {
             }.reversed()
             if (built.isNotEmpty()) movesOut = built
         }
-        // This season in the league (the open feed): games' minutes, goals, assists, rating.
-        val season = ArrayList<Pair<String, String>>()
-        if (fm != null) TifoApi.file("player/$fm.json", 60 * 60_000L)?.let { p ->
-            if (p.has("goals")) season += "الأهداف" to p.optInt("goals").toString()
-            if (p.has("assists")) season += "الصناعة" to p.optInt("assists").toString()
-            if (p.has("minutes")) season += "الدقائق" to p.optInt("minutes").toString()
-            if (p.has("rating") && !p.isNull("rating")) season += "التقييم" to String.format(Locale.ENGLISH, "%.2f", p.optDouble("rating"))
-        }
-        return Profile(
-            name = name, arabic = arName, photo = photo(fm), wide = wideImage(name), age = a?.optString("age")?.ifBlank { null }, born = dob,
+        val season = seasonD.await()
+        Profile(
+            name = name, arabic = arName, photo = photo(fm), wide = wideImage(r.name) ?: wideImage(name), age = a?.optString("age")?.ifBlank { null }, born = dob,
             country = countryAr(a?.optString("citizenship"), iso3), flag = flag,
             position = positionAr(a?.optJSONObject("position")?.optString("displayName")), number = a?.optString("jersey")?.ifBlank { null },
             height = inches?.let { "${(it * 2.54).toInt()} سم" }, weight = lbs?.let { "${(it * 0.4536).toInt()} كغ" },
