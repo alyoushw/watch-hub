@@ -67,7 +67,7 @@ import kotlinx.coroutines.delay
  * and the form of both teams with their head-to-head. Everything but the score comes from the feed's match summary.
  */
 @Composable
-internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (String, String, String, String?) -> Unit, onClose: () -> Unit) {
+internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (String, String, String, String?) -> Unit, onLeague: (String) -> Unit = {}, onClose: () -> Unit) {
     var d by remember { mutableStateOf<MatchDetails?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
@@ -149,8 +149,11 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             TextButton(modifier = Modifier.focusFrame(), onClick = onClose) { Text("‹ رجوع") }
-                            ScoresApi.leagueLogos[m.leagueSlug]?.let { TeamLogo(it, "", 22.dp) }
-                            Text(m.league, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // The competition opens its own page.
+                            Row(Modifier.weight(1f).focusFrame(RoundedCornerShape(10.dp)).clickable { onLeague(m.leagueSlug) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ScoresApi.leagueLogos[m.leagueSlug]?.let { TeamLogo(it, "", 22.dp) }
+                                Text(m.league, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
                             Column(Modifier.width(110.dp).focusFrame(RoundedCornerShape(14.dp)).clickable { onClub(m.leagueSlug, m.homeId, m.home, m.homeLogo) }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { TeamLogo(m.homeLogo, m.home, 64.dp); Text(m.home, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center) }

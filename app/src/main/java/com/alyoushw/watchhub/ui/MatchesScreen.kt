@@ -122,6 +122,8 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     var openMatch by remember { mutableStateOf<LiveMatch?>(null) }
     var detailMatch by remember { mutableStateOf<LiveMatch?>(null) }
     var club by remember { mutableStateOf<ClubRef?>(null) }
+    // A competition's own page (its matches, table and top scorers), opened from anywhere its name shows.
+    var leaguePage by remember { mutableStateOf<String?>(null) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // A club tapped anywhere opens its page; a club met in a cup is shown under its own league (table, squad).
     val openClub: (String, String, String, String?) -> Unit = { slug, id, name, logo ->
@@ -160,8 +162,9 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
         container.openMatch.value = null
     }
     openMatch?.let { MatchSourcesDialog(it) { openMatch = null } }
-    detailMatch?.let { m -> MatchDetailsDialog(m, onSources = { openMatch = m }, onClub = openClub) { detailMatch = null } }
-    club?.let { ClubDialog(it, favTeams, all.orEmpty(), onOpenMatch = { m -> openMatch = m }, onOpenDetails = { m -> detailMatch = m }, onOpenClub = openClub) { club = null } }
+    detailMatch?.let { m -> MatchDetailsDialog(m, onSources = { openMatch = m }, onClub = openClub, onLeague = { leaguePage = it }) { detailMatch = null } }
+    club?.let { ClubDialog(it, favTeams, all.orEmpty(), onOpenMatch = { m -> openMatch = m }, onOpenDetails = { m -> detailMatch = m }, onOpenClub = openClub, onLeague = { s -> leaguePage = s }) { club = null } }
+    leaguePage?.let { s -> LeagueDialog(s, favLeagues, favTeams, favIds, all.orEmpty(), onClub = { club = it }, onOpenDetails = { m -> detailMatch = m }, onSources = { m -> openMatch = m }) { leaguePage = null } }
 
     fun mine(m: LiveMatch) = m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds
     val hasFavs = favLeagues.isNotEmpty() || favTeams.isNotEmpty()
@@ -251,9 +254,10 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
                         today.filter { it !in favRows }.groupBy { it.leagueSlug }.toList().sortedBy { (s, _) -> order.indexOf(s).let { if (it < 0) 99 else it } }.forEach { (slug, rows) ->
                             item(key = "lg-$slug") {
                                 Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
-                                    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(12.dp)).clickable { leaguePage = slug }.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         TeamLogo(ScoresApi.leagueLogos[slug], rows.first().league, 26.dp)
-                                        Text(rows.first().league, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                        Text(rows.first().league, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                                        Text("‹", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     rows.forEach { m -> MatchRow(m, favIds, onDetails = { detailMatch = m }, onSources = { openMatch = m }, onClub = openClub) }
                                 }
@@ -362,9 +366,10 @@ private fun TeamLine(logo: String?, name: String, score: String, mine: Boolean, 
 }
 
 @Composable
-private fun StandingsPane(favLeagues: Set<String>, favTeams: Set<String>, favIds: Set<String>, onClub: (ClubRef) -> Unit) {
-    val slugs = remember(favLeagues, favTeams) {
-        (favLeagues + favTeams.map { it.substringBefore(':') }).filter { ScoresApi.league(it) != null }.distinct().ifEmpty { listOf("ksa.1") }
+private fun StandingsPane(favLeagues: Set<String>, favTeams: Set<String>, favIds: Set<String>, fixed: String? = null, onClub: (ClubRef) -> Unit) {
+    val slugs = remember(favLeagues, favTeams, fixed) {
+        if (fixed != null) listOf(fixed)
+        else (favLeagues + favTeams.map { it.substringBefore(':') }).filter { ScoresApi.league(it) != null }.distinct().ifEmpty { listOf("ksa.1") }
     }
     var slug by remember(slugs) { mutableStateOf(slugs.first()) }
     var rows by remember { mutableStateOf<List<StandingRow>?>(null) }
@@ -377,7 +382,7 @@ private fun StandingsPane(favLeagues: Set<String>, favTeams: Set<String>, favIds
         assists = runCatching { ScoresApi.leaders(slug, "assistsLeaders", 8) }.getOrDefault(emptyList())
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (fixed == null) LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(slugs) { s ->
                 val on = s == slug
                 Row(
@@ -479,7 +484,7 @@ private fun MyClubsPane(favTeams: Set<String>, matches: List<LiveMatch>, onClub:
 
 /** A club's page: its crest big and faint over its colour, numbers, next match, last results and its place in the table. */
 @Composable
-private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMatch>, onOpenMatch: (LiveMatch) -> Unit, onOpenDetails: (LiveMatch) -> Unit, onOpenClub: (String, String, String, String?) -> Unit, onClose: () -> Unit) {
+private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMatch>, onOpenMatch: (LiveMatch) -> Unit, onOpenDetails: (LiveMatch) -> Unit, onOpenClub: (String, String, String, String?) -> Unit, onLeague: (String) -> Unit = {}, onClose: () -> Unit) {
     var color by remember { mutableStateOf(Color(0xFF3A3028)) }
     var games by remember { mutableStateOf<List<LiveMatch>>(emptyList()) }
     var table by remember { mutableStateOf<List<StandingRow>>(emptyList()) }
@@ -516,7 +521,7 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
                             TeamLogo(ref.logo, ref.name, 96.dp)
                             Column {
                                 Text(ref.name, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { onLeague(ref.slug) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     ScoresApi.leagueLogos[ref.slug]?.let { TeamLogo(it, "", 22.dp) }
                                     Text(ScoresApi.league(ref.slug)?.name.orEmpty() + (row?.let { " · المركز ${it.pos}" } ?: ""), fontSize = 14.sp, color = Color(0xFFE6DFD3))
                                 }
@@ -615,3 +620,46 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
 
 @Composable
 private fun Modifier.statusBarsPaddingCompat(): Modifier = this.padding(top = 8.dp)
+
+
+/** A competition's page: its matches around today (live first), its table and its top scorers; every club and match opens. */
+@Composable
+private fun LeagueDialog(
+    slug: String, favLeagues: Set<String>, favTeams: Set<String>, favIds: Set<String>, matches: List<LiveMatch>,
+    onClub: (ClubRef) -> Unit, onOpenDetails: (LiveMatch) -> Unit, onSources: (LiveMatch) -> Unit, onClose: () -> Unit,
+) {
+    var board by remember(slug) { mutableStateOf(matches.filter { it.leagueSlug == slug }) }
+    LaunchedEffect(slug) {
+        val l = ScoresApi.league(slug)
+        if (l != null) runCatching { ScoresApi.fetchMonths(7, listOf(l)) }.getOrNull()?.let { list -> board = list.filter { it.leagueSlug == slug } }
+    }
+    val now = System.currentTimeMillis()
+    val live = board.filter { it.state == "in" }
+    val next = board.filter { it.state == "pre" && it.startMs >= now - 3 * 3600_000L }.sortedBy { it.startMs }.take(8)
+    val last = board.filter { it.state == "post" }.sortedByDescending { it.startMs }.take(8)
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize().steeringKeys(), color = MaterialTheme.colorScheme.background) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(modifier = Modifier.focusFrame(), onClick = onClose) { Text("‹ رجوع") }
+                        TeamLogo(ScoresApi.leagueLogos[slug], ScoresApi.league(slug)?.name.orEmpty(), 40.dp)
+                        Text(ScoresApi.league(slug)?.name ?: board.firstOrNull()?.league.orEmpty(), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                listOf("مباشر الآن" to live, "المباريات القادمة" to next, "آخر النتائج" to last).forEach { (title, rows) ->
+                    if (rows.isNotEmpty()) item(key = "lp-$title") {
+                        Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
+                            Text(title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                            rows.forEach { m ->
+                                Text(matchWhen(m.startMs), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 14.dp))
+                                MatchRow(m, favIds, onDetails = { onOpenDetails(m) }, onSources = { onSources(m) }, onClub = { s, id, name, logo -> onClub(ClubRef(s, id, name, logo)) })
+                            }
+                        }
+                    }
+                }
+                item(key = "lp-table") { StandingsPane(favLeagues, favTeams, favIds, fixed = slug, onClub = onClub) }
+            }
+        }
+    }
+}
