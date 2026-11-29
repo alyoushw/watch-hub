@@ -406,15 +406,30 @@ object ScoresApi {
         }
         val gi = j.optJSONObject("gameInfo")
         val videos = ArrayList<MatchVideo>()
-        j.optJSONArray("videos")?.let { a ->
-            for (i in 0 until a.length()) {
-                val v = a.optJSONObject(i) ?: continue
-                val src = v.optJSONObject("links")?.optJSONObject("source")
-                val mp4 = src?.optJSONObject("HD")?.optString("href")?.ifBlank { null } ?: src?.optString("href")?.ifBlank { null }
-                val hls = src?.optJSONObject("HLS")?.optString("href")?.ifBlank { null }
-                val urls = listOfNotNull(mp4, hls).filter { !it.contains("/auth/") }
-                if (urls.isEmpty()) continue
-                videos += MatchVideo(v.optString("headline"), v.optString("thumbnail").ifBlank { null }, urls, v.optInt("duration"))
+        fun readVideos(src0: JSONObject, latin: Boolean) {
+            src0.optJSONArray("videos")?.let { a ->
+                for (i in 0 until a.length()) {
+                    val v = a.optJSONObject(i) ?: continue
+                    val src = v.optJSONObject("links")?.optJSONObject("source")
+                    val mp4 = src?.optJSONObject("HD")?.optString("href")?.ifBlank { null } ?: src?.optString("href")?.ifBlank { null }
+                    val hls = src?.optJSONObject("HLS")?.optString("href")?.ifBlank { null }
+                    val urls = listOfNotNull(mp4, hls).filter { !it.contains("/auth/") }
+                    if (urls.isEmpty() || videos.any { it.urls.first() == urls.first() }) continue
+                    // ESPN Latin America's full match recap (a few minutes long) is the summary; its short clips are the goals.
+                    val kind = if (latin && v.optInt("duration") >= 150) "summary" else ""
+                    videos += MatchVideo(v.optString("headline"), v.optString("thumbnail").ifBlank { null }, urls, v.optInt("duration"), kind = kind)
+                }
+            }
+        }
+        readVideos(j, false)
+        // ESPN's English feed has no goal clips for some leagues (the Premier League: only studio talk), because of where it
+        // holds the rights; ESPN Latin America does (Spanish, then Portuguese). Same ESPN files, same player.
+        val goals = events.count { it.kind.startsWith("هدف") || it.kind.startsWith("ركلة جزاء (هدف") }
+        if (goals > 0) {
+            for (region in listOf("lang=es&region=mx", "lang=pt&region=br")) {
+                val before = videos.size
+                get("$BASE/$slug/summary?event=$eventId&$region")?.let { readVideos(it, true) }
+                if (videos.size > before) break
             }
         }
         val d = MatchDetails(gi?.optJSONObject("venue")?.optString("fullName")?.ifBlank { null }, gi?.optInt("attendance", 0)?.takeIf { it > 0 }?.toString(), stats, events, lineups, form, h2hSummary, h2h, videos)

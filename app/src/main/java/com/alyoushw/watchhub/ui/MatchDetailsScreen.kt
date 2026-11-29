@@ -593,7 +593,7 @@ private fun namesScorer(post: String, player: String): Boolean {
 
 private fun assignClips(events: List<GoalRef>, videos: List<com.alyoushw.watchhub.data.MatchVideo>, startMs: Long): List<com.alyoushw.watchhub.data.MatchVideo?> {
     fun plain(x: String) = java.text.Normalizer.normalize(x, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
-    val clips = videos.filter { it.embed?.startsWith("x:") != true && it.embed?.startsWith("yt:") != true && !plain(it.title).contains("highlights") }
+    val clips = videos.filter { it.embed?.startsWith("x:") != true && it.embed?.startsWith("yt:") != true && it.kind != "summary" && !plain(it.title).contains("highlights") }
     // Posts that carry their time (beIN, Thmanyah on X). A Thmanyah post says which club scored, and sometimes which of
     // its goals it is («ثالث أهداف الهلال») or who scored: it only goes to a goal of that club, never before the goal.
     // A goal ruled out by VAR has no event, so its post is never used.
