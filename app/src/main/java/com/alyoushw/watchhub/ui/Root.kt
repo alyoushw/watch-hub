@@ -92,6 +92,8 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
     androidx.compose.runtime.LaunchedEffect(openAdmin) { if (openAdmin) nav.switchTab(Tab.SETTINGS.route) }
     val openMatchReq by container.openMatch.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(openMatchReq) { if (openMatchReq != null) nav.switchTab(Tab.HOME.route) }
+    // A player's page, opened from any player name or photo in the app.
+    PlayerPageHost()
     val openMatchSettings by container.openMatchSettings.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(openMatchSettings) { if (openMatchSettings) nav.switchTab(Tab.SETTINGS.route) }
     val backStack by nav.currentBackStackEntryAsState()

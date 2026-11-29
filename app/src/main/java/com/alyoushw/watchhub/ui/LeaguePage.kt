@@ -43,6 +43,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.alyoushw.watchhub.data.LiveMatch
 import com.alyoushw.watchhub.data.ScoresApi
 import com.alyoushw.watchhub.data.TifoApi
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -97,6 +98,7 @@ internal fun LeaguePage(
         m
     }
     // A Tifo club -> the same club in the app (ESPN ids), through the matches already loaded.
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     fun openClub(t: LTeam) {
         val hit = board.firstNotNullOfOrNull { b ->
             when {
@@ -104,8 +106,15 @@ internal fun LeaguePage(
                 sameTeam(b.awayEn, t.name) -> ClubRef(slug, b.awayId, b.away, b.awayLogo)
                 else -> null
             }
-        } ?: return
-        onClub(hit)
+        }
+        if (hit != null) { onClub(hit); return }
+        // Not in the loaded matches: the league's club list (Arabic names), then the club's page.
+        scope.launch {
+            fun ar(s: String) = s.replace(Regex("[\\u064B-\\u0652ـ]"), "").replace(Regex("[أإآ]"), "ا").replace('ى', 'ي').replace('ة', 'ه').replace(" ", "").removePrefix("ال")
+            val list = runCatching { ScoresApi.teams(slug) }.getOrDefault(emptyList())
+            val ti = list.firstOrNull { ar(it.name) == ar(t.nameAr) } ?: list.firstOrNull { ar(it.name).length >= 3 && (ar(it.name).contains(ar(t.nameAr)) || ar(t.nameAr).contains(ar(it.name))) }
+            if (ti != null) onClub(ClubRef(slug, ti.id, ti.name, ti.logo))
+        }
     }
     fun openMatch(x: JSONObject) {
         val ko = runCatching { Instant.parse(x.optString("kickoff_utc")).toEpochMilli() }.getOrNull() ?: return
@@ -157,9 +166,9 @@ internal fun LeaguePage(
                 when (tab) {
                     0 -> item(key = "table") { TablePane(standings, teams, marks) { openClub(it) } }
                     1 -> item(key = "fixtures") { FixturesPane(fixtures, teams, { openMatch(it) }) }
-                    2 -> item(key = "players") { PlayersPane(players, teams) }
+                    2 -> item(key = "players") { PlayersPane(players, teams, slug) }
                     3 -> item(key = "transfers") { TransfersPane(transfers) }
-                    4 -> item(key = "tor") { TeamOfRoundPane(tor, teams) }
+                    4 -> item(key = "tor") { TeamOfRoundPane(tor, teams, slug) }
                     else -> item(key = "teamstats") { TeamStatsPane(standings, teams) { openClub(it) } }
                 }
             }
@@ -394,10 +403,10 @@ private fun FixtureRow(x: JSONObject, ko: Long?, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PlayersPane(players: JSONObject?, teams: Map<Int, LTeam>) {
+private fun PlayersPane(players: JSONObject?, teams: Map<Int, LTeam>, slug: String) {
     val list = players?.optJSONObject("players")
     if (list == null || list.length() == 0) { Loading(players); return }
-    val all = remember(list) { list.keys().asSequence().mapNotNull { k -> list.optJSONObject(k) }.toList() }
+    val all = remember(list) { list.keys().asSequence().mapNotNull { k -> list.optJSONObject(k)?.also { o -> k.toLongOrNull()?.let { o.put("_id", it) } } }.toList() }
     var open by remember { mutableStateOf<String?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         listOf(
@@ -419,11 +428,19 @@ private fun PlayersPane(players: JSONObject?, teams: Map<Int, LTeam>) {
                 ranked.take(if (expanded) 20 else 3).forEachIndexed { i, p ->
                     val t = teams[p.optInt("team")]
                     val v = p.optJSONObject("stats")!!.optJSONObject(key)!!.optDouble("value")
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val pid = p.optLong("_id").takeIf { it > 0 }
+                    Row(
+                        Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(10.dp)).clickable { com.alyoushw.watchhub.data.PlayerInfo.show(com.alyoushw.watchhub.data.PlayerInfo.Ref(p.optString("name"), pid, null, slug)) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Text("${i + 1}", Modifier.width(22.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TeamLogo(t?.logo, t?.nameAr.orEmpty(), 28.dp)
+                        Box(contentAlignment = Alignment.BottomStart) {
+                            PlayerAvatar(p.optString("name"), pid, 40.dp, slug, clickable = false)
+                            TeamLogo(t?.logo, t?.nameAr.orEmpty(), 16.dp)
+                        }
                         Column(Modifier.weight(1f)) {
-                            Text(p.optString("name"), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
+                            Text(playerName(p.optString("name")), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
                             t?.let { Text(it.nameAr, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
                         Text(
@@ -491,7 +508,7 @@ private fun ClubChip(t: LTeam?, modifier: Modifier) {
 }
 
 @Composable
-private fun TeamOfRoundPane(tor: JSONObject?, teams: Map<Int, LTeam>) {
+private fun TeamOfRoundPane(tor: JSONObject?, teams: Map<Int, LTeam>, slug: String) {
     val rounds = tor?.optJSONObject("rounds")
     if (rounds == null || rounds.length() == 0) { Loading(tor); return }
     val keys = remember(rounds) { rounds.keys().asSequence().toList().sortedBy { it.toIntOrNull() ?: Int.MAX_VALUE } }
@@ -510,15 +527,19 @@ private fun TeamOfRoundPane(tor: JSONObject?, teams: Map<Int, LTeam>) {
                 if (line.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     line.forEach { p ->
                         val t = teams[p.optInt("team")]
-                        Column(Modifier.width(78.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Box(contentAlignment = Alignment.TopEnd) {
-                                TeamLogo(t?.logo, t?.nameAr.orEmpty(), 34.dp)
+                        Column(
+                            Modifier.width(84.dp).focusFrame(RoundedCornerShape(12.dp)).clickable { com.alyoushw.watchhub.data.PlayerInfo.show(com.alyoushw.watchhub.data.PlayerInfo.Ref(p.optString("name"), p.optLong("id"), null, slug)) },
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.BottomStart) {
+                                PlayerAvatar(p.optString("name"), p.optLong("id"), 48.dp, slug, clickable = false)
+                                TeamLogo(t?.logo, t?.nameAr.orEmpty(), 18.dp)
                             }
                             Text(
                                 String.format(Locale.ENGLISH, "%.1f", p.optDouble("rating")), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White,
                                 modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFF2AD572)).padding(horizontal = 5.dp, vertical = 1.dp),
                             )
-                            Text(p.optString("name").split(" ").last(), fontSize = 12.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                            Text(playerName(p.optString("name")).split(" ").last(), fontSize = 12.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                         }
                     }
                 }

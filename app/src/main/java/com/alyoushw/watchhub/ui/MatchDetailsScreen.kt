@@ -279,8 +279,9 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
             Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { playClip(context, clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(e.minute, Modifier.width(44.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
+                if (e.player.isNotBlank()) PlayerAvatar(e.player, null, 34.dp, m.leagueSlug)
                 Column(Modifier.weight(1f)) {
-                    Text(e.player.ifBlank { e.kind } + (e.other?.let { " ⇄ $it" } ?: ""), fontSize = 14.sp)
+                    Text(e.player.ifBlank { e.kind }.let { if (e.player.isBlank()) it else playerName(it) } + (e.other?.let { " ⇄ " + playerName(it) } ?: ""), fontSize = 14.sp)
                     Text(e.kind + if (team.isNotBlank()) " · $team" else "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (clip != null) Text("▶ شاهد الهدف", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
@@ -467,6 +468,8 @@ private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw
     val context = androidx.compose.ui.platform.LocalContext.current
     SummaryButton(videos)
     val refs = remember(t.events) { t.events.map { e -> GoalRef(e.type.startsWith("هدف"), e.player, e.minute, e.side) } }
+    // The players' FotMob ids from the line-ups (for their photos next to the events).
+    val lineupIds = remember(t) { listOfNotNull(t.home, t.away).flatMap { it.starters + it.subs }.associate { it.name to it.id } }
     val clips = remember(refs, videos) { assignClips(refs, videos, m.startMs) }
     val notes = remember(refs, clips) { refs.map { g -> if (g.isGoal) clipNote(g, videos, clips, m.startMs) else null } }
     Card2 {
@@ -478,8 +481,9 @@ private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw
             Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { playClip(context, clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(e.minute, Modifier.width(48.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
+                if (e.player.isNotBlank()) PlayerAvatar(e.player, lineupIds[e.player], 34.dp, m.leagueSlug)
                 Column(Modifier.weight(1f)) {
-                    Text(e.player + (e.out?.let { " ⇄ $it" } ?: ""), fontSize = 14.sp)
+                    Text(playerName(e.player) + (e.out?.let { " ⇄ " + playerName(it) } ?: ""), fontSize = 14.sp)
                     Text(
                         e.type + (e.assist?.let { " · صناعة: $it" } ?: "") + (e.how?.let { " · $it" } ?: "") + (if (e.side == "home") " · ${m.home}" else if (e.side == "away") " · ${m.away}" else "") + (e.score?.let { " · $it" } ?: ""),
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -504,10 +508,11 @@ private fun LineupsTab(m: LiveMatch, t: TifoMatch?, d: MatchDetails?) {
                 Text("الاحتياط", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 l.subs.forEach { p ->
                     // Each name takes the remote's focus, so the list scrolls a line at a time on TV.
-                    Row(Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(8.dp)).focusable(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(8.dp)).clickable { com.alyoushw.watchhub.data.PlayerInfo.show(com.alyoushw.watchhub.data.PlayerInfo.Ref(p.name, p.id, null, m.leagueSlug)) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(p.number, Modifier.width(28.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                        Text(p.name, Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(p.role, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        PlayerAvatar(p.name, p.id, 34.dp, m.leagueSlug, clickable = false)
+                        Text(playerName(p.name), Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(com.alyoushw.watchhub.data.PlayerInfo.positionAr(p.role) ?: p.role, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 if (l.unavailable.isNotEmpty()) Text("غائبون: " + l.unavailable.joinToString("، "), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
@@ -547,12 +552,16 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
                 val px = if (home) p.x else 1f - p.x
                 val py = if (home) 1f - p.y / 2f else p.y / 2f
                 val size = 40.dp
-                Column(Modifier.offset(x = w * px - size / 2 - 0.dp, y = hh * py - size / 2).width(size + 24.dp).offset(x = (-12).dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    Modifier.offset(x = w * px - size / 2 - 0.dp, y = hh * py - size / 2).width(size + 24.dp).offset(x = (-12).dp)
+                        .clickable { com.alyoushw.watchhub.data.PlayerInfo.show(com.alyoushw.watchhub.data.PlayerInfo.Ref(p.name, p.id, null, m.leagueSlug)) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     Box(Modifier.size(size).clip(CircleShape).background(if (home) Color(0xFFE8A53A) else Color(0xFF4A8CD0)), contentAlignment = Alignment.Center) {
                         Text(p.number, fontWeight = FontWeight.Bold, color = Color(0xFF1C1206), fontSize = 14.sp)
                         AsyncImage(model = "https://images.fotmob.com/image_resources/playerimages/${p.id}.png", contentDescription = p.name, contentScale = ContentScale.Crop, modifier = Modifier.size(size))
                     }
-                    Text(p.name.substringAfterLast(' '), color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                    Text(playerName(p.name).substringAfterLast(' '), color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 }
             }
             place(h, true); place(a, false)

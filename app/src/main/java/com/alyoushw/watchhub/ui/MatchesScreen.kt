@@ -156,6 +156,13 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
         }
     }
 
+    // A club / national team tapped on a player's page opens its page here.
+    val clubReq by com.alyoushw.watchhub.data.PlayerInfo.openClub.collectAsStateWithLifecycle()
+    LaunchedEffect(clubReq) {
+        val c = clubReq ?: return@LaunchedEffect
+        club = ClubRef(c.slug, c.id, c.name, c.logo)
+        com.alyoushw.watchhub.data.PlayerInfo.openClub.value = null
+    }
     // A tapped match reminder opens that match's page directly.
     val request by container.openMatch.collectAsStateWithLifecycle()
     LaunchedEffect(request, all) {
@@ -446,9 +453,13 @@ private fun LeadersCard(title: String, list: List<com.alyoushw.watchhub.data.Lea
             val team = rows.firstOrNull { it.teamId == l.teamId }
             Row(Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(10.dp)).clickable(enabled = team != null) { team?.let { onClub(ClubRef(slug, it.teamId, it.team, it.logo)) } }.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("${i + 1}", Modifier.width(22.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TeamLogo(team?.logo, team?.team.orEmpty(), 24.dp)
+                // The player's photo (opens his page), his club's crest on it.
+                Box(contentAlignment = Alignment.BottomStart) {
+                    PlayerAvatar(l.player, null, 40.dp, slug)
+                    TeamLogo(team?.logo, team?.team.orEmpty(), 16.dp)
+                }
                 Column(Modifier.weight(1f)) {
-                    Text(l.player, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(playerName(l.player), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(team?.team ?: com.alyoushw.watchhub.data.KulliqNames.teams[l.teamId].orEmpty(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text("${l.value}", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
@@ -612,9 +623,14 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
                             Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
                                 Text("$ar (${list.size})", Modifier.padding(14.dp), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.primary)
                                 list.forEach { p ->
-                                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(10.dp)).clickable { com.alyoushw.watchhub.data.PlayerInfo.show(com.alyoushw.watchhub.data.PlayerInfo.Ref(p.name, null, p.id, ref.slug)) }
+                                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
                                         Text(p.number, Modifier.width(28.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                                        Text(p.name, Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        PlayerAvatar(p.name, null, 36.dp, ref.slug, clickable = false)
+                                        Text(playerName(p.name), Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(listOf(p.country, p.age.takeIf { it.isNotBlank() }?.let { "$it سنة" }).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
