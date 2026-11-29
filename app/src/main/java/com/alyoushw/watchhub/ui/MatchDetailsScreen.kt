@@ -1,6 +1,8 @@
 package com.alyoushw.watchhub.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -187,10 +189,11 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                     Button(modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().focusFrame(), onClick = onSources) { Text("▶ شاهد · اختر المصدر") }
                 }
                 item {
-                    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Scrolls sideways on a narrow phone instead of squeezing the last tab.
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("التفاصيل", "الفريقان", "الإحصائيات", "الأحداث", "التشكيلة").forEachIndexed { i, t ->
                             Text(
-                                t, fontSize = 14.sp, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Medium,
+                                t, fontSize = 14.sp, maxLines = 1, softWrap = false, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Medium,
                                 color = if (tab == i) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.focusFrame(CircleShape).clip(CircleShape)
                                     .background(if (tab == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer)
@@ -284,7 +287,10 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
                     Text(e.player.ifBlank { e.kind }.let { if (e.player.isBlank()) it else playerName(it) } + (e.other?.let { " ⇄ " + playerName(it) } ?: ""), fontSize = 14.sp)
                     Text(e.kind + if (team.isNotBlank()) " · $team" else "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (clip != null) Text("▶ شاهد الهدف", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                if (clip != null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("▶", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text("الهدف", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                }
                 else notes.getOrNull(index)?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
@@ -485,11 +491,14 @@ private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw
                 Column(Modifier.weight(1f)) {
                     Text(playerName(e.player) + (e.out?.let { " ⇄ " + playerName(it) } ?: ""), fontSize = 14.sp)
                     Text(
-                        e.type + (e.assist?.let { " · صناعة: $it" } ?: "") + (e.how?.let { " · $it" } ?: "") + (if (e.side == "home") " · ${m.home}" else if (e.side == "away") " · ${m.away}" else "") + (e.score?.let { " · $it" } ?: ""),
+                        e.type + (e.assist?.let { " · صناعة: " + playerName(it) } ?: "") + (e.how?.let { " · $it" } ?: "") + (if (e.side == "home") " · ${m.home}" else if (e.side == "away") " · ${m.away}" else "") + (e.score?.let { " · $it" } ?: ""),
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (clip != null) Text("▶ شاهد الهدف", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                if (clip != null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("▶", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text("الهدف", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                }
                 else notes.getOrNull(index)?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }

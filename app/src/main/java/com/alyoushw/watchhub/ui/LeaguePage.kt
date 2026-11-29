@@ -219,7 +219,9 @@ private fun TablePane(standings: JSONObject?, teams: Map<Int, LTeam>, marks: Set
         pulse.animateTo(0.55f, androidx.compose.animation.core.tween(300))
     }
     val markColor = MaterialTheme.colorScheme.primary
-    var mode by remember { mutableIntStateOf(1) }     // مختصر / كامل / النتائج
+    // مختصر / كامل / النتائج — a narrow phone starts on the short table (the full one is too wide for it).
+    val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 600
+    var mode by remember { mutableIntStateOf(if (narrow) 0 else 1) }
     var where by remember { mutableIntStateOf(0) }    // الإجمالي / أرضه / خارج أرضه
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Chips(listOf("مختصر", "كامل", "النتائج"), mode) { mode = it }

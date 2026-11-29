@@ -96,9 +96,11 @@ object PlayerInfo {
         arabicCached(name)?.let {
             // Found before (with its photo, or no photo asked): use it. Not found before: look once more when his page
             // opens (an earlier lookup may have failed on the network).
-            val again = needImage && prefs?.contains("$k#tried") != true && (it.isBlank() || wideImage(name) == null)
+            // (also once for players looked up before their career was read, to find their Wikidata item)
+            val again = needImage && ((prefs?.contains("$k#tried") != true && (it.isBlank() || wideImage(name) == null)) ||
+                (prefs?.contains("$k#q") != true && prefs?.contains("$k#tried2") != true))
             if (!again) return it.ifBlank { null }
-            arabic.remove(k); prefs?.edit()?.putBoolean("$k#tried", true)?.apply()
+            arabic.remove(k); prefs?.edit()?.putBoolean("$k#tried", true)?.putBoolean("$k#tried2", true)?.apply()
         }
         val found = gate.withPermit {
             arabic[k]?.let { return@withPermit it }
@@ -119,6 +121,7 @@ object PlayerInfo {
                     jobs.optJSONObject(i)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id") == "Q937857"
                 }
                 if (!footballer) return@firstNotNullOfOrNull null
+                prefs?.edit()?.putString("$k#q", id)?.apply()
                 // His picture on Wikimedia Commons (P18), often from a match: the wide photo on his page.
                 ent.optJSONObject("claims")?.optJSONArray("P18")?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optString("value")
                     ?.takeIf { it.isNotBlank() }?.let { f -> images[k] = f; prefs?.edit()?.putString("$k#img", f)?.apply() }
@@ -127,6 +130,47 @@ object PlayerInfo {
         } ?: return null
         arabic[k] = found; prefs?.edit()?.putString(k, found)?.apply()
         return found.ifBlank { null }
+    }
+
+    /** His clubs and national teams with their dates (Wikidata «member of sports team»), oldest first. */
+    class Spell(val club: String, val logo: String?, val start: java.time.LocalDate?, val end: java.time.LocalDate?, val national: Boolean, val loan: Boolean)
+    private fun wdDate(q: JSONObject?, prop: String): java.time.LocalDate? {
+        val t = q?.optJSONArray(prop)?.optJSONObject(0)?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("time") ?: return null
+        val m = Regex("([+-]\\d{4})-(\\d{2})-(\\d{2})").find(t) ?: return null
+        val y = m.groupValues[1].toInt(); val mo = m.groupValues[2].toInt().coerceAtLeast(1); val d = m.groupValues[3].toInt().coerceAtLeast(1)
+        return runCatching { java.time.LocalDate.of(y, mo, d) }.getOrNull()
+    }
+    private fun commons(file: String, width: Int) = "https://commons.wikimedia.org/wiki/Special:FilePath/" + URLEncoder.encode(file.replace(' ', '_'), "UTF-8").replace("+", "_") + "?width=$width"
+    suspend fun spells(name: String): List<Spell> {
+        val q = prefs?.getString("${key(name)}#q", null) ?: return emptyList()
+        val ent = json("https://www.wikidata.org/w/api.php?action=wbgetclaims&format=json&property=P54&entity=$q")?.optJSONObject("claims")?.optJSONArray("P54") ?: return emptyList()
+        class Raw(val team: String, val start: java.time.LocalDate?, val end: java.time.LocalDate?, val how: String?)
+        val raw = (0 until ent.length()).mapNotNull { ent.optJSONObject(it) }.mapNotNull { c ->
+            val team = c.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id") ?: return@mapNotNull null
+            val qs = c.optJSONObject("qualifiers")
+            Raw(team, wdDate(qs, "P580"), wdDate(qs, "P582"), qs?.optJSONArray("P1642")?.optJSONObject(0)?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("id"))
+        }
+        if (raw.isEmpty()) return emptyList()
+        // The clubs' names (Arabic, else English) and what each move was (a loan or not).
+        val ids = (raw.map { it.team } + raw.mapNotNull { it.how }).distinct()
+        val labels = HashMap<String, Pair<String?, String?>>()
+        ids.chunked(45).forEach { part ->
+            json("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=labels&languages=ar%7Cen&ids=" + part.joinToString("%7C"))?.optJSONObject("entities")?.let { e ->
+                part.forEach { id -> e.optJSONObject(id)?.optJSONObject("labels")?.let { l -> labels[id] = l.optJSONObject("ar")?.optString("value") to l.optJSONObject("en")?.optString("value") } }
+            }
+        }
+        // Each club's crest (its logo on Commons), a small request per club.
+        val logos = HashMap<String, String?>()
+        for (t in raw.map { it.team }.distinct().take(20)) {
+            logos[t] = json("https://www.wikidata.org/w/api.php?action=wbgetclaims&format=json&property=P154&entity=$t")?.optJSONObject("claims")?.optJSONArray("P154")
+                ?.optJSONObject(0)?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optString("value")?.takeIf { it.isNotBlank() }?.let { commons(it, 96) }
+        }
+        return raw.map { r ->
+            val (ar, en) = labels[r.team] ?: (null to null)
+            val national = (en ?: "").contains("national", true) || (ar ?: "").startsWith("منتخب")
+            val loan = r.how?.let { labels[it]?.second?.contains("loan", true) } == true
+            Spell((ar ?: en ?: "—").trim(), logos[r.team], r.start, r.end, national, loan)
+        }.sortedBy { it.start ?: java.time.LocalDate.MAX }
     }
 
     // ---- The page.
@@ -177,6 +221,7 @@ object PlayerInfo {
         s.contains("undisclosed", true) -> "قيمة غير معلنة"
         s.contains("free", true) -> "انتقال حر"
         s.contains("loan", true) -> "إعارة"
+        s.replace(",", "").toDoubleOrNull() != null -> s.replace(",", "").toDouble().let { v -> if (v >= 1_000_000) String.format(Locale.ENGLISH, "%.1f", v / 1_000_000).removeSuffix(".0") + " مليون" else "%,.0f".format(Locale.ENGLISH, v) }
         else -> s
     }
     private fun teamAr(name: String, id: String?): String = runCatching { ArabicNames.of(name, id) }.getOrDefault(name)
@@ -200,7 +245,10 @@ object PlayerInfo {
         }
         val career = bio?.optJSONArray("teamHistory")?.let { h ->
             (0 until h.length()).mapNotNull { h.optJSONObject(it) }.map { t ->
-                Club(teamAr(t.optString("displayName"), t.optString("id")), t.optString("logo").ifBlank { null }, t.optString("seasons").replace("CURRENT", "الآن").replace("-", " - "))
+                // «2015-2016, 2017-2018, 2022-CURRENT» -> «2015 - الآن».
+                val sea = t.optString("seasons"); val years = Regex("\\d{4}").findAll(sea).map { it.value.toInt() }.toList()
+                val span = if (years.isEmpty()) sea else "${years.min()} - " + (if (sea.contains("CURRENT")) "الآن" else "${years.max()}")
+                Club(teamAr(t.optString("displayName"), t.optString("id")).ifBlank { t.optString("displayName") }, t.optString("logo").ifBlank { null }, span)
             }
         }.orEmpty()
         // Each transfer names its clubs by reference: read them (a handful of small files).
@@ -221,6 +269,25 @@ object PlayerInfo {
                 Move(date, f, fl, t, tl, feeAr(m.optString("displayAmount").ifBlank { m.optString("type") }))
             }.reversed()
         }.orEmpty()
+        // The full career from Wikidata (every club, loans, youth, national teams) when it has him; ESPN's fees added to
+        // the matching moves.
+        val arName = arabicName(name, needImage = true)
+        val sp = runCatching { spells(name) }.getOrDefault(emptyList())
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ar-u-nu-latn"))
+        var careerOut = career; var movesOut = moves
+        if (sp.isNotEmpty()) {
+            careerOut = sp.reversed().map { x ->
+                Club(x.club + (if (x.national) " (منتخب)" else "") + (if (x.loan) " · إعارة" else ""), x.logo,
+                    (x.start?.year?.toString() ?: "؟") + " - " + (x.end?.year?.toString() ?: if (x.start != null) "الآن" else "؟"))
+            }
+            val clubs = sp.filter { !it.national }
+            val built = (1 until clubs.size).map { i ->
+                val a0 = clubs[i - 1]; val b0 = clubs[i]
+                val fee = moves.firstOrNull { mv -> b0.start != null && mv.date.contains(b0.start.year.toString()) }?.fee?.takeIf { it.isNotBlank() }
+                Move(b0.start?.format(fmt) ?: "", a0.club, a0.logo, b0.club, b0.logo, if (b0.loan) "إعارة" else fee ?: "")
+            }.reversed()
+            if (built.isNotEmpty()) movesOut = built
+        }
         // This season in the league (the open feed): games' minutes, goals, assists, rating.
         val season = ArrayList<Pair<String, String>>()
         if (fm != null) TifoApi.file("player/$fm.json", 60 * 60_000L)?.let { p ->
@@ -230,7 +297,7 @@ object PlayerInfo {
             if (p.has("rating") && !p.isNull("rating")) season += "التقييم" to String.format(Locale.ENGLISH, "%.2f", p.optDouble("rating"))
         }
         return Profile(
-            name = name, arabic = arabicName(name, needImage = true), photo = photo(fm), wide = wideImage(name), age = a?.optString("age")?.ifBlank { null }, born = dob,
+            name = name, arabic = arName, photo = photo(fm), wide = wideImage(name), age = a?.optString("age")?.ifBlank { null }, born = dob,
             country = countryAr(a?.optString("citizenship"), iso3), flag = flag,
             position = positionAr(a?.optJSONObject("position")?.optString("displayName")), number = a?.optString("jersey")?.ifBlank { null },
             height = inches?.let { "${(it * 2.54).toInt()} سم" }, weight = lbs?.let { "${(it * 0.4536).toInt()} كغ" },
@@ -240,7 +307,7 @@ object PlayerInfo {
                 ClubTarget(lg, t.optString("id"), teamAr(t.optString("displayName"), t.optString("id")), t.optJSONArray("logos")?.optJSONObject(0)?.optString("href"))
             },
             countryEn = a?.optString("citizenship")?.ifBlank { null },
-            career = career, moves = moves, season = season,
+            career = careerOut, moves = movesOut, season = season,
         )
     }
 }

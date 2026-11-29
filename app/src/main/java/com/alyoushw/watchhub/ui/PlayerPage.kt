@@ -104,7 +104,7 @@ private fun PlayerPage(r: PlayerInfo.Ref, onClose: () -> Unit) {
                             }
                             if (photo != null) AsyncImage(
                                 model = photo, contentDescription = r.name, contentScale = ContentScale.Fit, alignment = Alignment.BottomCenter,
-                                modifier = Modifier.align(Alignment.BottomEnd).height(310.dp).width(250.dp),
+                                modifier = Modifier.align(Alignment.BottomEnd).height(300.dp).fillMaxWidth(0.48f),
                             )
                             Column(Modifier.align(Alignment.TopStart).padding(18.dp).fillMaxWidth(0.58f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Box(Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)).background(Color.White), contentAlignment = Alignment.Center) {
