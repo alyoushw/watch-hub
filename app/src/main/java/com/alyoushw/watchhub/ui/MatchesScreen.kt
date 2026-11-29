@@ -542,9 +542,9 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
                             Text("المباراة القادمة", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             Text(m.league + " · " + (if (m.state == "in") "جارية الآن" else matchWhen(m.startMs)), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-                                Column(Modifier.clickable { onOpenClub(m.leagueSlug, m.homeId, m.home, m.homeLogo) }, horizontalAlignment = Alignment.CenterHorizontally) { TeamLogo(m.homeLogo, m.home, 52.dp); Text(m.home, fontSize = 14.sp) }
+                                Column(Modifier.focusFrame(RoundedCornerShape(14.dp)).clickable { onOpenClub(m.leagueSlug, m.homeId, m.home, m.homeLogo) }, horizontalAlignment = Alignment.CenterHorizontally) { TeamLogo(m.homeLogo, m.home, 52.dp); Text(m.home, fontSize = 14.sp) }
                                 Text(if (m.state == "pre") "VS" else "${m.homeScore} - ${m.awayScore}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                                Column(Modifier.clickable { onOpenClub(m.leagueSlug, m.awayId, m.away, m.awayLogo) }, horizontalAlignment = Alignment.CenterHorizontally) { TeamLogo(m.awayLogo, m.away, 52.dp); Text(m.away, fontSize = 14.sp) }
+                                Column(Modifier.focusFrame(RoundedCornerShape(14.dp)).clickable { onOpenClub(m.leagueSlug, m.awayId, m.away, m.awayLogo) }, horizontalAlignment = Alignment.CenterHorizontally) { TeamLogo(m.awayLogo, m.away, 52.dp); Text(m.away, fontSize = 14.sp) }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Button(modifier = Modifier.weight(1f).focusFrame(), onClick = { onOpenMatch(m) }) { Text("المصادر") }

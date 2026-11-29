@@ -153,7 +153,7 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                             Text(m.league, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-                            Column(Modifier.width(110.dp).clickable { onClub(m.leagueSlug, m.homeId, m.home, m.homeLogo) }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { TeamLogo(m.homeLogo, m.home, 64.dp); Text(m.home, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center) }
+                            Column(Modifier.width(110.dp).focusFrame(RoundedCornerShape(14.dp)).clickable { onClub(m.leagueSlug, m.homeId, m.home, m.homeLogo) }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { TeamLogo(m.homeLogo, m.home, 64.dp); Text(m.home, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center) }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 when (m.state) {
                                     "in" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -169,7 +169,7 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                                 }
                                 Text(if (m.state == "pre") "VS" else "${m.homeScore} - ${m.awayScore}", fontSize = 38.sp, fontWeight = FontWeight.Bold)
                             }
-                            Column(Modifier.width(110.dp).clickable { onClub(m.leagueSlug, m.awayId, m.away, m.awayLogo) }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { TeamLogo(m.awayLogo, m.away, 64.dp); Text(m.away, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center) }
+                            Column(Modifier.width(110.dp).focusFrame(RoundedCornerShape(14.dp)).clickable { onClub(m.leagueSlug, m.awayId, m.away, m.awayLogo) }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { TeamLogo(m.awayLogo, m.away, 64.dp); Text(m.away, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center) }
                         }
                         d?.let { x ->
                             val info = listOfNotNull(x.venue, x.attendance?.let { "الحضور $it" }).joinToString(" · ")
@@ -371,9 +371,9 @@ private fun TeamsPane(m: LiveMatch, d: MatchDetails?, hr: StandingRow?, ar: Stan
     }
     if (hr != null || ar != null) Card2 {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(m.home, Modifier.clickable { onClub(m.leagueSlug, m.homeId, m.home, m.homeLogo) }, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Text(m.home, Modifier.focusFrame(RoundedCornerShape(8.dp)).clickable { onClub(m.leagueSlug, m.homeId, m.home, m.homeLogo) }, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             Text("إحصائيات الفريقين", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(m.away, Modifier.clickable { onClub(m.leagueSlug, m.awayId, m.away, m.awayLogo) }, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Text(m.away, Modifier.focusFrame(RoundedCornerShape(8.dp)).clickable { onClub(m.leagueSlug, m.awayId, m.away, m.awayLogo) }, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
         }
         fun pct(r: StandingRow?) = r?.let { if (it.played > 0) "${it.won * 100 / it.played}%" else "—" } ?: "—"
         listOf(
