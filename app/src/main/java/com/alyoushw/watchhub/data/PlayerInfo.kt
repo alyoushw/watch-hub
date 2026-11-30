@@ -365,7 +365,7 @@ object PlayerInfo {
         val careerOut = clubStints.reversed().map(::row) + natStints.sortedByDescending { it.start ?: 0 }.map(::row)
         // The transfers follow the stints: each step to the next club, with ESPN's exact date and fee when it has that move.
         val builtMoves = CareerLogic.transfers(clubStints).reversed().map { (from, to, year) ->
-            val tx1 = txRows.firstOrNull { t -> t.date != null && (year == null || t.date.year == year) && CareerLogic.sameClub(t.toEn, to.key) }
+            val tx1 = txRows.firstOrNull { t -> t.date != null && (year == null || kotlin.math.abs(t.date.year - year) <= 1) && CareerLogic.sameClub(t.toEn, to.key) }
             Move(tx1?.date?.format(fmt) ?: (year?.toString() ?: ""), from.club, from.logo, to.club, to.logo, if (to.loan) "إعارة" else tx1?.fee ?: "")
         }
         // (a player with one club and no steps still shows ESPN's own transfer list)
