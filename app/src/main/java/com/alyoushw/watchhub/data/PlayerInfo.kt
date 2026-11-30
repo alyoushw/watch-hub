@@ -155,7 +155,7 @@ object PlayerInfo {
     }
 
     /** His clubs and national teams with their dates (Wikidata «member of sports team»), oldest first. */
-    class Spell(val club: String, val logo: String?, val start: java.time.LocalDate?, val end: java.time.LocalDate?, val national: Boolean, val loan: Boolean)
+    class Spell(val club: String, val logo: String?, val start: java.time.LocalDate?, val end: java.time.LocalDate?, val national: Boolean, val loan: Boolean, val en: String = "")
     private fun wdDate(q: JSONObject?, prop: String): java.time.LocalDate? {
         val t = q?.optJSONArray(prop)?.optJSONObject(0)?.optJSONObject("datavalue")?.optJSONObject("value")?.optString("time") ?: return null
         val m = Regex("([+-]\\d{4})-(\\d{2})-(\\d{2})").find(t) ?: return null
@@ -201,7 +201,7 @@ object PlayerInfo {
             val (ar, en) = labels[r.team] ?: (null to null)
             val national = (en ?: "").contains("national", true) || (ar ?: "").startsWith("منتخب")
             val loan = r.how?.let { labels[it]?.second?.contains("loan", true) } == true
-            Spell((ar ?: en ?: "—").trim(), logos[r.team], r.start, r.end, national, loan)
+            Spell((ar ?: en ?: "—").trim(), logos[r.team], r.start, r.end, national, loan, (en ?: "").trim())
         }.sortedBy { it.start ?: java.time.LocalDate.MAX }
     }
 
@@ -325,75 +325,70 @@ object PlayerInfo {
         ))
         val bio = bioD.await()
         val tx = txD.await()
-        val career = bio?.optJSONArray("teamHistory")?.let { h ->
-            (0 until h.length()).mapNotNull { h.optJSONObject(it) }.map { t ->
-                // «2015-2016, 2017-2018, 2022-CURRENT» -> «2015 - الآن».
-                val sea = t.optString("seasons"); val years = Regex("\\d{4}").findAll(sea).map { it.value.toInt() }.toList()
-                val span = if (years.isEmpty()) sea else "${years.min()} - " + (if (sea.contains("CURRENT")) "الآن" else "${years.max()}")
-                Club(teamAr(t.optString("displayName"), t.optString("id")).ifBlank { t.optString("displayName") }, t.optString("logo").ifBlank { null }, span)
+        val thisYear = java.time.LocalDate.now().year
+        val citizenship = a?.optString("citizenship")?.ifBlank { null }
+        // 1) ESPN's own club history (a club with several spans becomes one stint per span).
+        val espnStints = bio?.optJSONArray("teamHistory")?.let { h ->
+            (0 until h.length()).mapNotNull { h.optJSONObject(it) }.flatMap { t ->
+                val en = t.optString("displayName"); val ar = teamAr(en, t.optString("id")).ifBlank { en }; val logo = t.optString("logo").ifBlank { null }
+                CareerLogic.parseSeasons(t.optString("seasons")).map { (st, e) -> CareerLogic.Stint(ar, en, logo, st, e, national = CareerLogic.isNational(en, citizenship)) }
             }
         }.orEmpty()
-        // Each transfer names its clubs by reference: read them (a handful of small files).
-        val teamRefs = HashMap<String, Pair<String, String?>>()
-        suspend fun club(ref: String?): Pair<String, String?> {
-            if (ref.isNullOrBlank()) return "—" to null
+        // 2) ESPN's transfers (exact dates and fees), the clubs read by reference (a handful of small files, together).
+        class Tx(val date: java.time.LocalDate?, val fromAr: String, val fromLogo: String?, val fromEn: String, val toAr: String, val toLogo: String?, val toEn: String, val fee: String)
+        val teamRefs = java.util.concurrent.ConcurrentHashMap<String, Triple<String, String?, String>>()
+        suspend fun club(ref: String?): Triple<String, String?, String> {
+            if (ref.isNullOrBlank()) return Triple("—", null, "")
             teamRefs[ref]?.let { return it }
             val t = json(ref.replace("http://", "https://"))
-            val out = if (t == null) "—" to null else teamAr(t.optString("displayName"), t.optString("id")) to t.optJSONArray("logos")?.optJSONObject(0)?.optString("href")
+            val out = if (t == null) Triple("—", null, "") else Triple(teamAr(t.optString("displayName"), t.optString("id")), t.optJSONArray("logos")?.optJSONObject(0)?.optString("href"), t.optString("displayName"))
             teamRefs[ref] = out
             return out
         }
-        tx?.optJSONArray("items")?.let { items ->
-            (0 until items.length()).mapNotNull { items.optJSONObject(it) }.take(15)
-                .flatMap { m -> listOfNotNull(m.optJSONObject("from")?.optString("\$ref"), m.optJSONObject("to")?.optString("\$ref")) }
-                .distinct().map { ref -> async { club(ref) } }.forEach { it.await() }
+        val txItems = tx?.optJSONArray("items")?.let { items -> (0 until items.length()).mapNotNull { items.optJSONObject(it) }.take(25) }.orEmpty()
+        txItems.flatMap { m -> listOfNotNull(m.optJSONObject("from")?.optString("\$ref"), m.optJSONObject("to")?.optString("\$ref")) }.distinct().map { ref -> async { club(ref) } }.forEach { it.await() }
+        val txRows = txItems.map { m ->
+            val f = club(m.optJSONObject("from")?.optString("\$ref")); val t = club(m.optJSONObject("to")?.optString("\$ref"))
+            Tx(runCatching { java.time.LocalDate.parse(m.optString("date").take(10)) }.getOrNull(), f.first, f.second, f.third, t.first, t.second, t.third, feeAr(m.optString("displayAmount").ifBlank { m.optString("type") }))
         }
-        val moves = tx?.optJSONArray("items")?.let { items ->
-            (0 until items.length()).mapNotNull { items.optJSONObject(it) }.take(15).map { m ->
-                val (f, fl) = club(m.optJSONObject("from")?.optString("\$ref"))
-                val (t, tl) = club(m.optJSONObject("to")?.optString("\$ref"))
-                val date = runCatching { java.time.LocalDate.parse(m.optString("date").take(10)).format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ar-u-nu-latn"))) }.getOrDefault("")
-                Move(date, f, fl, t, tl, feeAr(m.optString("displayAmount").ifBlank { m.optString("type") }))
-            }.reversed()
-        }.orEmpty()
-        // The full career from Wikidata (every club, loans, youth, national teams) when it has him; ESPN's fees added to
-        // the matching moves.
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ar-u-nu-latn"))
+        // 3) The full career from Wikidata (every club, loans, youth) when it has him, else ESPN's. Either way it is made
+        // consistent (CareerLogic): spans split, no overlaps, no planned end dates, the last club = the club ESPN says now.
         val arName = arD.await()
         val sp = spD.await()
-        val fmt = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ar-u-nu-latn"))
-        var careerOut = career; var movesOut = moves
-        if (sp.isNotEmpty()) {
-            careerOut = sp.reversed().map { x ->
-                Club(x.club + (if (x.national) " (منتخب)" else "") + (if (x.loan) " · إعارة" else ""), x.logo,
-                    (x.start?.year?.toString() ?: "؟") + " - " + (x.end?.year?.toString() ?: if (x.start != null) "الآن" else "؟"))
-            }
-            val clubs = sp.filter { !it.national }
-            val built = (1 until clubs.size).map { i ->
-                val a0 = clubs[i - 1]; val b0 = clubs[i]
-                val fee = moves.firstOrNull { mv -> b0.start != null && mv.date.contains(b0.start.year.toString()) }?.fee?.takeIf { it.isNotBlank() }
-                Move(b0.start?.format(fmt) ?: "", a0.club, a0.logo, b0.club, b0.logo, if (b0.loan) "إعارة" else fee ?: "")
-            }.reversed()
-            if (built.isNotEmpty()) movesOut = built
+        val raw = if (sp.isNotEmpty()) sp.map { x -> CareerLogic.Stint(x.club, x.en.ifBlank { x.club }, x.logo, x.start?.year, x.end?.year, x.national, x.loan) } else espnStints
+        val (clubStints, natStints) = CareerLogic.normalize(
+            raw, thisYear, team?.optString("displayName")?.ifBlank { null },
+            team?.let { teamAr(it.optString("displayName"), it.optString("id")) }, team?.optJSONArray("logos")?.optJSONObject(0)?.optString("href"),
+        )
+        fun row(x: CareerLogic.Stint) = Club(x.club + (if (x.national) " (منتخب)" else "") + (if (x.loan) " · إعارة" else ""), x.logo, CareerLogic.span(x))
+        val careerOut = clubStints.reversed().map(::row) + natStints.sortedByDescending { it.start ?: 0 }.map(::row)
+        // The transfers follow the stints: each step to the next club, with ESPN's exact date and fee when it has that move.
+        val builtMoves = CareerLogic.transfers(clubStints).reversed().map { (from, to, year) ->
+            val tx1 = txRows.firstOrNull { t -> t.date != null && (year == null || t.date.year == year) && CareerLogic.sameClub(t.toEn, to.key) }
+            Move(tx1?.date?.format(fmt) ?: (year?.toString() ?: ""), from.club, from.logo, to.club, to.logo, if (to.loan) "إعارة" else tx1?.fee ?: "")
         }
+        // (a player with one club and no steps still shows ESPN's own transfer list)
+        val movesOut = builtMoves.ifEmpty { txRows.reversed().map { Move(it.date?.format(fmt) ?: "", it.fromAr, it.fromLogo, it.toAr, it.toLogo, it.fee) } }
         val season = seasonD.await()
         val coachInfo = coachD.await()
         if (coachInfo != null) {
             // The coach's page: the clubs he coached (with each move between them), then his playing days.
             val (coached, facts) = coachInfo
-            val years = { x: Spell -> (x.start?.year?.toString() ?: "؟") + " - " + (x.end?.year?.toString() ?: if (x.start != null) "الآن" else "؟") }
-            val careerC = coached.reversed().map { x -> Club(x.club + (if (x.national) " (منتخب)" else "") + " · مدرب", x.logo, years(x)) } +
-                sp.reversed().map { x -> Club(x.club + (if (x.national) " (منتخب)" else "") + " · لاعب", x.logo, years(x)) }
-            val movesC = (1 until coached.size).map { i ->
-                val a0 = coached[i - 1]; val b0 = coached[i]
-                Move(b0.start?.format(fmt) ?: "", a0.club, a0.logo, b0.club, b0.logo, "")
-            }.reversed()
-            val now = coached.lastOrNull { it.end == null && !it.national } ?: coached.lastOrNull()
+            fun stints(l: List<Spell>) = CareerLogic.normalize(l.map { x -> CareerLogic.Stint(x.club, x.en.ifBlank { x.club }, x.logo, x.start?.year, x.end?.year, x.national, x.loan) }, thisYear, null, null, null)
+            val (coachClubs, coachNat) = stints(coached)
+            val (playClubs, playNat) = stints(sp)
+            fun rowC(x: CareerLogic.Stint, role: String) = Club(x.club + (if (x.national) " (منتخب)" else "") + " · $role", x.logo, CareerLogic.span(x))
+            val careerC = (coachClubs + coachNat).sortedByDescending { it.start ?: 0 }.map { rowC(it, "مدرب") } + (playClubs + playNat).sortedByDescending { it.start ?: 0 }.map { rowC(it, "لاعب") }
+            val movesC = CareerLogic.transfers(coachClubs).reversed().map { (f, t, y) -> Move(y?.toString() ?: "", f.club, f.logo, t.club, t.logo, "") }
+            val now = coachClubs.lastOrNull { it.ongoing } ?: coachClubs.lastOrNull()
+            val nowName = now?.club; val nowLogo = now?.logo
             val born = facts?.first
             val iso2 = facts?.third?.let { en -> Locale.getISOCountries().firstOrNull { Locale("", it).getDisplayCountry(Locale.ENGLISH).equals(en, true) } }
             return@coroutineScope Profile(
                 name = r.name, arabic = arName, photo = photo(fm), wide = wideImage(r.name), age = born?.let { java.time.Period.between(it, java.time.LocalDate.now()).years.toString() },
                 born = born?.format(fmt), country = facts?.second, flag = iso2?.let { "https://flagcdn.com/w80/${it.lowercase()}.png" },
-                position = "مدرب", number = null, height = null, weight = null, team = now?.club, teamLogo = now?.logo, club = null, countryEn = facts?.third,
+                position = "مدرب", number = null, height = null, weight = null, team = nowName, teamLogo = nowLogo, club = null, countryEn = facts?.third,
                 career = careerC, moves = movesC, season = emptyList(),
             )
         }
