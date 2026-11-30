@@ -85,7 +85,12 @@ private fun PlayerPage(r: PlayerInfo.Ref, onClose: () -> Unit) {
     val context = LocalContext.current
     var p by remember(r) { mutableStateOf<PlayerInfo.Profile?>(null) }
     var loaded by remember(r) { mutableStateOf(false) }
-    LaunchedEffect(r) { p = runCatching { PlayerInfo.profile(r) }.getOrNull(); loaded = true }
+    // The page fills as the sources answer (the facts first); «جاري التحميل» stays only while something is still coming.
+    LaunchedEffect(r) {
+        PlayerInfo.cachedProfile(r)?.let { p = it; loaded = true }
+        p = runCatching { PlayerInfo.profile(r) { partial -> p = partial } }.getOrNull() ?: p
+        loaded = true
+    }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().steeringKeys(), color = MaterialTheme.colorScheme.background) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

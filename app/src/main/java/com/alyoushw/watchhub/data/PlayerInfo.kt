@@ -65,14 +65,32 @@ object PlayerInfo {
 
     // ---- FotMob ids by name, from the league's player list in the open feed (one file per league, kept for the session).
     private val byLeague = ConcurrentHashMap<String, Map<String, Long>>()
+    private val indexLock = kotlinx.coroutines.sync.Mutex()
+    private fun loadIndex(slug: String): Map<String, Long>? = runCatching {
+        val o = JSONObject(prefs?.getString("fm#$slug", null) ?: return null)
+        if (System.currentTimeMillis() - o.optLong("t") > 24 * 3600_000L) return null
+        val m = o.getJSONObject("m"); m.keys().asSequence().associateWith { m.getLong(it) }
+    }.getOrNull()
+    private fun saveIndex(slug: String, m: Map<String, Long>) {
+        runCatching { prefs?.edit()?.putString("fm#$slug", JSONObject().put("t", System.currentTimeMillis()).put("m", JSONObject(m as Map<*, *>)).toString())?.apply() }
+    }
+    /** Warms the league's player index (so photos and pages open without waiting for it). */
+    suspend fun prefetch(slug: String?) { runCatching { fotmobId("", slug) } }
+
     suspend fun fotmobId(name: String, slug: String?): Long? {
         val comp = slug?.let { TifoApi.compOf[it] } ?: return null
-        val idx = byLeague[slug] ?: run {
-            val j = TifoApi.file("comp/$comp/players.json", 6 * 3600_000L)?.optJSONObject("players") ?: return null
-            val m = HashMap<String, Long>()
-            j.keys().forEach { id -> j.optJSONObject(id)?.optString("name")?.let { n -> id.toLongOrNull()?.let { m[key(n)] = it } } }
-            m.also { byLeague[slug] = it }
+        // One build per league at a time (many photos asking together share it), kept on the device for a day.
+        val idx = byLeague[slug] ?: indexLock.withLock {
+            byLeague[slug] ?: run {
+                loadIndex(slug)?.let { byLeague[slug] = it; return@run it }
+                val j = TifoApi.file("comp/$comp/players.json", 6 * 3600_000L)?.optJSONObject("players") ?: return null
+                val m = HashMap<String, Long>()
+                j.keys().forEach { id -> j.optJSONObject(id)?.optString("name")?.let { n -> id.toLongOrNull()?.let { m[key(n)] = it } } }
+                saveIndex(slug, m)
+                m.also { byLeague[slug] = it }
+            }
         }
+        if (name.isBlank()) return null
         val k = key(name)
         idx[k]?.let { return it }
         // «E. Haaland» / «Haaland»: the same surname and first letter.
@@ -246,13 +264,18 @@ object PlayerInfo {
     private val profiles = ConcurrentHashMap<String, Pair<Long, Profile>>()
     fun cachedProfile(r: Ref): Profile? = profiles[key(r.name)]?.takeIf { System.currentTimeMillis() - it.first < 30 * 60_000L }?.second
 
-    suspend fun profile(r: Ref): Profile {
-        cachedProfile(r)?.let { return it }
-        return build(r).also { profiles[key(r.name)] = System.currentTimeMillis() to it }
+    /**
+     * The player's page, built from several sources at once. [onPartial] gets the page as it fills (facts first, then the
+     * season, the Arabic name and photo, and last the career and transfers), so it opens at once instead of waiting for the
+     * slowest source.
+     */
+    suspend fun profile(r: Ref, onPartial: (Profile) -> Unit = {}): Profile {
+        cachedProfile(r)?.let { onPartial(it); return it }
+        return build(r, onPartial).also { profiles[key(r.name)] = System.currentTimeMillis() to it; onPartial(it) }
     }
 
     // Every source asked at the same time (ESPN, Wikidata, the open feed), not one after the other.
-    private suspend fun build(r: Ref): Profile = kotlinx.coroutines.coroutineScope {
+    private suspend fun build(r: Ref, onPartial: (Profile) -> Unit): Profile = kotlinx.coroutines.coroutineScope {
         // A coach: no ESPN player page; his coaching career (Wikidata «coach of sports team») and his facts instead.
         val idD = async { if (r.coach) null else r.espn ?: espnId(r.name) }
         val fmD = async { r.fotmob ?: fotmobId(r.name, r.slug) }
@@ -276,8 +299,6 @@ object PlayerInfo {
         val fm = fmD.await()
         val athleteDoc = docD.await()
         val a = athleteDoc?.optJSONObject("athlete")
-        val bio = bioD.await()
-        val tx = txD.await()
         val name = a?.optString("displayName")?.ifBlank { null } ?: r.name
         val team = a?.optJSONObject("team")
         val leagueSlug = athleteDoc?.optJSONObject("league")?.optString("slug")?.ifBlank { null }
@@ -288,6 +309,21 @@ object PlayerInfo {
         val dob = a?.optString("dateOfBirth")?.takeIf { it.length >= 10 }?.let { d ->
             runCatching { java.time.LocalDate.parse(d.take(10)).format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ar-u-nu-latn"))) }.getOrNull()
         }
+        // The page's first fill: the facts (age, nationality, position, club…) as soon as ESPN's player file is here.
+        val club0 = team?.let { t ->
+            val lg = leagueSlug ?: r.slug ?: return@let null
+            ClubTarget(lg, t.optString("id"), teamAr(t.optString("displayName"), t.optString("id")), t.optJSONArray("logos")?.optJSONObject(0)?.optString("href"))
+        }
+        if (!r.coach) onPartial(Profile(
+            name = name, arabic = arabicCached(r.name)?.ifBlank { null }, photo = photo(fm), wide = wideImage(r.name), age = a?.optString("age")?.ifBlank { null }, born = dob,
+            country = countryAr(a?.optString("citizenship"), iso3), flag = flag,
+            position = positionAr(a?.optJSONObject("position")?.optString("displayName")), number = a?.optString("jersey")?.ifBlank { null },
+            height = inches?.let { "${(it * 2.54).toInt()} سم" }, weight = lbs?.let { "${(it * 0.4536).toInt()} كغ" },
+            team = team?.let { teamAr(it.optString("displayName"), it.optString("id")) }, teamLogo = team?.optJSONArray("logos")?.optJSONObject(0)?.optString("href"),
+            club = club0, countryEn = a?.optString("citizenship")?.ifBlank { null }, career = emptyList(), moves = emptyList(), season = emptyList(),
+        ))
+        val bio = bioD.await()
+        val tx = txD.await()
         val career = bio?.optJSONArray("teamHistory")?.let { h ->
             (0 until h.length()).mapNotNull { h.optJSONObject(it) }.map { t ->
                 // «2015-2016, 2017-2018, 2022-CURRENT» -> «2015 - الآن».

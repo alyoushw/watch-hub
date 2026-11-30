@@ -105,7 +105,8 @@ private fun upcoming(m: LiveMatch) = m.state != "post" && m.startMs > System.cur
 /** What opens a club page. */
 /** The matches list, kept while the app runs (the tab opens with it, then refreshes). */
 private object MatchesMemo {
-    @Volatile var list: List<LiveMatch>? = null
+    /** A Compose state: the pages on top (club, league) read it too. */
+    var list by androidx.compose.runtime.mutableStateOf<List<LiveMatch>?>(null)
     /** The league whose table the «الترتيب» tab opens (Saudi first; then the last one chosen), kept across launches. */
     fun lastLeague(c: android.content.Context): String = c.getSharedPreferences("matches_ui", android.content.Context.MODE_PRIVATE).getString("table_league", "ksa.1") ?: "ksa.1"
     fun setLastLeague(c: android.content.Context, slug: String) { c.getSharedPreferences("matches_ui", android.content.Context.MODE_PRIVATE).edit().putString("table_league", slug).apply() }
@@ -130,20 +131,20 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     var sub by remember { mutableIntStateOf(0) }
     var dayOffset by remember { mutableIntStateOf(0) }
     var statusFilter by remember { mutableIntStateOf(0) }
-    var openMatch by remember { mutableStateOf<LiveMatch?>(null) }
-    var detailMatch by remember { mutableStateOf<LiveMatch?>(null) }
-    var club by remember { mutableStateOf<ClubRef?>(null) }
-    // A competition's own page (its matches, table and top scorers), opened from anywhere its name shows.
-    var leaguePage by remember { mutableStateOf<String?>(null) }
+    // The pages on top (a match, a club, a league) live in the app-wide state and are drawn by MatchOverlaysHost.
+    val ov = container.matchOverlays
+    var openMatch by ov::openMatch
+    var detailMatch by ov::detailMatch
+    var club by ov::club
+    var leaguePage by ov::leaguePage
     // The «الترتيب» tab IS the league page (one interface for every league's table, matches, players and transfers):
     // one tap opens it on the last league used, Saudi on the first launch. Closing it returns to the matches.
-    var fromTable by remember { mutableStateOf(false) }
+    var fromTable by ov::fromTable
     val uiContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(sub) {
         if (sub == 1 && leaguePage == null) { fromTable = true; leaguePage = MatchesMemo.lastLeague(uiContext) }
     }
-    // The two clubs of the match the league page was opened from (marked in its table).
-    var leagueMarks by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(leaguePage) { if (leaguePage == null && fromTable) { fromTable = false; sub = 0 } }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // A club tapped anywhere opens its page; a club met in a cup is shown under its own league (table, squad).
     val openClub: (String, String, String, String?) -> Unit = { slug, id, name, logo ->
@@ -176,47 +177,6 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
             delay(60_000)
         }
     }
-
-    // A club / national team tapped on a player's page opens its page here.
-    val clubReq by com.alyoushw.watchhub.data.PlayerInfo.openClub.collectAsStateWithLifecycle()
-    LaunchedEffect(clubReq) {
-        val c = clubReq ?: return@LaunchedEffect
-        // Closed first, so the page opens anew on top (even when that club's page was open underneath).
-        club = null
-        delay(60)
-        club = ClubRef(c.slug, c.id, c.name, c.logo)
-        com.alyoushw.watchhub.data.PlayerInfo.openClub.value = null
-    }
-    // A tapped match reminder opens that match's page directly.
-    val request by container.openMatch.collectAsStateWithLifecycle()
-    LaunchedEffect(request) {
-        val req = request ?: return@LaunchedEffect
-        // «L:slug» (the widget's league table): open that league's page.
-        if (req.startsWith("L:")) { leaguePage = req.removePrefix("L:"); container.openMatch.value = null; return@LaunchedEffect }
-        val (slug, id) = com.alyoushw.watchhub.data.MatchLinks.split(req) ?: run { container.openMatch.value = null; return@LaunchedEffect }
-        // The list may still be loading (a cold start): wait for it a moment, then look the match up on its own.
-        var hit = all?.firstOrNull { it.id == id }
-        var waited = 0
-        while (hit == null && all == null && waited < 3000) { delay(250); waited += 250; hit = all?.firstOrNull { it.id == id } }
-        if (hit == null) hit = ScoresApi.league(slug)?.let { l -> runCatching { ScoresApi.fetchMonths(3, listOf(l)) }.getOrNull() }?.firstOrNull { it.id == id }
-        if (hit == null) hit = runCatching { ScoresApi.matchById(slug, id) }.getOrNull()
-        // Never ignored silently (the app would just stay on the last page): say so when it cannot be found.
-        if (hit == null) android.widget.Toast.makeText(uiContext, "ما قدرنا نفتح هذي المباراة، جرّب من القائمة", android.widget.Toast.LENGTH_LONG).show()
-        hit?.let { detailMatch = it }
-        container.openMatch.value = null
-    }
-    openMatch?.let { MatchSourcesDialog(it) { openMatch = null } }
-    detailMatch?.let { m -> MatchDetailsDialog(m, onSources = { openMatch = m }, onClub = openClub, onLeague = { leaguePage = it; leagueMarks = setOf(m.homeEn, m.awayEn) }) { detailMatch = null } }
-    club?.let { ClubDialog(it, favTeams, all.orEmpty(), onOpenMatch = { m -> openMatch = m }, onOpenDetails = { m -> detailMatch = m }, onOpenClub = openClub, onLeague = { s -> leaguePage = s }) {
-        club = null
-        // Opened from a player's page: Back returns to that player.
-        com.alyoushw.watchhub.data.PlayerInfo.back?.let { com.alyoushw.watchhub.data.PlayerInfo.back = null; com.alyoushw.watchhub.data.PlayerInfo.show(it) }
-    } }
-    leaguePage?.let { s -> LeagueDialog(s, favLeagues, favTeams, favIds, all.orEmpty(), onClub = { club = it }, onOpenDetails = { m -> detailMatch = m }, onSources = { m -> openMatch = m }, marks = leagueMarks,
-        onSwitch = { ns -> MatchesMemo.setLastLeague(uiContext, ns); leaguePage = ns }) {
-        leaguePage = null; leagueMarks = emptySet()
-        if (fromTable) { fromTable = false; sub = 0 }
-    } }
 
     fun mine(m: LiveMatch) = m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds
     val hasFavs = favLeagues.isNotEmpty() || favTeams.isNotEmpty()
@@ -764,4 +724,62 @@ private fun LeagueDialog(
             }
         }
     }
+}
+
+/**
+ * Draws the match, club, league and sources pages on top of whatever screen the app is on, and opens the match a widget or a
+ * reminder asked for: the request is resolved here (the loaded list, then the match's own league, then the match itself),
+ * so it never depends on the matches tab being open, and the page appears directly. A match that cannot be found says so.
+ */
+@Composable
+internal fun MatchOverlaysHost() {
+    val container = appContainer()
+    val ov = container.matchOverlays
+    val favLeagues by container.settings.matchLeagues.collectAsStateWithLifecycle()
+    val favTeams by container.settings.matchTeams.collectAsStateWithLifecycle()
+    val favIds = remember(favTeams) { favTeams.map { it.substringAfter(':') }.toSet() }
+    val uiContext = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val all = MatchesMemo.list.orEmpty()
+    // A club tapped anywhere opens its page; a club met in a cup is shown under its own league (table, squad).
+    val openClub: (String, String, String, String?) -> Unit = { slug, id, name, logo ->
+        scope.launch { ov.club = ClubRef(runCatching { ScoresApi.homeSlug(id, slug) }.getOrDefault(slug), id, name, logo) }
+    }
+    // A club / national team tapped on a player's page opens its page here.
+    val clubReq by com.alyoushw.watchhub.data.PlayerInfo.openClub.collectAsStateWithLifecycle()
+    LaunchedEffect(clubReq) {
+        val c = clubReq ?: return@LaunchedEffect
+        // Closed first, so the page opens anew on top (even when that club's page was open underneath).
+        ov.club = null
+        delay(60)
+        ov.club = ClubRef(c.slug, c.id, c.name, c.logo)
+        com.alyoushw.watchhub.data.PlayerInfo.openClub.value = null
+    }
+    // A match asked for from outside (the widget, a reminder).
+    val request by container.openMatch.collectAsStateWithLifecycle()
+    LaunchedEffect(request) {
+        val req = request ?: return@LaunchedEffect
+        container.openMatch.value = null
+        // «L:slug» (the widget's league table): open that league's page.
+        if (req.startsWith("L:")) { ov.leaguePage = req.removePrefix("L:"); return@LaunchedEffect }
+        val (slug, id) = com.alyoushw.watchhub.data.MatchLinks.split(req) ?: return@LaunchedEffect
+        android.util.Log.d("WatchHubLink", "open match $slug/$id")
+        var hit = MatchesMemo.list?.firstOrNull { it.id == id }
+        if (hit == null) hit = ScoresApi.league(slug)?.let { l -> runCatching { ScoresApi.fetchMonths(3, listOf(l)) }.getOrNull() }?.firstOrNull { it.id == id }
+        if (hit == null) hit = runCatching { ScoresApi.matchById(slug, id) }.getOrNull()
+        // Never ignored silently: say so when it cannot be found.
+        if (hit == null) android.widget.Toast.makeText(uiContext, "ما قدرنا نفتح هذي المباراة، جرّب من القائمة", android.widget.Toast.LENGTH_LONG).show()
+        else { ov.club = null; ov.leaguePage = null; ov.detailMatch = hit }
+    }
+    ov.openMatch?.let { MatchSourcesDialog(it) { ov.openMatch = null } }
+    ov.detailMatch?.let { m -> MatchDetailsDialog(m, onSources = { ov.openMatch = m }, onClub = openClub, onLeague = { ov.leaguePage = it; ov.leagueMarks = setOf(m.homeEn, m.awayEn) }) { ov.detailMatch = null } }
+    ov.club?.let { ClubDialog(it, favTeams, all, onOpenMatch = { m -> ov.openMatch = m }, onOpenDetails = { m -> ov.detailMatch = m }, onOpenClub = openClub, onLeague = { s -> ov.leaguePage = s }) {
+        ov.club = null
+        // Opened from a player's page: Back returns to that player.
+        com.alyoushw.watchhub.data.PlayerInfo.back?.let { com.alyoushw.watchhub.data.PlayerInfo.back = null; com.alyoushw.watchhub.data.PlayerInfo.show(it) }
+    } }
+    ov.leaguePage?.let { s -> LeagueDialog(s, favLeagues, favTeams, favIds, all, onClub = { ov.club = it }, onOpenDetails = { m -> ov.detailMatch = m }, onSources = { m -> ov.openMatch = m }, marks = ov.leagueMarks,
+        onSwitch = { ns -> MatchesMemo.setLastLeague(uiContext, ns); ov.leaguePage = ns }) {
+        ov.leaguePage = null; ov.leagueMarks = emptySet()
+    } }
 }

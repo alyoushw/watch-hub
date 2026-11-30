@@ -27,6 +27,9 @@ class AppContainer(context: Context) {
     val openMatchSettings = kotlinx.coroutines.flow.MutableStateFlow(false)
     // A tap on a match reminder: open that match's page ("<league slug>|<match id>").
     val openMatch = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    // The pages that open on top of any screen (a match, a club, a league): held here so a tap from the widget or a
+    // notification opens its page whatever screen the app is on.
+    internal val matchOverlays = com.alyoushw.watchhub.ui.MatchOverlayState()
     val watchNextRequest = kotlinx.coroutines.flow.MutableStateFlow<Pair<MediaType, Int>?>(null)
     // Saudi Arabia always: the region choice was removed from Settings.
     val settings = SettingsStore(context).also { if (it.region.value != "SA") it.setRegion("SA") }

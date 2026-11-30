@@ -108,6 +108,11 @@
             android:hardwareAccelerated="true"
             android:theme="@style/Theme.WatchHub" />
         <receiver android:name=".data.ReminderReceiver" android:exported="false" />
+        <!-- The widget's scrolling list of matches. -->
+        <service
+            android:name=".data.MatchWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
         <!-- The matches widget on the home screen. -->
         <receiver
             android:name=".data.MatchWidgetProvider"

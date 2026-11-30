@@ -25,6 +25,8 @@ import com.alyoushw.watchhub.R
 import com.alyoushw.watchhub.WatchHubApp
 import com.alyoushw.watchhub.ui.clock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -107,12 +109,12 @@ object MatchWidget {
         }.getOrNull()?.also { b -> synchronized(logos) { if (logos.size > 80) logos.clear(); logos[url] = b } }
     }
 
-    private val rowIds = listOf(R.id.w_row0, R.id.w_row1, R.id.w_row2, R.id.w_row3, R.id.w_row4, R.id.w_row5, R.id.w_row6, R.id.w_row7)
-    private val homeIds = listOf(R.id.w_home0, R.id.w_home1, R.id.w_home2, R.id.w_home3, R.id.w_home4, R.id.w_home5, R.id.w_home6, R.id.w_home7)
-    private val hLogoIds = listOf(R.id.w_hlogo0, R.id.w_hlogo1, R.id.w_hlogo2, R.id.w_hlogo3, R.id.w_hlogo4, R.id.w_hlogo5, R.id.w_hlogo6, R.id.w_hlogo7)
-    private val timeIds = listOf(R.id.w_time0, R.id.w_time1, R.id.w_time2, R.id.w_time3, R.id.w_time4, R.id.w_time5, R.id.w_time6, R.id.w_time7)
-    private val aLogoIds = listOf(R.id.w_alogo0, R.id.w_alogo1, R.id.w_alogo2, R.id.w_alogo3, R.id.w_alogo4, R.id.w_alogo5, R.id.w_alogo6, R.id.w_alogo7)
-    private val awayIds = listOf(R.id.w_away0, R.id.w_away1, R.id.w_away2, R.id.w_away3, R.id.w_away4, R.id.w_away5, R.id.w_away6, R.id.w_away7)
+    /** One row of the list: right side, middle, left side, and where a tap goes (a match, or a league's page). */
+    class WRow(val right: String, val rightLogo: String?, val mid: CharSequence, val left: String, val leftLogo: String?, val midAccent: Boolean, val match: Pair<String, String>?, val leagueSlug: String?)
+    /** What the list shows now (the list service reads it) and the colours of the chosen style. */
+    @Volatile var snapshot: List<WRow> = emptyList()
+    @Volatile var colors: Triple<Int, Int, Int> = Triple(Color.WHITE, Color.parseColor("#B3FFFFFF"), Color.parseColor("#4CE38A"))
+    fun cachedLogo(url: String?): Bitmap? = url?.let { synchronized(logos) { logos[it] } }
 
     private fun dayLabel(ms: Long): String? {
         val z = ZoneId.systemDefault()
@@ -126,6 +128,7 @@ object MatchWidget {
     }
 
     /** Builds and shows the widget's content. */
+    @android.annotation.SuppressLint("InlinedApi")
     suspend fun update(c: Context) {
         val ids = ids(c); if (ids.isEmpty()) return
         val settings = (c.applicationContext as? WatchHubApp)?.container?.settings
@@ -137,9 +140,7 @@ object MatchWidget {
         val fg = if (dark) Color.parseColor("#141414") else Color.WHITE
         val fg2 = if (dark) Color.parseColor("#99141414") else Color.parseColor("#B3FFFFFF")
         val accent = Color.parseColor(if (dark) "#0A7A46" else "#4CE38A")
-        // One row: right side, middle, left side; and where a tap goes.
-        class Row(val right: String, val rightLogo: String?, val mid: String, val left: String, val leftLogo: String?, val midAccent: Boolean, val open: Intent?, val match: Pair<String, String>? = null)
-        val rows = ArrayList<Row>()
+        val rows = ArrayList<WRow>()
         var title: String
         var leagueOpen: Intent? = null
         var empty = "ما فيه مباريات."
@@ -152,9 +153,9 @@ object MatchWidget {
             val table = runCatching { ScoresApi.standings(slug) }.getOrDefault(emptyList())
             // Your club stays in view: the top rows, and yours if it is lower down.
             val mine = table.filter { it.teamId in favIds }
-            val shown = (table.take(8 - mine.count { it.pos > 8 }.coerceAtMost(3)) + mine.filter { it.pos > 8 }.take(3)).distinct()
+            val shown = (table.take(20) + mine).distinct()
             shown.forEach { r ->
-                rows += Row("${r.pos}   ${r.team}", r.logo, "${r.points}", "${r.played} م · ${if (r.diff > 0) "+" else ""}${r.diff}", null, r.teamId in favIds, null)
+                rows += WRow("${r.pos}   ${r.team}", r.logo, "${r.points}", "${r.played} م · ${if (r.diff > 0) "+" else ""}${r.diff}", null, r.teamId in favIds, null, slug)
             }
             empty = "ما قدرنا نجيب الجدول."
         } else {
@@ -169,7 +170,7 @@ object MatchWidget {
                 "teams" -> all.filter { (it.homeId in favIds || it.awayId in favIds) && (it.state == "in" || (it.state == "pre" && it.startMs > now - 3 * 3600_000L)) }.sortedWith(compareBy<LiveMatch> { if (it.state == "in") 0 else 1 }.thenBy { it.startMs })
                 "live" -> all.filter { it.state == "in" || (it.state == "pre" && day(it) == today) }.sortedWith(compareBy<LiveMatch> { if (it.state == "in") 0 else 1 }.thenBy { it.startMs })
                 else -> all.filter { mine(it) && (it.state == "in" || (it.state == "pre" && it.startMs > now - 3 * 3600_000L)) }.sortedWith(compareBy<LiveMatch> { if (it.state == "in") 0 else 1 }.thenBy { it.startMs })
-            }.distinctBy { it.id }.take(8)
+            }.distinctBy { it.id }.take(30)
             title = contents.firstOrNull { it.first == content }?.second ?: "المباريات"
             if (content == "next" && favL.isEmpty() && favT.isEmpty()) empty = "اختر دورياتك وأنديتك من إعدادات المباريات."
             if (content == "teams" && favT.isEmpty()) empty = "اختر أنديتك المفضلة من إعدادات المباريات."
@@ -179,17 +180,18 @@ object MatchWidget {
                     "post" -> "${m.homeScore} - ${m.awayScore}\nانتهت"
                     else -> clock(m.startMs) + (dayLabel(m.startMs)?.let { "\n$it" } ?: "")
                 }
-                rows += Row(m.home, m.homeLogo, mid, m.away, m.awayLogo, m.state == "in", null, m.leagueSlug to m.id)
+                // The second line (day, minute, «انتهت») smaller than the time / score.
+                val midText = android.text.SpannableString(mid).also { sp -> mid.indexOf('\n').takeIf { it > 0 }?.let { n -> sp.setSpan(android.text.style.RelativeSizeSpan(0.72f), n, mid.length, 0) } }
+                rows += WRow(m.home, m.homeLogo, midText, m.away, m.awayLogo, m.state == "in", m.leagueSlug to m.id, null)
             }
         }
-        // The same content in each size, with as many rows as that size holds.
+        // Every row goes to a scrolling list (all the matches, whatever the widget's size: a taller widget just shows more of
+        // them at once). Logos are fetched first, together, so the list shows them at once.
+        coroutineScope { rows.flatMap { listOf(it.rightLogo, it.leftLogo) }.filterNotNull().distinct().map { u -> async { logo(u) } }.forEach { it.await() } }
+        colors = Triple(fg, fg2, accent)
+        snapshot = rows.toList()
         val awm = AppWidgetManager.getInstance(c)
         for (size in sizes) for (wid in idsOf(c, size)) {
-            // As many rows as this widget's height holds (about 46 dp each under the title), so names are not squeezed.
-            val o = awm.getAppWidgetOptions(wid)
-            val portrait = c.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
-            val h = o.getInt(if (portrait) AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
-            val limit = if (h > 0) ((h - 48) / 46).coerceIn(1, 8) else size.rows
             val v = RemoteViews(c.packageName, R.layout.widget_matches)
             v.setInt(R.id.w_root, "setBackgroundResource", theme.third)
             v.setTextColor(R.id.w_title, fg); v.setTextColor(R.id.w_updated, fg2); v.setTextColor(R.id.w_empty, fg2)
@@ -199,29 +201,56 @@ object MatchWidget {
             v.setOnClickPendingIntent(R.id.w_settings, PendingIntent.getActivity(c, 7004, Intent(c, MainActivity::class.java).setAction(ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             v.setOnClickPendingIntent(R.id.w_updated, PendingIntent.getBroadcast(c, 7001, Intent(c, MatchWidgetProvider::class.java).setAction(ACTION_REFRESH), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             v.setOnClickPendingIntent(R.id.w_title, PendingIntent.getActivity(c, 7002, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-            rowIds.forEach { v.setViewVisibility(it, View.GONE) }
             v.setTextViewText(R.id.w_title, title)
             leagueOpen?.let { v.setOnClickPendingIntent(R.id.w_title, PendingIntent.getActivity(c, 7003, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)) }
-            v.setViewVisibility(R.id.w_empty, if (rows.isEmpty()) View.VISIBLE else View.GONE)
             v.setTextViewText(R.id.w_empty, empty)
-            rows.take(limit).forEachIndexed { i, r ->
-                v.setViewVisibility(rowIds[i], View.VISIBLE)
-                v.setTextViewText(homeIds[i], r.right); v.setTextColor(homeIds[i], fg)
-                // The second line (day, minute, «انتهت») smaller than the time / score.
-            val mid = android.text.SpannableString(r.mid).also { sp -> r.mid.indexOf('\n').takeIf { it > 0 }?.let { n -> sp.setSpan(android.text.style.RelativeSizeSpan(0.72f), n, r.mid.length, 0) } }
-            v.setTextViewText(timeIds[i], mid); v.setTextColor(timeIds[i], if (r.midAccent) accent else fg)
-                v.setTextViewText(awayIds[i], r.left); v.setTextColor(awayIds[i], if (r.leftLogo == null) fg2 else fg)
-                val hb = logo(r.rightLogo); val ab = logo(r.leftLogo)
-                if (hb != null) { v.setImageViewBitmap(hLogoIds[i], hb); v.setViewVisibility(hLogoIds[i], View.VISIBLE) } else v.setViewVisibility(hLogoIds[i], if (r.rightLogo == null) View.GONE else View.INVISIBLE)
-                if (ab != null) { v.setImageViewBitmap(aLogoIds[i], ab); v.setViewVisibility(aLogoIds[i], View.VISIBLE) } else v.setViewVisibility(aLogoIds[i], if (r.leftLogo == null) View.GONE else View.INVISIBLE)
-                // Each match row has its own link and its own PendingIntent (not a slot number): a tap opens THAT match.
-                val pi = r.match?.let { (slug, id) -> MatchLinks.pending(c, slug, id, "w") }
-                    ?: PendingIntent.getActivity(c, 7100 + i, r.open ?: leagueOpen ?: Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-                v.setOnClickPendingIntent(rowIds[i], pi)
-            }
+            v.setViewVisibility(R.id.w_empty, if (rows.isEmpty()) View.VISIBLE else View.GONE)
+            // The list (its own service per widget), and one template for taps: each row adds its own match link to it.
+            v.setRemoteAdapter(R.id.w_list, Intent(c, MatchWidgetService::class.java).setData(android.net.Uri.parse("watchhub://widget/$wid")))
+            val template = PendingIntent.getActivity(
+                c, 7500 + wid, Intent(c, MainActivity::class.java).setAction(MatchReminders.ACTION_OPEN_MATCH).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                // (mutable: each row fills in its own match link; on Android 11 and older the flag is simply ignored)
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            )
+            v.setPendingIntentTemplate(R.id.w_list, template)
             awm.updateAppWidget(wid, v)
+            awm.notifyAppWidgetViewDataChanged(wid, R.id.w_list)
         }
     }
+}
+
+/** The list's rows for a widget: built from [MatchWidget.snapshot]; each row's tap carries its own match link. */
+class MatchWidgetService : android.widget.RemoteViewsService() {
+    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory = MatchWidgetFactory(applicationContext)
+}
+
+class MatchWidgetFactory(private val c: Context) : android.widget.RemoteViewsService.RemoteViewsFactory {
+    private var rows: List<MatchWidget.WRow> = emptyList()
+    override fun onCreate() { rows = MatchWidget.snapshot }
+    override fun onDataSetChanged() { rows = MatchWidget.snapshot }
+    override fun onDestroy() {}
+    override fun getCount(): Int = rows.size
+    override fun getViewAt(position: Int): RemoteViews {
+        val v = RemoteViews(c.packageName, R.layout.widget_match_row)
+        val r = rows.getOrNull(position) ?: return v
+        val (fg, fg2, accent) = MatchWidget.colors
+        v.setTextViewText(R.id.w_home, r.right); v.setTextColor(R.id.w_home, fg)
+        v.setTextViewText(R.id.w_time, r.mid); v.setTextColor(R.id.w_time, if (r.midAccent) accent else fg)
+        v.setTextViewText(R.id.w_away, r.left); v.setTextColor(R.id.w_away, if (r.leftLogo == null) fg2 else fg)
+        val hb = MatchWidget.cachedLogo(r.rightLogo); val ab = MatchWidget.cachedLogo(r.leftLogo)
+        if (hb != null) { v.setImageViewBitmap(R.id.w_hlogo, hb); v.setViewVisibility(R.id.w_hlogo, View.VISIBLE) } else v.setViewVisibility(R.id.w_hlogo, if (r.rightLogo == null) View.GONE else View.INVISIBLE)
+        if (ab != null) { v.setImageViewBitmap(R.id.w_alogo, ab); v.setViewVisibility(R.id.w_alogo, View.VISIBLE) } else v.setViewVisibility(R.id.w_alogo, if (r.leftLogo == null) View.GONE else View.INVISIBLE)
+        // THIS row's tap: its own link (league and match id), added to the list's template.
+        val fill = Intent()
+        r.match?.let { (slug, id) -> fill.setData(MatchLinks.uri(slug, id)).putExtra("slug", slug).putExtra("id", id) }
+            ?: r.leagueSlug?.let { slug -> fill.putExtra("slug", slug) }
+        v.setOnClickFillInIntent(R.id.w_row, fill)
+        return v
+    }
+    override fun getLoadingView(): RemoteViews? = null
+    override fun getViewTypeCount(): Int = 1
+    override fun getItemId(position: Int): Long = position.toLong()
+    override fun hasStableIds(): Boolean = false
 }
 
 open class MatchWidgetProvider : AppWidgetProvider() {

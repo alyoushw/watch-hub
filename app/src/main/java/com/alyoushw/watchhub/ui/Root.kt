@@ -90,10 +90,11 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
     }
     val openAdmin by container.openAdmin.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(openAdmin) { if (openAdmin) nav.switchTab(Tab.SETTINGS.route) }
-    val openMatchReq by container.openMatch.collectAsStateWithLifecycle()
-    androidx.compose.runtime.LaunchedEffect(openMatchReq) { if (openMatchReq != null) nav.switchTab(Tab.HOME.route) }
     // A player's page, opened from any player name or photo in the app.
     PlayerPageHost()
+    // A match's, a club's or a league's page: on top of whatever screen this is (a match asked for by the widget or a
+    // reminder opens directly, whatever the app was last doing).
+    MatchOverlaysHost()
     val openMatchSettings by container.openMatchSettings.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(openMatchSettings) { if (openMatchSettings) nav.switchTab(Tab.SETTINGS.route) }
     val backStack by nav.currentBackStackEntryAsState()

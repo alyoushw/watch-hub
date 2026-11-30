@@ -93,6 +93,8 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
         }
     }
     if (m.state == "pre") LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
+    // The league's player index is fetched now, so photos and player pages open without waiting for it.
+    LaunchedEffect(m.leagueSlug) { com.alyoushw.watchhub.data.PlayerInfo.prefetch(m.leagueSlug) }
     LaunchedEffect(m.id, reload) {
         if (reload > 0) ScoresApi.forgetDetails(m.leagueSlug, m.id)
         while (true) {
