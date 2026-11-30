@@ -213,10 +213,10 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
         com.alyoushw.watchhub.data.PlayerInfo.back?.let { com.alyoushw.watchhub.data.PlayerInfo.back = null; com.alyoushw.watchhub.data.PlayerInfo.show(it) }
     } }
     leaguePage?.let { s -> LeagueDialog(s, favLeagues, favTeams, favIds, all.orEmpty(), onClub = { club = it }, onOpenDetails = { m -> detailMatch = m }, onSources = { m -> openMatch = m }, marks = leagueMarks,
-        onSwitch = { s -> MatchesMemo.setLastLeague(uiContext, s); leaguePage = s }) {
+        onSwitch = { ns -> MatchesMemo.setLastLeague(uiContext, ns); leaguePage = ns }) {
         leaguePage = null; leagueMarks = emptySet()
         if (fromTable) { fromTable = false; sub = 0 }
-    }
+    } }
 
     fun mine(m: LiveMatch) = m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds
     val hasFavs = favLeagues.isNotEmpty() || favTeams.isNotEmpty()
