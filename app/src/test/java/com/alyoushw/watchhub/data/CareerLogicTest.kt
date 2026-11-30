@@ -45,6 +45,13 @@ class CareerLogicTest {
         assertTrue(CareerLogic.isNational("France U21", "France")); assertTrue(CareerLogic.isNational("France", "France")); assertFalse(CareerLogic.isNational("Aston Villa", "France"))
     }
 
+    @Test fun aNationalTeamIsRecognisedWhateverThePlayersNationality() {
+        // Laporte (Spanish) played for France; Slonina's country is «USA» in one source and «United States» in the other
+        assertTrue(CareerLogic.isNational("France", "Spain")); assertTrue(CareerLogic.isNational("United States", "USA")); assertTrue(CareerLogic.isNational("Congo DR", null))
+        assertTrue(CareerLogic.isNational("Ivory Coast", "France")); assertTrue(CareerLogic.isNational("Republic of Ireland", null))
+        assertFalse(CareerLogic.isNational("Athletic Club", "Spain")); assertFalse(CareerLogic.isNational("AS Monaco", "France"))
+    }
+
     @Test fun anAloanDoesNotEndTheParentClubStint() {
         val (clubs, _) = CareerLogic.normalize(listOf(Stint("A", "A", null, 2020, null), Stint("B", "B", null, 2022, 2023, loan = true)), 2026, "A", "A", null)
         assertNull(clubs.first { it.key == "A" }.end)

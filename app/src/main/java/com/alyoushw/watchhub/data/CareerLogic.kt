@@ -28,8 +28,18 @@ object CareerLogic {
             ?: Regex("(\\d{4})").find(part)?.let { it.groupValues[1].toInt().let { y -> y to y } }
     }
 
+    /** A country's name (a national team), whatever the player's own nationality is (Laporte plays for France, Spanish-born). */
+    private val NATIONS: Set<String> by lazy {
+        java.util.Locale.getISOCountries().map { plain(java.util.Locale("", it).getDisplayCountry(java.util.Locale.ENGLISH)) }.toSet() + setOf(
+            "england", "scotland", "wales", "northernireland", "republicofireland", "ireland", "ivorycoast", "cotedivoire", "congodr", "drcongo", "usa", "unitedstates",
+            "korearepublic", "southkorea", "northkorea", "chinesetaipei", "hongkong", "macau", "kosovo", "kyrgyzrepublic", "myanmar", "palestine", "tahiti", "bonaire",
+            "saotomeandprincipe", "stkittsandnevis", "stvincentandthegrenadines", "trinidadandtobago", "czechia", "czechrepublic", "turkey", "turkiye",
+            "bosniaherzegovina", "northmacedonia", "macedonia", "capeverde", "curacao", "uae", "unitedarabemirates",
+        )
+    }
+
     fun isNational(name: String, citizenship: String?): Boolean =
-        Regex("\\bU-?\\d{2}\\b").containsMatchIn(name) || (!citizenship.isNullOrBlank() && plain(name) == plain(citizenship))
+        Regex("\\bU-?\\d{2}\\b").containsMatchIn(name) || plain(name) in NATIONS || (!citizenship.isNullOrBlank() && plain(name) == plain(citizenship))
 
     private fun plain(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase().replace(Regex("[^a-z0-9]"), "")
     private val FILLER = setOf("club", "football", "futbol", "calcio", "association", "sporting")
