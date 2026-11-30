@@ -51,11 +51,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleLink(intent)
     }
 
     /** A TV's "scan to sign in" link (https://<site>/pair?s=<id>): ask this phone to approve it. */
     private fun handleLink(intent: Intent?) {
+        // An intent is acted on once (the activity can be re-created with the same launching intent: not a second time).
+        if (intent == null || intent.getBooleanExtra("wh_handled", false)) return
+        intent.putExtra("wh_handled", true)
         // The owner tapped the «بلاغ جديد» notification.
         if (intent?.action == com.alyoushw.watchhub.data.AdminReportsWorker.ACTION_OPEN) {
             (application as WatchHubApp).container.openAdmin.value = true
@@ -69,9 +73,11 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (intent?.action == com.alyoushw.watchhub.data.MatchReminders.ACTION_OPEN_MATCH) {
-            val slug = intent.getStringExtra("slug").orEmpty(); val id = intent.getStringExtra("id").orEmpty()
-            if (id.isBlank() && slug.isNotBlank()) { (application as WatchHubApp).container.openMatch.value = "L:$slug"; return }
-            if (id.isNotBlank()) (application as WatchHubApp).container.openMatch.value = "$slug|$id"
+            val link = com.alyoushw.watchhub.data.MatchLinks.parse(intent)
+            val slug = intent.getStringExtra("slug").orEmpty()
+            if (link == null && slug.isNotBlank()) { (application as WatchHubApp).container.openMatch.value = "L:$slug"; return }
+            // A match asked for from the widget or a reminder: opened as that match, whatever page the app was last on.
+            if (link != null) (application as WatchHubApp).container.openMatch.value = com.alyoushw.watchhub.data.MatchLinks.request(link.first, link.second)
             return
         }
         // A programme reminder was tapped: open its channel.

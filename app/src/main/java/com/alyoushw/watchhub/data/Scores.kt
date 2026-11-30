@@ -323,6 +323,16 @@ object ScoresApi {
     )
     private val detailCache = ConcurrentHashMap<String, Pair<Long, MatchDetails>>()
 
+    /** One match by its ESPN id (when it is not in a loaded list): read from the match's own summary. */
+    suspend fun matchById(slug: String, id: String): LiveMatch? {
+        val l = league(slug) ?: return null
+        val h = get("$BASE/$slug/summary?event=$id")?.optJSONObject("header") ?: return null
+        val comp = h.optJSONArray("competitions")?.optJSONObject(0) ?: return null
+        val ev = JSONObject().put("id", id).put("date", comp.optString("date")).put("status", comp.optJSONObject("status") ?: JSONObject())
+            .put("competitions", h.optJSONArray("competitions"))
+        return parseEvents(JSONArray().put(ev), l).firstOrNull()
+    }
+
     fun forgetDetails(slug: String, eventId: String) { detailCache.remove("$slug|$eventId") }
 
     /** The match page's data: statistics, timeline, line-ups, form and head-to-head (ESPN's "summary"). */
@@ -408,6 +418,11 @@ object ScoresApi {
         }
         val gi = j.optJSONObject("gameInfo")
         val videos = ArrayList<MatchVideo>()
+        // The two clubs' names, so a summary headline is told from an interview or news.
+        val clubNames = (0 until (teams?.length() ?: 0)).flatMap { i ->
+            val t = teams?.optJSONObject(i)?.optJSONObject("team") ?: return@flatMap emptyList<String>()
+            listOf(t.optString("displayName"), t.optString("shortDisplayName"), t.optString("name"), t.optString("location")).filter { it.isNotBlank() }
+        }
         fun readVideos(src0: JSONObject, latin: Boolean) {
             src0.optJSONArray("videos")?.let { a ->
                 for (i in 0 until a.length()) {
@@ -416,24 +431,28 @@ object ScoresApi {
                     val mp4 = src?.optJSONObject("HD")?.optString("href")?.ifBlank { null } ?: src?.optString("href")?.ifBlank { null }
                     val hls = src?.optJSONObject("HLS")?.optString("href")?.ifBlank { null }
                     val urls = listOfNotNull(mp4, hls).filter { !it.contains("/auth/") }
-                    if (urls.isEmpty() || videos.any { it.urls.first() == urls.first() }) continue
-                    // ESPN Latin America's full match recap (a few minutes long) is the summary; its short clips are the goals.
-                    val kind = if (latin && v.optInt("duration") >= 150) "summary" else ""
-                    videos += MatchVideo(v.optString("headline"), v.optString("thumbnail").ifBlank { null }, urls, v.optInt("duration"), kind = kind)
+                    if (urls.isEmpty()) continue
+                    val title = v.optString("headline")
+                    val at = runCatching { java.time.Instant.parse(v.optString("originalPublishDate")).toEpochMilli() }.getOrNull()
+                    // The same clip can come in two languages' feeds with the same file: keep one.
+                    if (videos.any { it.urls.first() == urls.first() || (at != null && it.at == at && it.title == title) }) continue
+                    videos += MatchVideo(title, v.optString("thumbnail").ifBlank { null }, urls, v.optInt("duration"), at = at, kind = ClipKind.classify(title, v.optInt("duration"), latin, clubNames))
                 }
             }
         }
         readVideos(j, false)
         // ESPN's English feed has no goal clips for some leagues (the Premier League: only studio talk), because of where it
-        // holds the rights; ESPN Latin America does (Spanish, then Portuguese). Same ESPN files, same player.
+        // holds the rights; ESPN Latin America (Spanish) and Brazil (Portuguese) do. BOTH are read and merged: each feed
+        // carries a different set of the match's clips (stopping at the first that had any left goals out).
         val goals = events.count { it.kind.startsWith("هدف") || it.kind.startsWith("ركلة جزاء (هدف") }
         if (goals > 0) {
             for (region in listOf("lang=es&region=mx", "lang=pt&region=br")) {
-                val before = videos.size
                 get("$BASE/$slug/summary?event=$eventId&$region")?.let { readVideos(it, true) }
-                if (videos.size > before) break
             }
         }
+        // Last known good: what an earlier look found stays even when this one found less (or nothing).
+        val storedVideos = MatchVideoStore.update("$slug|$eventId", videos)
+        videos.clear(); videos.addAll(storedVideos)
         val d = MatchDetails(gi?.optJSONObject("venue")?.optString("fullName")?.ifBlank { null }, gi?.optInt("attendance", 0)?.takeIf { it > 0 }?.toString(), stats, events, lineups, form, h2hSummary, h2h, videos)
         detailCache[key] = System.currentTimeMillis() to d
         return d

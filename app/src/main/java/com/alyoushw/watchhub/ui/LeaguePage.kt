@@ -67,6 +67,7 @@ private fun sameTeam(a: String, b: String): Boolean { val x = en(a); val y = en(
 internal fun LeaguePage(
     slug: String, comp: Int, followed: Boolean, onFollow: () -> Unit, matches: List<LiveMatch>,
     onClub: (ClubRef) -> Unit, onOpenDetails: (LiveMatch) -> Unit, onClose: () -> Unit, marks: Set<String> = emptySet(),
+    onSwitch: ((String) -> Unit)? = null,
 ) {
     var standings by remember(comp) { mutableStateOf<JSONObject?>(null) }
     var fixtures by remember(comp) { mutableStateOf<JSONObject?>(null) }
@@ -146,6 +147,22 @@ internal fun LeaguePage(
                                 fixtures?.optJSONArray("matches").objs().firstOrNull()?.optString("comp_name_ar")?.takeIf { it.isNotBlank() && it != info?.name }?.let {
                                     Text(it, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
+                            }
+                        }
+                    }
+                }
+                // The leagues, to switch between them without leaving this page.
+                if (onSwitch != null) item(key = "leagues") {
+                    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ScoresApi.leagues.filter { TifoApi.compOf.containsKey(it.slug) }) { l ->
+                            val on = l.slug == slug
+                            Row(
+                                Modifier.focusFrame().clip(RoundedCornerShape(50)).background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer)
+                                    .clickable { if (!on) onSwitch(l.slug) }.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ScoresApi.leagueLogos[l.slug]?.let { TeamLogo(it, "", 18.dp) }
+                                Text(l.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface)
                             }
                         }
                     }

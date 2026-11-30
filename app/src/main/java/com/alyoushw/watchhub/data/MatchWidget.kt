@@ -138,7 +138,7 @@ object MatchWidget {
         val fg2 = if (dark) Color.parseColor("#99141414") else Color.parseColor("#B3FFFFFF")
         val accent = Color.parseColor(if (dark) "#0A7A46" else "#4CE38A")
         // One row: right side, middle, left side; and where a tap goes.
-        class Row(val right: String, val rightLogo: String?, val mid: String, val left: String, val leftLogo: String?, val midAccent: Boolean, val open: Intent?)
+        class Row(val right: String, val rightLogo: String?, val mid: String, val left: String, val leftLogo: String?, val midAccent: Boolean, val open: Intent?, val match: Pair<String, String>? = null)
         val rows = ArrayList<Row>()
         var title: String
         var leagueOpen: Intent? = null
@@ -179,9 +179,7 @@ object MatchWidget {
                     "post" -> "${m.homeScore} - ${m.awayScore}\nانتهت"
                     else -> clock(m.startMs) + (dayLabel(m.startMs)?.let { "\n$it" } ?: "")
                 }
-                val open = Intent(c, MainActivity::class.java).setAction(MatchReminders.ACTION_OPEN_MATCH).putExtra("slug", m.leagueSlug).putExtra("id", m.id)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                rows += Row(m.home, m.homeLogo, mid, m.away, m.awayLogo, m.state == "in", open)
+                rows += Row(m.home, m.homeLogo, mid, m.away, m.awayLogo, m.state == "in", null, m.leagueSlug to m.id)
             }
         }
         // The same content in each size, with as many rows as that size holds.
@@ -216,8 +214,10 @@ object MatchWidget {
                 val hb = logo(r.rightLogo); val ab = logo(r.leftLogo)
                 if (hb != null) { v.setImageViewBitmap(hLogoIds[i], hb); v.setViewVisibility(hLogoIds[i], View.VISIBLE) } else v.setViewVisibility(hLogoIds[i], if (r.rightLogo == null) View.GONE else View.INVISIBLE)
                 if (ab != null) { v.setImageViewBitmap(aLogoIds[i], ab); v.setViewVisibility(aLogoIds[i], View.VISIBLE) } else v.setViewVisibility(aLogoIds[i], if (r.leftLogo == null) View.GONE else View.INVISIBLE)
-                val open = r.open ?: leagueOpen ?: Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                v.setOnClickPendingIntent(rowIds[i], PendingIntent.getActivity(c, 7100 + i, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                // Each match row has its own link and its own PendingIntent (not a slot number): a tap opens THAT match.
+                val pi = r.match?.let { (slug, id) -> MatchLinks.pending(c, slug, id, "w") }
+                    ?: PendingIntent.getActivity(c, 7100 + i, r.open ?: leagueOpen ?: Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                v.setOnClickPendingIntent(rowIds[i], pi)
             }
             awm.updateAppWidget(wid, v)
         }

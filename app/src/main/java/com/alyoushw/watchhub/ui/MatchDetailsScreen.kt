@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +65,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.IntOffset
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * A match's page: score and venue, a button for the sources, and tabs for the statistics, the timeline, the line-ups,
@@ -107,12 +109,38 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
     // beIN's goal clips (X) and the official summaries (YouTube), checked every minute while the match is on.
     var webClips by remember { mutableStateOf<List<com.alyoushw.watchhub.data.MatchVideo>>(emptyList()) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    var clipsLoaded by remember { mutableStateOf(false) }
+    var clipsSourceOk by remember { mutableStateOf(true) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // Tapping a clip: its link is checked first; an expired one is renewed from its source, and only a clip that really
+    // cannot play (its source no longer gives it and the link is dead) says so.
+    val play: (com.alyoushw.watchhub.data.MatchVideo) -> Unit = { v ->
+        if (v.urls.isEmpty()) playClip(context, v) else scope.launch {
+            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.alyoushw.watchhub.data.MatchVideoStore.resolve(v, onRestoring = {
+                    scope.launch { android.widget.Toast.makeText(context, "جاري استعادة رابط الفيديو…", android.widget.Toast.LENGTH_SHORT).show() }
+                }) {
+                    ScoresApi.forgetDetails(m.leagueSlug, m.id)
+                    ScoresApi.details(m.leagueSlug, m.id, m.homeId, m.state == "post")?.videos.orEmpty()
+                }
+            }
+            when (r) {
+                is com.alyoushw.watchhub.data.MatchVideoStore.Resolved.Ok -> playClip(context, r.video)
+                else -> android.widget.Toast.makeText(context, "المقطع غير متاح للمشاهدة", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     LaunchedEffect(m.id, reload) {
+        com.alyoushw.watchhub.data.MatchVideoStore.init(context.applicationContext)
         if (reload > 0) com.alyoushw.watchhub.data.MatchClips.forget()
         while (true) {
             webClips = runCatching { com.alyoushw.watchhub.data.MatchClips.forMatch(m, context.applicationContext) }.getOrDefault(webClips)
+            clipsLoaded = true; clipsSourceOk = com.alyoushw.watchhub.data.MatchClips.healthy
             if (m.state == "pre" && m.startMs - System.currentTimeMillis() > 3600_000L) break
-            delay(if (m.state == "post") 5 * 60_000L else 60_000L)
+            // A finished match keeps being looked at for 36 hours (clips and summaries come after the final whistle), then once is enough.
+            val sinceStart = System.currentTimeMillis() - m.startMs
+            if (m.state == "post" && sinceStart > 36 * 3600_000L && webClips.isNotEmpty()) break
+            delay(if (m.state == "post") 2 * 60_000L else 60_000L)
         }
     }
     LaunchedEffect(m.id, reload) {
@@ -225,7 +253,9 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                     else Text(if (loaded) "ما قدرنا نجيب الإحصائيات من المصدر." else "نجلب التفاصيل…", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else if (tab == 3) item {
-                    if (tifo?.events?.isNotEmpty() == true) TifoEventsPane(m, tifo!!, x?.videos.orEmpty() + webClips) else if (x != null) EventsPane(m, x, x.videos + webClips)
+                    val stored = remember(x, webClips) { x?.videos ?: com.alyoushw.watchhub.data.MatchVideoStore.known("${m.leagueSlug}|${m.id}") }
+                    val env = ClipEnv(play, clipsLoaded && (loaded || stored.isNotEmpty()), clipsSourceOk && (d != null || !loaded))
+                    if (tifo?.events?.isNotEmpty() == true) TifoEventsPane(m, tifo!!, stored + webClips, env) else if (x != null) EventsPane(m, x, x.videos + webClips, env)
                     else Text(if (loaded) "ما فيه أحداث بعد." else "نجلب التفاصيل…", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 else item { LineupsTab(m, tifo, x) }
@@ -271,13 +301,13 @@ private fun StatsPane(m: LiveMatch, d: MatchDetails) {
 }
 
 @Composable
-private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.watchhub.data.MatchVideo>) {
+private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.watchhub.data.MatchVideo>, env: ClipEnv) {
     if (d.events.isEmpty()) { Text("ما فيه أحداث بعد.", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant); return }
     val context = androidx.compose.ui.platform.LocalContext.current
-    SummaryButton(videos)
+    SummaryButton(videos, env, m)
     val refs = remember(d.events) { d.events.map { e -> GoalRef(e.kind.startsWith("هدف") || e.kind.startsWith("ركلة جزاء (هدف"), e.player, e.minute, if (e.teamId == m.homeId) "home" else if (e.teamId == m.awayId) "away" else "") } }
     val clips = remember(refs, videos) { assignClips(refs, videos, m.startMs) }
-    val notes = remember(refs, clips) { refs.map { g -> if (g.isGoal) clipNote(g, videos, clips, m.startMs) else null } }
+    val notes = remember(refs, clips) { refs.map { g -> if (g.isGoal) clipNote(g, videos, clips, m.startMs, env) else null } }
     Card2 {
         d.events.forEachIndexed { index, e ->
             val icon = when {
@@ -289,7 +319,7 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
             }
             val team = if (e.teamId == m.homeId) m.home else if (e.teamId == m.awayId) m.away else ""
             val clip = clips.getOrNull(index)
-            Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { playClip(context, clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { env.play(clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(e.minute, Modifier.width(44.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
                 if (e.player.isNotBlank()) PlayerAvatar(e.player, null, 34.dp, m.leagueSlug)
@@ -480,21 +510,21 @@ private fun TifoStatsPane(t: TifoMatch) {
 }
 
 @Composable
-private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw.watchhub.data.MatchVideo>) {
+private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw.watchhub.data.MatchVideo>, env: ClipEnv) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    SummaryButton(videos)
+    SummaryButton(videos, env, m)
     val refs = remember(t.events) { t.events.map { e -> GoalRef(e.type.startsWith("هدف"), e.player, e.minute, e.side) } }
     // The players' FotMob ids from the line-ups (for their photos next to the events).
     val lineupIds = remember(t) { listOfNotNull(t.home, t.away).flatMap { it.starters + it.subs }.associate { it.name to it.id } }
     val clips = remember(refs, videos) { assignClips(refs, videos, m.startMs) }
-    val notes = remember(refs, clips) { refs.map { g -> if (g.isGoal) clipNote(g, videos, clips, m.startMs) else null } }
+    val notes = remember(refs, clips) { refs.map { g -> if (g.isGoal) clipNote(g, videos, clips, m.startMs, env) else null } }
     Card2 {
         t.events.forEachIndexed { index, e ->
             val icon = when {
                 e.type.startsWith("هدف") -> "⚽"; e.type == "بطاقة صفراء" -> "🟨"; e.type == "بطاقة حمراء" -> "🟥"; e.type == "تبديل" -> "🔁"; else -> "•"
             }
             val clip = clips.getOrNull(index)
-            Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { playClip(context, clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { env.play(clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(e.minute, Modifier.width(48.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
                 if (e.player.isNotBlank()) PlayerAvatar(e.player, lineupIds[e.player], 34.dp, m.leagueSlug)
@@ -559,9 +589,11 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
         }
         // On a wide screen (TV, car) the pitch fits the screen's height instead of its width, so it is seen whole; it can
         // take the remote's focus, so the remote stops on it instead of jumping past it to the lists below.
-        val conf = androidx.compose.ui.platform.LocalConfiguration.current
-        val wide = conf.screenWidthDp > conf.screenHeightDp
-        val pitchMod = if (wide) Modifier.height((conf.screenHeightDp - 90).coerceAtLeast(280).dp).aspectRatio(0.68f) else Modifier.fillMaxWidth().aspectRatio(0.68f)
+        // The pitch is as wide as the window allows but never taller than the window (a phone in portrait: full width as
+        // always; a TV, a tablet or an unfolded foldable: sized by the window's height so it is seen whole).
+        val win = rememberWindowInfo()
+        val maxPitchHeight = (win.heightDp - 90).coerceAtLeast(280)
+        val pitchMod = Modifier.fillMaxWidth().widthIn(max = (maxPitchHeight * 0.68f).dp).aspectRatio(0.68f)
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         BoxWithConstraints(pitchMod.focusFrame(RoundedCornerShape(16.dp)).focusable().clip(RoundedCornerShape(16.dp)).background(Color(0xFF1E6B3A))) {
             val w = maxWidth; val hh = maxHeight
@@ -605,7 +637,7 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
  * a scorer with two goals gets the clip whose minute matches, then the next unused one. Null where there is none
  * (the feed publishes goal clips for the Spanish league; the others get studio talk, which never matches).
  */
-private class GoalRef(val isGoal: Boolean, val player: String, val minute: String, val side: String)
+internal class GoalRef(val isGoal: Boolean, val player: String, val minute: String, val side: String)
 
 /** A goal's rough time on the clock (kick-off + minute, plus the half-time break). */
 private fun goalTime(minute: String, startMs: Long): Long? {
@@ -639,9 +671,13 @@ private fun namesScorer(post: String, player: String): Boolean {
     return keys.any { k -> words.any { w -> w == k || (w.length >= 4 && k.length >= 4 && (w.startsWith(k) || k.startsWith(w))) } }
 }
 
-private fun assignClips(events: List<GoalRef>, videos: List<com.alyoushw.watchhub.data.MatchVideo>, startMs: Long): List<com.alyoushw.watchhub.data.MatchVideo?> {
+internal fun assignClips(events: List<GoalRef>, videos: List<com.alyoushw.watchhub.data.MatchVideo>, startMs: Long): List<com.alyoushw.watchhub.data.MatchVideo?> {
     fun plain(x: String) = java.text.Normalizer.normalize(x, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
-    val clips = videos.filter { it.embed?.startsWith("x:") != true && it.embed?.startsWith("yt:") != true && it.kind != "summary" && !plain(it.title).contains("highlights") }
+    // ESPN's own clips that are not goals (a miss, a goal ruled out by VAR, an interview) are never tied to a goal.
+    val clips = videos.filter { it.embed?.startsWith("x:") != true && it.embed?.startsWith("yt:") != true && it.kind != "summary" && it.kind != "other" && !plain(it.title).contains("highlights") }
+    // A clip names the scorer in Arabic (beIN, Thmanyah) or in Latin letters (ESPN): either one counts.
+    fun named(v: com.alyoushw.watchhub.data.MatchVideo, player: String): Boolean =
+        namesScorer(v.title, player) || plain(player).split(Regex("[^a-z]+")).filter { it.length >= 4 }.any { plain(v.title).contains(it) }
     // Posts that carry their time (beIN, Thmanyah on X). A Thmanyah post says which club scored, and sometimes which of
     // its goals it is («ثالث أهداف الهلال») or who scored: it only goes to a goal of that club, never before the goal.
     // A goal ruled out by VAR has no event, so its post is never used.
@@ -664,13 +700,13 @@ private fun assignClips(events: List<GoalRef>, videos: List<com.alyoushw.watchhu
         if (approx != null) {
             // A post that names another of the match's scorers (and not this one) belongs to that goal, not this one.
             val others = events.filter { it.isGoal && it.player.isNotBlank() && it.player != player }.map { it.player }
-            fun fits(c: com.alyoushw.watchhub.data.MatchVideo) = namesScorer(c.title, player) || others.none { o -> namesScorer(c.title, o) }
+            fun fits(c: com.alyoushw.watchhub.data.MatchVideo) = named(c, player) || others.none { o -> named(c, o) }
             val free = timed.filter { (it !in used && it.nth == 0 || it !in used && it.team.isBlank()) && fits(it) }
             // 2) same club, in the half hour after the goal: the one naming the scorer first, else the earliest.
             val bySide = if (g.side.isNotBlank()) free.filter { it.team == g.side && it.at!! in (approx - 5 * 60_000L)..(approx + 30 * 60_000L) } else emptyList()
-            val pick = bySide.firstOrNull { namesScorer(it.title, player) } ?: bySide.firstOrNull()
+            val pick = bySide.firstOrNull { named(it, player) } ?: bySide.firstOrNull()
                 // 3) beIN's posts (no club given): the first one just before/after the goal's time.
-                ?: free.filter { it.team.isBlank() && it.at!! in (approx - 5 * 60_000L)..(approx + 25 * 60_000L) }.let { l -> l.firstOrNull { namesScorer(it.title, player) } ?: l.firstOrNull() }
+                ?: free.filter { it.team.isBlank() && it.at!! in (approx - 5 * 60_000L)..(approx + 30 * 60_000L) }.let { l -> l.firstOrNull { named(it, player) } ?: l.firstOrNull() }
             pick?.let { used += it; return@mapIndexed it }
         }
         val surname = plain(player).split(Regex("[^a-z]+")).filter { it.length >= 3 }.lastOrNull()
@@ -713,21 +749,48 @@ private fun openYouTube(context: android.content.Context, id: String) {
     android.widget.Toast.makeText(context, "ما لقيت تطبيق يفتح يوتيوب", android.widget.Toast.LENGTH_SHORT).show()
 }
 
-/** Under a goal with no clip: whether the sources posted nothing for it, or posted something we could not tie to it. */
-private fun clipNote(g: GoalRef, videos: List<com.alyoushw.watchhub.data.MatchVideo>, assigned: List<com.alyoushw.watchhub.data.MatchVideo?>, startMs: Long): String? {
+/** What the events pane needs to play clips and to say, truthfully, why a goal has none. */
+private class ClipEnv(val play: (com.alyoushw.watchhub.data.MatchVideo) -> Unit, val loaded: Boolean, val sourcesOk: Boolean)
+
+/**
+ * Under a goal with no clip. Not finding a clip does not mean it was not published, so this never says that: it says it is
+ * still being looked for, that the source is down for now, or that it was not found YET.
+ */
+private fun clipNote(g: GoalRef, videos: List<com.alyoushw.watchhub.data.MatchVideo>, assigned: List<com.alyoushw.watchhub.data.MatchVideo?>, startMs: Long, env: ClipEnv): String? {
     val t = goalTime(g.minute, startMs) ?: return null
-    if (System.currentTimeMillis() < t + 12 * 60_000L) return null
+    if (!env.loaded) return "جاري البحث عن المقطع"
+    if (!env.sourcesOk) return "المصدر غير متاح مؤقتاً"
+    if (System.currentTimeMillis() < t + 12 * 60_000L) return "جاري البحث عن المقطع"
     val loose = videos.any { v -> v.kind == "goal" && v.at != null && v !in assigned && (v.team.isBlank() || v.team == g.side) && v.at in (t - 5 * 60_000L)..(t + 3 * 3600_000L) }
-    return if (loose) "مقطع غير مؤكد لهذا الهدف" else "لم يُنشر مقطع لهذا الهدف"
+    return if (loose) "مقطع غير مؤكد لهذا الهدف" else "لم يتم العثور على المقطع بعد"
 }
 
-/** «▶ ملخص المباراة» above the timeline, when the feed has the match highlights. */
+/**
+ * The match summaries, found on their own (never tied to the goal clips): ESPN's recap plays in the app's player; beIN's and
+ * Thmanyah's YouTube summaries open in the YouTube app. Every one found gets its button, as soon as it is found.
+ */
 @Composable
-private fun SummaryButton(videos: List<com.alyoushw.watchhub.data.MatchVideo>) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val summary = videos.firstOrNull { it.embed == null && it.title.contains("highlights", ignoreCase = true) }
-        ?: videos.firstOrNull { it.kind == "summary" } ?: videos.firstOrNull { it.kind == "summary2" } ?: return
-    androidx.compose.material3.OutlinedButton(onClick = { playClip(context, summary) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusFrame()) {
-        Text("▶ ملخص المباراة", fontWeight = FontWeight.Bold)
+private fun SummaryButton(videos: List<com.alyoushw.watchhub.data.MatchVideo>, env: ClipEnv, m: LiveMatch) {
+    val found = videos.filter { it.kind == "summary" || it.kind == "summary2" || (it.embed == null && it.title.contains("highlights", ignoreCase = true) && it.kind != "goal") }
+        .distinctBy { it.embed ?: it.urls.firstOrNull() ?: it.title }
+        .sortedBy { if (it.embed == null) 0 else 1 }   // the app's own player first
+    if (found.isEmpty()) {
+        // Finished a while ago and none found yet: say it is being looked for (for 24 hours), not that there is none.
+        if (m.state == "post" && System.currentTimeMillis() - m.startMs < 24 * 3600_000L) {
+            Text(if (env.sourcesOk) "جاري البحث عن ملخص المباراة…" else "ملخص المباراة: المصدر غير متاح مؤقتاً",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 18.dp))
+        }
+        return
+    }
+    found.take(3).forEach { v ->
+        val label = when {
+            v.embed == null -> "▶ ملخص المباراة"
+            v.kind == "summary2" -> "▶ ملخص المباراة · ثمانية"
+            v.title.startsWith("أهداف") -> "▶ أهداف المباراة · ثمانية"
+            else -> "▶ ملخص المباراة · يوتيوب"
+        }
+        androidx.compose.material3.OutlinedButton(onClick = { env.play(v) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusFrame()) {
+            Text(label, fontWeight = FontWeight.Bold)
+        }
     }
 }

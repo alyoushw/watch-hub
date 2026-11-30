@@ -146,7 +146,7 @@ object MatchReminders {
         val chan = ensureChannel(c)
         val pic = runCatching { cover(home, away, homeLogo, awayLogo, league, startMs) }.getOrNull()
         val title = if (kind == 15) "⏰ $home × $away بعد ربع ساعة" else "⚽ بدأت الآن: $home × $away"
-        val open = PendingIntent.getActivity(c, ("mr$id").hashCode(), Intent(c, MainActivity::class.java).setAction(ACTION_OPEN_MATCH).putExtra("slug", slug).putExtra("id", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open = MatchLinks.pending(c, slug, id, "n$kind")
         val b = NotificationCompat.Builder(c, chan)
             .setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText("$league · ${clock(startMs)}")
             .setPriority(NotificationCompat.PRIORITY_HIGH).setCategory(NotificationCompat.CATEGORY_EVENT).setContentIntent(open).setAutoCancel(true)

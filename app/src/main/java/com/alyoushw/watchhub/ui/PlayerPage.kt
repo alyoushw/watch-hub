@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -104,9 +105,9 @@ private fun PlayerPage(r: PlayerInfo.Ref, onClose: () -> Unit) {
                             }
                             if (photo != null) AsyncImage(
                                 model = photo, contentDescription = r.name, contentScale = ContentScale.Fit, alignment = Alignment.BottomCenter,
-                                modifier = Modifier.align(Alignment.BottomEnd).height(300.dp).fillMaxWidth(0.48f),
+                                modifier = Modifier.align(Alignment.BottomEnd).height(300.dp).fillMaxWidth(0.48f).widthIn(max = 300.dp),
                             )
-                            Column(Modifier.align(Alignment.TopStart).padding(18.dp).fillMaxWidth(0.58f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(Modifier.align(Alignment.TopStart).padding(18.dp).fillMaxWidth(0.58f).widthIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Box(Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)).background(Color.White), contentAlignment = Alignment.Center) {
                                     Text(r.name.split(' ').mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString("").uppercase(), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.DarkGray)
                                     if (photo != null) AsyncImage(model = photo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(64.dp))

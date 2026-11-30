@@ -15,8 +15,10 @@ import java.util.concurrent.TimeUnit
 object MatchClips {
     private const val SERVER = "https://watch-hub-ddfg.onrender.com"
     private val http = OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build()
-    private class Item(val id: String, val platform: String, val kind: String, val title: String, val thumb: String?, val slug: String, val home: String, val away: String, val at: Long?, val date: String?, val team: String, val commentator: String?, val video: List<String>, val nth: Int)
+    internal class Item(val id: String, val platform: String, val kind: String, val title: String, val thumb: String?, val slug: String, val home: String, val away: String, val at: Long?, val date: String?, val team: String, val commentator: String?, val video: List<String>, val nth: Int, val source: String)
     @Volatile private var cache: Pair<Long, List<Item>>? = null
+    /** Whether the last read of the server's list worked (false: «المصدر غير متاح مؤقتاً», never «لم يُنشر»). */
+    @Volatile var healthy: Boolean = true
     /** The ⟳ on a match page: read the list again now. */
     fun forget() { cache = null }
 
@@ -31,6 +33,7 @@ object MatchClips {
                 }
             }.getOrNull()
         }
+        healthy = fresh != null
         if (fresh != null) cache = System.currentTimeMillis() to fresh
         return fresh ?: cache?.second.orEmpty()
     }
@@ -42,7 +45,7 @@ object MatchClips {
                             if (o.isNull("at")) null else o.optLong("at"), if (o.isNull("date")) null else o.optString("date"),
                             o.optString("team"), if (o.isNull("commentator")) null else o.optString("commentator").takeIf { it.isNotBlank() },
                             o.optJSONArray("video")?.let { v -> (0 until v.length()).map { v.optString(it) }.filter { it.startsWith("https://") } }.orEmpty(),
-                            o.optInt("nth", 0))
+                            o.optInt("nth", 0), o.optString("source"))
                     }
 
     /**
@@ -59,10 +62,10 @@ object MatchClips {
             merged.forEach { c ->
                 arr.put(JSONObject().put("id", c.id).put("platform", c.platform).put("kind", c.kind).put("title", c.title).put("thumb", c.thumb ?: "")
                     .put("slug", c.slug).put("home", c.home).put("away", c.away).put("at", c.at ?: JSONObject.NULL).put("date", c.date ?: JSONObject.NULL)
-                    .put("team", c.team).put("commentator", c.commentator ?: JSONObject.NULL).put("video", org.json.JSONArray(c.video)).put("nth", c.nth))
+                    .put("team", c.team).put("commentator", c.commentator ?: JSONObject.NULL).put("video", org.json.JSONArray(c.video)).put("nth", c.nth).put("source", c.source))
             }
             all.put(matchId, JSONObject().put("t", System.currentTimeMillis()).put("items", arr))
-            all.keys().asSequence().toList().forEach { k -> if (System.currentTimeMillis() - (all.optJSONObject(k)?.optLong("t") ?: 0L) > 3 * 86400_000L) all.remove(k) }
+            all.keys().asSequence().toList().forEach { k -> if (System.currentTimeMillis() - (all.optJSONObject(k)?.optLong("t") ?: 0L) > 60 * 86400_000L) all.remove(k) }
             f.writeText(all.toString())
         }
         merged
@@ -76,22 +79,28 @@ object MatchClips {
         return x.length >= 3 && y.length >= 3 && (x == y || x.contains(y) || y.contains(x))
     }
 
-    /** This match's clips: its goals (newest last) and its summary. */
-    suspend fun forMatch(m: LiveMatch, context: android.content.Context): List<MatchVideo> = items().filter { c ->
+    /** True when this server item is about this match (its clubs, by Arabic or English names, and the right day). */
+    internal fun isFor(c: Item, m: LiveMatch): Boolean {
         val byAr = same(c.home, m.home, ::ar) && same(c.away, m.away, ::ar)
         val parts = c.slug.split("-vs-")
         val byEn = parts.size == 2 && same(parts[0], m.homeEn, ::en) && same(parts[1], m.awayEn, ::en)
-        // It must also be from this match's day (the same clubs meet more than once): a goal clip by its posting time,
-        // a summary by the list's date (the match day or the day after).
+        // A summary found on YouTube is named «ملخص مباراة A وB | …»: both clubs must be in that title.
+        val byTitle = c.kind.startsWith("summary") && c.source.startsWith("youtube") && ar(c.title).let { t -> ar(m.home).length >= 3 && ar(m.away).length >= 3 && t.contains(ar(m.home)) && t.contains(ar(m.away)) }
         val day = java.time.Instant.ofEpochMilli(m.startMs).atZone(java.time.ZoneId.of("Asia/Riyadh")).toLocalDate()
         val sameDay = when {
-            // a post can come late (up to a day after the match)
+            // A summary comes after the whistle: from an hour into the match to a day and a half later.
+            c.kind.startsWith("summary") && c.at != null -> c.at in (m.startMs + 60 * 60_000L)..(m.startMs + 36 * 3600_000L)
+            // a goal clip by its posting time (a post can come late, up to a day after the match)
             c.at != null -> c.at in (m.startMs - 30 * 60_000L)..(m.startMs + 28 * 3600_000L)
             c.date != null -> runCatching { java.time.LocalDate.parse(c.date) }.getOrNull()?.let { it == day || it == day.plusDays(1) } ?: false
             else -> false
         }
-        (byAr || byEn) && sameDay
-    }.let { withContext(Dispatchers.IO) { kept(context, m.id, it) } }.sortedBy { it.at ?: Long.MAX_VALUE }
+        return (byAr || byEn || byTitle) && sameDay
+    }
+
+    /** This match's clips: its goals (newest last) and its summaries. */
+    suspend fun forMatch(m: LiveMatch, context: android.content.Context): List<MatchVideo> = items().filter { isFor(it, m) }
+        .let { withContext(Dispatchers.IO) { kept(context, m.id, it) } }.sortedBy { it.at ?: Long.MAX_VALUE }
         // beIN sometimes posts the same goal twice («…الرابع القادسية» / «…الرابع للقادسية»): keep the first. Only for
         // its own long titles: two short posts that say only «هدف! ⚽️» are two different goals.
         .distinctBy { c -> if (c.kind == "goal" && c.team.isBlank() && ar(c.title).length >= 12) "g:" + ar(c.title).replace("ل", "").take(14) else c.platform + c.id }

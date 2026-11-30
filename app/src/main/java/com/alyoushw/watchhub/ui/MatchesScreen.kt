@@ -104,7 +104,12 @@ private fun upcoming(m: LiveMatch) = m.state != "post" && m.startMs > System.cur
 
 /** What opens a club page. */
 /** The matches list, kept while the app runs (the tab opens with it, then refreshes). */
-private object MatchesMemo { @Volatile var list: List<LiveMatch>? = null }
+private object MatchesMemo {
+    @Volatile var list: List<LiveMatch>? = null
+    /** The league whose table the «الترتيب» tab opens (Saudi first; then the last one chosen), kept across launches. */
+    fun lastLeague(c: android.content.Context): String = c.getSharedPreferences("matches_ui", android.content.Context.MODE_PRIVATE).getString("table_league", "ksa.1") ?: "ksa.1"
+    fun setLastLeague(c: android.content.Context, slug: String) { c.getSharedPreferences("matches_ui", android.content.Context.MODE_PRIVATE).edit().putString("table_league", slug).apply() }
+}
 
 internal data class ClubRef(val slug: String, val id: String, val name: String, val logo: String?)
 
@@ -130,6 +135,13 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     var club by remember { mutableStateOf<ClubRef?>(null) }
     // A competition's own page (its matches, table and top scorers), opened from anywhere its name shows.
     var leaguePage by remember { mutableStateOf<String?>(null) }
+    // The «الترتيب» tab IS the league page (one interface for every league's table, matches, players and transfers):
+    // one tap opens it on the last league used, Saudi on the first launch. Closing it returns to the matches.
+    var fromTable by remember { mutableStateOf(false) }
+    val uiContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(sub) {
+        if (sub == 1 && leaguePage == null) { fromTable = true; leaguePage = MatchesMemo.lastLeague(uiContext) }
+    }
     // The two clubs of the match the league page was opened from (marked in its table).
     var leagueMarks by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -177,14 +189,19 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     }
     // A tapped match reminder opens that match's page directly.
     val request by container.openMatch.collectAsStateWithLifecycle()
-    LaunchedEffect(request, all) {
+    LaunchedEffect(request) {
         val req = request ?: return@LaunchedEffect
         // «L:slug» (the widget's league table): open that league's page.
         if (req.startsWith("L:")) { leaguePage = req.removePrefix("L:"); container.openMatch.value = null; return@LaunchedEffect }
-        val list = all ?: return@LaunchedEffect
-        // A match from the widget may be from a league not in your list: then it is looked up in its own league.
-        val hit = list.firstOrNull { it.id == req.substringAfter('|') }
-            ?: ScoresApi.league(req.substringBefore('|'))?.let { l -> runCatching { ScoresApi.fetchMonths(3, listOf(l)) }.getOrNull() }?.firstOrNull { it.id == req.substringAfter('|') }
+        val (slug, id) = com.alyoushw.watchhub.data.MatchLinks.split(req) ?: run { container.openMatch.value = null; return@LaunchedEffect }
+        // The list may still be loading (a cold start): wait for it a moment, then look the match up on its own.
+        var hit = all?.firstOrNull { it.id == id }
+        var waited = 0
+        while (hit == null && all == null && waited < 3000) { delay(250); waited += 250; hit = all?.firstOrNull { it.id == id } }
+        if (hit == null) hit = ScoresApi.league(slug)?.let { l -> runCatching { ScoresApi.fetchMonths(3, listOf(l)) }.getOrNull() }?.firstOrNull { it.id == id }
+        if (hit == null) hit = runCatching { ScoresApi.matchById(slug, id) }.getOrNull()
+        // Never ignored silently (the app would just stay on the last page): say so when it cannot be found.
+        if (hit == null) android.widget.Toast.makeText(uiContext, "ما قدرنا نفتح هذي المباراة، جرّب من القائمة", android.widget.Toast.LENGTH_LONG).show()
         hit?.let { detailMatch = it }
         container.openMatch.value = null
     }
@@ -195,7 +212,11 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
         // Opened from a player's page: Back returns to that player.
         com.alyoushw.watchhub.data.PlayerInfo.back?.let { com.alyoushw.watchhub.data.PlayerInfo.back = null; com.alyoushw.watchhub.data.PlayerInfo.show(it) }
     } }
-    leaguePage?.let { s -> LeagueDialog(s, favLeagues, favTeams, favIds, all.orEmpty(), onClub = { club = it }, onOpenDetails = { m -> detailMatch = m }, onSources = { m -> openMatch = m }, marks = leagueMarks) { leaguePage = null; leagueMarks = emptySet() } }
+    leaguePage?.let { s -> LeagueDialog(s, favLeagues, favTeams, favIds, all.orEmpty(), onClub = { club = it }, onOpenDetails = { m -> detailMatch = m }, onSources = { m -> openMatch = m }, marks = leagueMarks,
+        onSwitch = { s -> MatchesMemo.setLastLeague(uiContext, s); leaguePage = s }) {
+        leaguePage = null; leagueMarks = emptySet()
+        if (fromTable) { fromTable = false; sub = 0 }
+    }
 
     fun mine(m: LiveMatch) = m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds
     val hasFavs = favLeagues.isNotEmpty() || favTeams.isNotEmpty()
@@ -297,7 +318,8 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
                     }
                 }
             }
-            1 -> item(key = "standings") { StandingsPane(favLeagues, favTeams, favIds, onLeague = { leaguePage = it }) { club = it } }
+            // (the old table is never drawn here, not even while the league page loads)
+            1 -> item(key = "standings") { Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { androidx.compose.material3.CircularProgressIndicator() } }
             else -> item(key = "mine") { MyClubsPane(favTeams, all.orEmpty()) { club = it } }
         }
     }
@@ -555,7 +577,8 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
         Surface(Modifier.fillMaxSize().steeringKeys(), color = MaterialTheme.colorScheme.background) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
-                    Box(Modifier.fillMaxWidth().height(280.dp).background(Brush.verticalGradient(listOf(color, MaterialTheme.colorScheme.background)))) {
+                    // (as tall as before on a phone; on a short window it never takes more than about a third of it)
+                    Box(Modifier.fillMaxWidth().height(minOf(280, (rememberWindowInfo().heightDp * 0.42f).toInt().coerceAtLeast(200)).dp).background(Brush.verticalGradient(listOf(color, MaterialTheme.colorScheme.background)))) {
                         // The crest again, huge and faint, as the background.
                         Box(Modifier.align(Alignment.CenterStart).padding(start = 0.dp).alpha(0.13f)) { TeamLogo(ref.logo, ref.name, 300.dp) }
                         Row(Modifier.fillMaxWidth().statusBarsPaddingCompat().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -696,14 +719,15 @@ private fun Modifier.statusBarsPaddingCompat(): Modifier = this.padding(top = 8.
 @Composable
 private fun LeagueDialog(
     slug: String, favLeagues: Set<String>, favTeams: Set<String>, favIds: Set<String>, matches: List<LiveMatch>,
-    onClub: (ClubRef) -> Unit, onOpenDetails: (LiveMatch) -> Unit, onSources: (LiveMatch) -> Unit, marks: Set<String> = emptySet(), onClose: () -> Unit,
+    onClub: (ClubRef) -> Unit, onOpenDetails: (LiveMatch) -> Unit, onSources: (LiveMatch) -> Unit, marks: Set<String> = emptySet(),
+    onSwitch: ((String) -> Unit)? = null, onClose: () -> Unit,
 ) {
     // The league's own page (table, matches, players, transfers, team of the round) where the open feed covers it.
     TifoApi.compOf[slug]?.let { comp ->
         val st = appContainer().settings
         LeaguePage(slug, comp, slug in favLeagues, onFollow = {
             st.setMatchPrefs(if (slug in st.matchLeagues.value) st.matchLeagues.value - slug else st.matchLeagues.value + slug, st.matchTeams.value)
-        }, matches, onClub, onOpenDetails, onClose, marks)
+        }, matches, onClub, onOpenDetails, onClose, marks, onSwitch)
         return
     }
     var board by remember(slug) { mutableStateOf(matches.filter { it.leagueSlug == slug }) }

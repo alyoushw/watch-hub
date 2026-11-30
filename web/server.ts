@@ -248,8 +248,31 @@ async function tvDay(url: URL): Promise<Response> {
 
 
 // ---- Goal clips and match summaries (korascore.net's video list: beIN's own clips on X, official YouTube summaries) ----
-type ClipItem = { id: string; platform: "x" | "yt"; kind: string; title: string; thumb: string | null; slug: string; home: string; away: string; at: number | null; date: string | null; source?: string; team?: string; commentator?: string | null; video?: string[]; nth?: number };
+import { ClipItem, loadFile, loadRemote, mergeClips, note as storeNote, prune, remoteEnabled, saveFile, saveRemote, storeLog } from "./lib/clipstore.ts";
+// Everything found so far, kept as last-known-good (see lib/clipstore.ts): a source that answers empty or fails removes nothing.
+const clipStore = new Map<string, ClipItem>();
+const clipSources: Record<string, { ok: boolean; at: number; count: number; error?: string; lastGood?: number }> = {};
+function sourceStatus(name: string, ok: boolean, count: number, error?: string) {
+  const prev = clipSources[name];
+  clipSources[name] = { ok, at: Date.now(), count, ...(error ? { error } : {}), lastGood: ok ? Date.now() : prev?.lastGood };
+  if (!ok) storeNote(`source ${name} unavailable (${error ?? "no data"}); stored items kept`);
+}
+let storeReady: Promise<void> | null = null;
+let remoteTimer: number | undefined;
+function ensureStore(): Promise<void> {
+  return storeReady ??= (async () => {
+    const f = await loadFile(clipStore);
+    const r = await loadRemote(clipStore);
+    storeNote(`store loaded: ${f} from file, ${r} from firestore (${remoteEnabled ? "on" : "off"}); ${clipStore.size} total`);
+  })();
+}
+function saveStore() {
+  prune(clipStore);
+  saveFile(clipStore);
+  if (remoteEnabled && remoteTimer === undefined) remoteTimer = setTimeout(() => { remoteTimer = undefined; saveRemote(clipStore); }, 20_000);
+}
 let clipsCache: { at: number; items: ClipItem[] } | null = null;
+let clipsBusy: Promise<void> | null = null;
 // The older pages (about two weeks back) change slowly: read them every 30 minutes.
 let clipsOld: { at: number; pages: string[] } | null = null;
 
@@ -302,6 +325,7 @@ async function thmanyahItems(): Promise<ClipItem[]> {
   const items: ClipItem[] = [];
   try {
     const list = await fetch("https://www.btolat.com/league/videos/1368/saudi-professional-league", { headers: UA_HDR }).then((r) => r.ok ? r.text() : "");
+    if (!list) throw new Error("btolat gave no answer");
     const cards = [...list.matchAll(/<a href='\/video\/(\d+)'>[\s\S]*?<h3>([^<]*)<\/h3>/g)].map((m) => ({ id: m[1], title: m[2].trim() }));
     let fetched = 0;
     for (const c of cards) {
@@ -346,12 +370,42 @@ async function thmanyahItems(): Promise<ClipItem[]> {
   return items;
 }
 
+// ---- Match summaries, found on their own (not tied to the goal clips): beIN SPORTS' YouTube channel posts «ملخص مباراة A وB | league».
+const YT_SUMMARY_CHANNELS = [{ id: "UCJUCcJUeh0Cz2xyKwkw5Q1w", name: "beIN SPORTS" }];
+async function ytSummaryItems(): Promise<ClipItem[]> {
+  const out: ClipItem[] = [];
+  for (const ch of YT_SUMMARY_CHANNELS) {
+    const feed = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${ch.id}`, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    if (!feed) { sourceStatus("youtube:" + ch.name, false, 0, "no answer"); continue; }
+    let n = 0;
+    for (const m of feed.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
+      const title = ((m[1].match(/<title>([^<]*)<\/title>/) || [])[1] || "").replace(/&amp;/g, "&").trim();
+      const t = title.match(/^ملخص(?:\s+و?أهداف)?\s+مباراة\s+(.+?)\s*\|\s*(.+)$/);
+      if (!t) continue;
+      const vid = (m[1].match(/<yt:videoId>([^<]+)</) || [])[1]; const pub = Date.parse((m[1].match(/<published>([^<]+)</) || [])[1] || "");
+      if (!vid || isNaN(pub)) continue;
+      // «آرسنال ومانشستر سيتي»: the second club's name starts with «و» right after the space.
+      const names = t[1].trim().split(/\s+و(?=\S)/);
+      out.push({ id: vid, platform: "yt", kind: "summary", title, thumb: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`, slug: "", home: names[0]?.trim() ?? "", away: names.slice(1).join(" و").trim(),
+        at: pub, date: new Date(pub + 3 * 3600_000).toISOString().slice(0, 10), source: "youtube:" + ch.name });
+      n++;
+    }
+    sourceStatus("youtube:" + ch.name, true, n);
+  }
+  return out;
+}
+
 async function clipsList(): Promise<Response> {
   const hdr = { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" };
-  if (clipsCache && Date.now() - clipsCache.at < 75_000) return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, items: clipsCache.items }), { headers: hdr });
+  await ensureStore();
+  if (clipsCache && Date.now() - clipsCache.at < 75_000) return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, sources: clipSources, items: clipsCache.items }), { headers: hdr });
+  // One refresh at a time: two requests never race on the store.
+  if (clipsBusy) return clipsBusy.then(() => clipsList());
+  let release!: () => void; clipsBusy = new Promise<void>((r) => release = r);
   try {
     const get = (p: string) => fetch("https://korascore.net/videos/" + p, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 90 s)", "accept-language": "ar" } }).then((r) => r.ok ? r.text() : "").catch(() => "");
     const fresh = await Promise.all(["", "page/2/", "page/3/"].map(get));
+    sourceStatus("korascore", fresh.some((h) => h), 0, fresh.some((h) => h) ? undefined : "no page answered");
     if (!clipsOld || Date.now() - clipsOld.at > 30 * 60_000) {
       const old = await Promise.all([4, 5, 6, 7, 8, 9].map((n) => get(`page/${n}/`)));
       if (old.some((h) => h)) clipsOld = { at: Date.now(), pages: old };
@@ -394,14 +448,29 @@ async function clipsList(): Promise<Response> {
     const need = items.filter((c) => c.platform === "x" && c.kind === "goal" && !thmTweet.has(c.id)).slice(0, 24);
     for (let i = 0; i < need.length; i += 6) await Promise.all(need.slice(i, i + 6).map((c) => xPost(c.id)));
     for (const c of items) if (c.platform === "x") { const p = thmTweet.get(c.id); if (p?.video.length) c.video = p.video; }
-    items.push(...await thmanyahItems().catch(() => [] as ClipItem[]));
-    if (!items.length) throw new Error("no clips parsed");
-    clipsCache = { at: Date.now(), items };
-    return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, items }), { headers: hdr });
+    if (clipSources.korascore) clipSources.korascore.count = items.length;
+    const thm = await thmanyahItems().then((x) => { sourceStatus("thmanyah", true, x.length); return x; }).catch((e) => { sourceStatus("thmanyah", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    const yts = await ytSummaryItems().catch((e) => { sourceStatus("youtube", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    const r = mergeClips(clipStore, [...items, ...thm, ...yts]);
+    if (r.added || r.updated) { storeNote(`merged: +${r.added} new, ${r.updated} updated, ${clipStore.size} stored`); saveStore(); }
   } catch (e) {
-    if (clipsCache) return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, stale: true, items: clipsCache.items }), { headers: hdr });
-    return new Response(JSON.stringify({ error: String(e) }), { status: 502, headers: hdr });
-  }
+    // Whatever went wrong, the stored clips are still answered.
+    storeNote("refresh failed: " + String(e).slice(0, 80));
+  } finally { release(); clipsBusy = null; }
+  const all = [...clipStore.values()];
+  if (!all.length) return new Response(JSON.stringify({ error: "no clips yet", sources: clipSources }), { status: 502, headers: hdr });
+  clipsCache = { at: Date.now(), items: all };
+  return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, sources: clipSources, items: all }), { headers: hdr });
+}
+
+/** Diagnostics: the state of every source and the latest store log (no keys, no secrets). */
+async function clipsDiag(): Promise<Response> {
+  await ensureStore();
+  const byKind: Record<string, number> = {};
+  for (const c of clipStore.values()) byKind[c.kind + (c.source ? "/" + c.source : "")] = (byKind[c.kind + (c.source ? "/" + c.source : "")] ?? 0) + 1;
+  return new Response(JSON.stringify({ stored: clipStore.size, byKind, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, log: storeLog.slice(0, 60) }, null, 1), {
+    headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" },
+  });
 }
 
 async function footballProxy(url: URL): Promise<Response> {
@@ -878,6 +947,7 @@ Deno.serve({ port }, (req) => {
   if (url.pathname.startsWith("/football/")) return footballProxy(url);
   if (url.pathname === "/tv/day") return tvDay(url);
   if (url.pathname === "/clips") return clipsList();
+  if (url.pathname === "/clips/diag") return clipsDiag();
   if (url.pathname.startsWith("/fouru/")) return fourU(req, url);
   if (url.pathname === "/proxy") return proxy(req, url);
   if (url.pathname.startsWith("/remux/")) return fail(410, "تحويل الفيديو على السيرفر متوقف. افتحه في VLC.");

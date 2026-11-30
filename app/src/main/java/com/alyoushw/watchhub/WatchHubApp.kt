@@ -115,6 +115,8 @@ class WatchHubApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // The clips and summaries found for matches are kept on the device from the start (before any match page opens).
+        com.alyoushw.watchhub.data.MatchVideoStore.init(this)
         // The slim build has no torrents or translation: free what they left on the phone (torrent pieces, language packs,
         // the trial goal recordings), once and quietly.
         Thread {
