@@ -308,6 +308,12 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
     val refs = remember(d.events) { d.events.map { e -> GoalRef(e.kind.startsWith("هدف") || e.kind.startsWith("ركلة جزاء (هدف"), e.player, e.minute, if (e.teamId == m.homeId) "home" else if (e.teamId == m.awayId) "away" else "") } }
     val clips = remember(refs, videos) { assignClips(refs, videos, m.startMs) }
     val notes = remember(refs, clips) { refs.map { g -> if (g.isGoal) clipNote(g, videos, clips, m.startMs, env) else null } }
+    androidx.compose.runtime.LaunchedEffect(clips, env.loaded, env.sourcesOk) {
+        // For diagnosis: how many goals, how many clips are stored, how many tied, and why a goal has none.
+        val goals = refs.count { it.isGoal }
+        val reasons = refs.indices.filter { refs[it].isGoal && clips[it] == null }.joinToString("; ") { "${refs[it].minute} ${refs[it].player.take(18)}: ${notes[it] ?: "-"}" }
+        com.alyoushw.watchhub.data.MatchVideoStore.diag("${m.leagueSlug}|${m.id}: goals=$goals stored=${videos.count { it.kind == "goal" }} tied=${clips.count { it != null }} summaries=${videos.count { it.kind == "summary" || it.kind == "summary2" }} sourcesOk=${env.sourcesOk}" + if (reasons.isNotEmpty()) " | no clip: $reasons" else "")
+    }
     Card2 {
         d.events.forEachIndexed { index, e ->
             val icon = when {
@@ -518,6 +524,12 @@ private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw
     val lineupIds = remember(t) { listOfNotNull(t.home, t.away).flatMap { it.starters + it.subs }.associate { it.name to it.id } }
     val clips = remember(refs, videos) { assignClips(refs, videos, m.startMs) }
     val notes = remember(refs, clips) { refs.map { g -> if (g.isGoal) clipNote(g, videos, clips, m.startMs, env) else null } }
+    androidx.compose.runtime.LaunchedEffect(clips, env.loaded, env.sourcesOk) {
+        // For diagnosis: how many goals, how many clips are stored, how many tied, and why a goal has none.
+        val goals = refs.count { it.isGoal }
+        val reasons = refs.indices.filter { refs[it].isGoal && clips[it] == null }.joinToString("; ") { "${refs[it].minute} ${refs[it].player.take(18)}: ${notes[it] ?: "-"}" }
+        com.alyoushw.watchhub.data.MatchVideoStore.diag("${m.leagueSlug}|${m.id}: goals=$goals stored=${videos.count { it.kind == "goal" }} tied=${clips.count { it != null }} summaries=${videos.count { it.kind == "summary" || it.kind == "summary2" }} sourcesOk=${env.sourcesOk}" + if (reasons.isNotEmpty()) " | no clip: $reasons" else "")
+    }
     Card2 {
         t.events.forEachIndexed { index, e ->
             val icon = when {

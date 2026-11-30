@@ -23,7 +23,13 @@ object MatchVideoStore {
     private const val KEEP_MS = 60L * 86400_000L
     /** Plain-text log lines of what was kept, added or replaced (shown in diagnostics; never secrets). */
     val log = java.util.concurrent.ConcurrentLinkedDeque<String>()
-    private fun note(s: String) { log.addFirst(java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ENGLISH).format(java.util.Date()) + " " + s); while (log.size > 200) log.removeLast() }
+    private fun note(s: String) { diag(s) }
+    /** One diagnostic line (also in Logcat under «WatchHubClips»). Never holds a key or any secret: only counts, titles and reasons. */
+    fun diag(s: String) {
+        log.addFirst(java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ENGLISH).format(java.util.Date()) + " " + s)
+        while (log.size > 200) log.removeLast()
+        runCatching { android.util.Log.d("WatchHubClips", s) }
+    }
 
     /** The same clip, whatever link it has now: its embed id, or its publisher's time and headline. */
     fun identity(v: MatchVideo): String = v.embed ?: ((v.at?.toString() ?: "") + "|" + v.title.trim().lowercase().take(60))
