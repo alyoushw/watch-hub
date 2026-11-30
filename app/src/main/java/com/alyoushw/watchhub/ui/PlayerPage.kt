@@ -2,6 +2,7 @@ package com.alyoushw.watchhub.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,7 +94,8 @@ private fun PlayerPage(r: PlayerInfo.Ref, onClose: () -> Unit) {
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().steeringKeys(), color = MaterialTheme.colorScheme.background) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            LazyColumn(Modifier.fillMaxSize().tvScrollAssist(listState), state = listState, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item(key = "head") {
                     Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth()) { TextButton(modifier = Modifier.focusFrame(), onClick = onClose) { Text("‹ رجوع") } }
@@ -186,7 +188,7 @@ private fun PlayerPage(r: PlayerInfo.Ref, onClose: () -> Unit) {
                         }
                     }
                     if (x.season.isNotEmpty()) item(key = "season") {
-                        Section("هذا الموسم في الدوري") {
+                        Section("هذا الموسم في الدوري", readOnly = true) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                                 x.season.forEach { (k, v) ->
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -232,9 +234,10 @@ private fun PlayerPage(r: PlayerInfo.Ref, onClose: () -> Unit) {
 }
 
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
+private fun Section(title: String, readOnly: Boolean = false, content: @Composable () -> Unit) {
+    val tvStop = if (readOnly && isTv()) Modifier.focusFrame(RoundedCornerShape(18.dp)).focusable() else Modifier
     Column(
-        Modifier.padding(horizontal = 14.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp),
+        Modifier.padding(horizontal = 14.dp).fillMaxWidth().then(tvStop).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(title, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = MaterialTheme.colorScheme.primary)

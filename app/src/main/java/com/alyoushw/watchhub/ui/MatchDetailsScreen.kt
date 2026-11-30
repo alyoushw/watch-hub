@@ -178,7 +178,8 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().steeringKeys(), color = MaterialTheme.colorScheme.background) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            LazyColumn(Modifier.fillMaxSize().tvScrollAssist(listState), state = listState, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
                   // A cover made for each match: both clubs' colours, their crests big and faint, the competition and the time.
                   Box(Modifier.fillMaxWidth().defaultMinSize(minHeight = 232.dp).background(Brush.horizontalGradient(listOf(homeColor.copy(alpha = 0.9f), Color(0xFF0D0C0B), awayColor.copy(alpha = 0.9f))))) {
@@ -266,7 +267,7 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
                     val ctx = androidx.compose.ui.platform.LocalContext.current
                     Text(
                         "بيانات إضافية من " + TifoApi.SITE, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.fillMaxWidth().clickable { runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://" + TifoApi.SITE)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }.padding(8.dp),
+                        modifier = Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(8.dp)).clickable { runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://" + TifoApi.SITE)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }.padding(8.dp),
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -609,7 +610,7 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
         val maxPitchHeight = (win.heightDp - 90).coerceAtLeast(280)
         val pitchMod = Modifier.fillMaxWidth().widthIn(max = (maxPitchHeight * 0.68f).dp).aspectRatio(0.68f)
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        BoxWithConstraints(pitchMod.focusFrame(RoundedCornerShape(16.dp)).focusable().clip(RoundedCornerShape(16.dp)).background(Color(0xFF1E6B3A))) {
+        BoxWithConstraints(pitchMod.clip(RoundedCornerShape(16.dp)).background(Color(0xFF1E6B3A))) {
             val w = maxWidth; val hh = maxHeight
             Canvas(Modifier.fillMaxSize()) {
                 val line = Color.White.copy(alpha = 0.55f); val st = Stroke(width = 2f)
@@ -628,6 +629,7 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
                 val size = 40.dp
                 Column(
                     Modifier.offset(x = w * px - size / 2 - 0.dp, y = hh * py - size / 2).width(size + 24.dp).offset(x = (-12).dp)
+                        .focusFrame(RoundedCornerShape(12.dp))
                         .clickable { com.alyoushw.watchhub.data.PlayerInfo.show(com.alyoushw.watchhub.data.PlayerInfo.Ref(p.name, p.id, null, m.leagueSlug)) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {

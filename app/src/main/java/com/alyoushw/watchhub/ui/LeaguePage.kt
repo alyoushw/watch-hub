@@ -2,6 +2,7 @@ package com.alyoushw.watchhub.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -126,7 +127,8 @@ internal fun LeaguePage(
     val season = fixtures?.optString("season")?.ifBlank { null } ?: standings?.optString("season")?.ifBlank { null }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().steeringKeys(), color = MaterialTheme.colorScheme.background) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            LazyColumn(Modifier.fillMaxSize().tvScrollAssist(listState), state = listState, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item(key = "head") {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -194,9 +196,11 @@ internal fun LeaguePage(
 }
 
 @Composable
-private fun Box2(content: @Composable () -> Unit) {
+private fun Box2(readOnly: Boolean = false, content: @Composable () -> Unit) {
+    // A card with nothing to press (a transfer) still takes the remote's focus on TV, so the remote steps through the list.
+    val tvStop = if (readOnly && isTv()) Modifier.focusFrame(RoundedCornerShape(20.dp)).focusable() else Modifier
     Column(
-        Modifier.padding(horizontal = 12.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(vertical = 8.dp),
+        Modifier.padding(horizontal = 12.dp).fillMaxWidth().then(tvStop).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) { content() }
 }
@@ -497,7 +501,7 @@ private fun TransfersPane(transfers: JSONObject?) {
                 r.optBoolean("extension") -> "تمديد عقد"
                 else -> null
             }
-            Box2 {
+            Box2(readOnly = true) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(r.optJSONObject("player")?.optString("name").orEmpty(), fontWeight = FontWeight.Bold, fontSize = 16.sp)

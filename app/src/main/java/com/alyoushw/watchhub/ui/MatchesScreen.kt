@@ -181,7 +181,8 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     fun mine(m: LiveMatch) = m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds
     val hasFavs = favLeagues.isNotEmpty() || favTeams.isNotEmpty()
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    val tabListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().tvScrollAssist(tabListState), state = tabListState, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item(key = "sub") {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 listOf("المباريات", "الترتيب", "فريقي").forEachIndexed { i, t ->
@@ -371,7 +372,7 @@ private fun GoalsLine(m: LiveMatch) {
 
 @Composable
 private fun TeamLine(logo: String?, name: String, score: String, mine: Boolean, onClub: () -> Unit) {
-    Row(Modifier.clickable(onClick = onClub), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable(onClick = onClub), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         TeamLogo(logo, name, 28.dp)
         Text(name, fontSize = 15.sp, fontWeight = if (mine) FontWeight.Bold else FontWeight.Normal, color = if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (score.isNotEmpty()) Text(score, fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -535,7 +536,8 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().steeringKeys(), color = MaterialTheme.colorScheme.background) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val clubListState = androidx.compose.foundation.lazy.rememberLazyListState()
+            LazyColumn(Modifier.fillMaxSize().tvScrollAssist(clubListState), state = clubListState, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
                     // (as tall as before on a phone; on a short window it never takes more than about a third of it)
                     Box(Modifier.fillMaxWidth().height(minOf(280, (rememberWindowInfo().heightDp * 0.42f).toInt().coerceAtLeast(200)).dp).background(Brush.verticalGradient(listOf(color, MaterialTheme.colorScheme.background)))) {
@@ -602,7 +604,7 @@ private fun ClubDialog(ref: ClubRef, favTeams: Set<String>, matches: List<LiveMa
                                 Row(Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(10.dp)).clickable { onOpenDetails(m) }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(c), contentAlignment = Alignment.Center) { Text(tag, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                                     TeamLogo(if (mineHome) m.awayLogo else m.homeLogo, "", 24.dp)
-                                    Text(if (mineHome) m.away else m.home, Modifier.weight(1f).clickable { if (mineHome) onOpenClub(m.leagueSlug, m.awayId, m.away, m.awayLogo) else onOpenClub(m.leagueSlug, m.homeId, m.home, m.homeLogo) }, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(if (mineHome) m.away else m.home, Modifier.weight(1f).focusFrame(RoundedCornerShape(8.dp)).clickable { if (mineHome) onOpenClub(m.leagueSlug, m.awayId, m.away, m.awayLogo) else onOpenClub(m.leagueSlug, m.homeId, m.home, m.homeLogo) }, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text("${m.homeScore} - ${m.awayScore}", fontWeight = FontWeight.Bold)
                                     Text(dateText(m.startMs), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -701,7 +703,8 @@ private fun LeagueDialog(
     val last = board.filter { it.state == "post" }.sortedByDescending { it.startMs }.take(8)
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().steeringKeys(), color = MaterialTheme.colorScheme.background) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val oldLeagueState = androidx.compose.foundation.lazy.rememberLazyListState()
+            LazyColumn(Modifier.fillMaxSize().tvScrollAssist(oldLeagueState), state = oldLeagueState, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(modifier = Modifier.focusFrame(), onClick = onClose) { Text("‹ رجوع") }
