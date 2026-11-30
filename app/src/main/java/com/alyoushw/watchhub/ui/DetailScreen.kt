@@ -152,6 +152,10 @@ data class DetailInfo(
     /** Production countries as ISO codes, e.g. ["SA"]. */
     val countries: List<String> = emptyList(),
     val originalTitle: String = "",
+    /** Genres with their TMDB ids, so each opens its own page. */
+    val genrePairs: List<com.alyoushw.watchhub.data.TmdbGenre> = emptyList(),
+    /** «Everything related» links: network, studio, country, year, film series. */
+    val related: List<Pair<String, ContentLink>> = emptyList(),
 ) {
     /** "🇸🇦 سعودي" style label(s) for the header. */
     val countryText: String?
@@ -231,6 +235,17 @@ data class DetailInfo(
                 overviewIsEnglish = arOverview.isBlank() && enOverview.isNotBlank(),
                 originalLanguage = ar.originalLanguage,
                 genreIds = ar.genres.map { it.id }.filter { it > 0 },
+                genrePairs = ar.genres.filter { it.id > 0 && it.name.isNotBlank() },
+                related = buildList {
+                    ar.collection?.takeIf { it.id > 0 }?.let { add("📚 ${it.name}" to ContentLink(ContentLink.COLLECTION, "${it.id}", it.name)) }
+                    ar.networks.filter { it.id > 0 && it.name.isNotBlank() }.take(2).forEach { add("📺 ${it.name}" to ContentLink(ContentLink.NETWORK, "${it.id}", it.name)) }
+                    ar.productionCompanies.filter { it.id > 0 && it.name.isNotBlank() }.take(3).forEach { add("🏢 ${it.name}" to ContentLink(ContentLink.COMPANY, "${it.id}", it.name)) }
+                    ar.originCountry.ifEmpty { ar.productionCountries.map { it.code } }.filter { it.isNotBlank() }.distinct().take(2).forEach { c ->
+                        val label = countryLabel(c) ?: c
+                        add("${countryFlag(c).orEmpty()} $label".trim() to ContentLink(ContentLink.COUNTRY, c, label))
+                    }
+                    ar.year?.let { add("📅 $it" to ContentLink(ContentLink.YEAR, it, "إنتاج $it")) }
+                },
                 cast = ar.aggregateCredits?.cast.orEmpty().sortedBy { it.order }.take(25)
                     .map { CastMember(it.id, it.name, it.roles.firstOrNull { r -> !r.character.isNullOrBlank() }?.character, it.profilePath) }
                     .ifEmpty { ar.credits?.cast.orEmpty().take(25).map { CastMember(it.id, it.name, it.character, it.profilePath) } },
@@ -439,6 +454,8 @@ fun DetailScreen(
     onOpenXtreamSeries: (String) -> Unit = {},
     onOpenAnime: (AnimeLookup) -> Unit = {},
     onOpenSources: (SourceLookup) -> Unit = {},
+    /** The new interface: genres, studio, network, country and year open their own pages. */
+    onOpenLink: ((ContentLink) -> Unit)? = null,
 ) {
     val container = appContainer()
     val vm: DetailViewModel = viewModel { DetailViewModel(container, type, id) }
@@ -473,7 +490,7 @@ fun DetailScreen(
             when (val s = vm.state) {
                 DetailState.Loading -> CenteredLoading()
                 is DetailState.Failed -> MessageBox(s.message, actionLabel = "حاول مرة ثانية", onAction = vm::load)
-                is DetailState.Loaded -> DetailContent(s.info, vm.links, vm.similar, onAdd = { vm.addToWatchlist(s.info) }, onOpen = onOpen, onOpenPerson = onOpenPerson, onOpenXtreamSeries = onOpenXtreamSeries, onOpenAnime = onOpenAnime, onOpenSources = onOpenSources, listState = listState)
+                is DetailState.Loaded -> DetailContent(s.info, vm.links, vm.similar, onAdd = { vm.addToWatchlist(s.info) }, onOpen = onOpen, onOpenPerson = onOpenPerson, onOpenXtreamSeries = onOpenXtreamSeries, onOpenAnime = onOpenAnime, onOpenSources = onOpenSources, listState = listState, onOpenLink = onOpenLink)
             }
         }
     }
@@ -492,6 +509,7 @@ private fun DetailContent(
     onOpenAnime: (AnimeLookup) -> Unit,
     onOpenSources: (SourceLookup) -> Unit,
     listState: LazyListState,
+    onOpenLink: ((ContentLink) -> Unit)? = null,
 ) {
     val container = appContainer()
     val context = LocalContext.current
@@ -611,7 +629,7 @@ private fun DetailContent(
         item { Story(info) }
 
         if (info.facts.isNotEmpty() || info.genres.isNotEmpty()) {
-            item { Facts(info) }
+            item { Facts(info, onOpenLink) }
         }
 
         if (info.type == MediaType.TV && info.seasonDetails.isNotEmpty()) {
@@ -912,7 +930,7 @@ fun TranslatedText(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Facts(info: DetailInfo) {
+private fun Facts(info: DetailInfo, onOpenLink: ((ContentLink) -> Unit)? = null) {
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         SectionTitle("معلومات")
         info.facts.forEach { (label, value) ->
@@ -926,9 +944,25 @@ private fun Facts(info: DetailInfo) {
                 Text(value, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             }
         }
-        if (info.genres.isNotEmpty()) {
+        if (onOpenLink != null && info.genrePairs.isNotEmpty()) {
+            // Each genre opens every film, series and anime of that genre.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                info.genrePairs.forEach { g ->
+                    AssistChip(modifier = Modifier.focusFrame(), onClick = { onOpenLink(ContentLink.genre(info.type, g.id, g.name)) },
+                        label = { Text("${Genres.forTmdb(info.type, g.id)?.emoji.orEmpty()} ${g.name}".trim(), color = Gold) })
+                }
+            }
+        } else if (info.genres.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 info.genres.forEach { AssistChip(modifier = Modifier.focusFrame(), onClick = {}, label = { Text(it) }) }
+            }
+        }
+        if (onOpenLink != null && info.related.isNotEmpty()) {
+            SectionTitle("مرتبط به")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                info.related.forEach { (label, link) ->
+                    AssistChip(modifier = Modifier.focusFrame(), onClick = { onOpenLink(link) }, label = { Text(label, color = Gold) })
+                }
             }
         }
     }

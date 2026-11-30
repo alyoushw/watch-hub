@@ -104,7 +104,7 @@ private fun upcoming(m: LiveMatch) = m.state != "post" && m.startMs > System.cur
 
 /** What opens a club page. */
 /** The matches list, kept while the app runs (the tab opens with it, then refreshes). */
-private object MatchesMemo {
+internal object MatchesMemo {
     /** A Compose state: the pages on top (club, league) read it too. */
     var list by androidx.compose.runtime.mutableStateOf<List<LiveMatch>?>(null)
     /** The league whose table the «الترتيب» tab opens (Saudi first; then the last one chosen), kept across launches. */

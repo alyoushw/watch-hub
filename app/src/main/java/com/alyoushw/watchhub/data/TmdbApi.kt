@@ -51,6 +51,17 @@ sealed interface RowSource {
 @Serializable
 data class NamedId(val id: Int, val name: String = "")
 
+/** A film series ("collection") with its parts. */
+@Serializable
+data class CollectionDto(val id: Int = 0, val name: String = "", val parts: List<SearchResult> = emptyList())
+
+/** A production company / studio found by name. */
+@Serializable
+data class CompanyDto(val id: Int = 0, val name: String = "", @SerialName("logo_path") val logoPath: String? = null)
+
+@Serializable
+private data class CompanyList(val results: List<CompanyDto> = emptyList())
+
 @Serializable
 private data class NamedIdList(val results: List<NamedId> = emptyList())
 
@@ -128,7 +139,7 @@ data class EpisodePart(val number: Int, val episodes: Int, val year: Int?)
 data class EpisodeParts(val name: String, val parts: List<EpisodePart>)
 
 @Serializable
-data class Named(val name: String = "")
+data class Named(val name: String = "", val id: Int = 0)
 
 @Serializable
 data class CountryDto(@SerialName("iso_3166_1") val code: String = "", val name: String = "")
@@ -267,6 +278,8 @@ data class Details(
     @SerialName("production_countries") val productionCountries: List<CountryDto> = emptyList(),
     @SerialName("origin_country") val originCountry: List<String> = emptyList(),
     val networks: List<Named> = emptyList(),
+    @SerialName("production_companies") val productionCompanies: List<Named> = emptyList(),
+    @SerialName("belongs_to_collection") val collection: NamedId? = null,
     @SerialName("created_by") val createdBy: List<Named> = emptyList(),
     val credits: Credits? = null,
     @SerialName("aggregate_credits") val aggregateCredits: AggregateCredits? = null,
@@ -510,6 +523,20 @@ class TmdbApi(private val settings: SettingsStore) {
     /** English details, for the biography when there is no Arabic one. */
     suspend fun personEnglish(id: Int): PersonDetails =
         get("person/$id", mapOf("language" to "en-US"), PersonDetails.serializer())
+
+    /** The films of a series ("collection"), oldest first. */
+    suspend fun collection(id: Int): CollectionDto {
+        val c = get("collection/$id", mapOf("language" to "ar"), CollectionDto.serializer())
+        return c.copy(parts = c.parts.map { it.copy(mediaType = "movie") }.sortedBy { it.releaseDate ?: "9999" })
+    }
+
+    private val companyCache = java.util.concurrent.ConcurrentHashMap<String, CompanyDto>()
+
+    /** A studio / company by its exact name (case-insensitive), or null when TMDB has none by that name. */
+    suspend fun findCompany(name: String): CompanyDto? = companyCache[name] ?: get(
+        "search/company", mapOf("query" to name), CompanyList.serializer(),
+    ).results.let { list -> list.firstOrNull { it.name.equals(name, ignoreCase = true) && it.logoPath != null } ?: list.firstOrNull { it.name.equals(name, ignoreCase = true) } }
+        ?.also { companyCache[name] = it }
 
     /** One page of any [RowSource]. TMDB serves at most 500 pages. */
     suspend fun page(source: RowSource, page: Int): SearchResponse = when (source) {
