@@ -54,7 +54,7 @@ class AppContainer(context: Context) {
     val playbackEngines = com.alyoushw.watchhub.data.PlaybackEngines(listOf(
         com.alyoushw.watchhub.data.DirectPlaybackEngine(), com.alyoushw.watchhub.data.TorrentPlaybackEngine(context)))
     val assistant = ClaudeAssistant(settings)
-    val xtream = XtreamApi(settings)
+    val xtream = XtreamApi(settings).also { it.diskDir = File(context.filesDir, "xtream-lists") }
     val history = WatchHistory(context).also { it.remapAccounts(settings.accountIdChanges) }
     val cloud = CloudSync(context, settings, history, store)
     val statusCache = StatusCache(context, api)

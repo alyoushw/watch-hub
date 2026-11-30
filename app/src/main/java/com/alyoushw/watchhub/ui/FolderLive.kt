@@ -236,7 +236,9 @@ private fun loadFolderDisk(file: java.io.File?, key: String): FolderCache? {
     val hit = folderCache
     if (hit != null && hit.key == key) return hit
     return runCatching {
-        val disk = folderJson.decodeFromString(FolderDisk.serializer(), file.readText())
+        val disk = folderJson.decodeFromString(FolderDisk.serializer(), file.readBytes().let { b ->
+            if (b.size > 2 && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte()) java.util.zip.GZIPInputStream(b.inputStream()).use { it.readBytes() }.decodeToString() else b.decodeToString()
+        })
         if (disk.key != key || disk.sections.isEmpty()) return null
         FolderCache(disk.key, disk.at, disk.sections, rebuildAll(disk.sections)).also { folderCache = it }
     }.getOrNull()
@@ -246,7 +248,7 @@ private fun writeFolderDisk(file: java.io.File?, cache: FolderCache) {
     if (file == null) return
     runCatching {
         val tmp = java.io.File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(folderJson.encodeToString(FolderDisk.serializer(), FolderDisk(cache.key, cache.at, cache.sections)))
+        java.util.zip.GZIPOutputStream(tmp.outputStream().buffered(64 * 1024)).use { it.write(folderJson.encodeToString(FolderDisk.serializer(), FolderDisk(cache.key, cache.at, cache.sections)).encodeToByteArray()) }
         if (!tmp.renameTo(file)) tmp.delete()
     }
 }

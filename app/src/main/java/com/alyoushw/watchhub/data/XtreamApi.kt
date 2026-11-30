@@ -318,9 +318,50 @@ class XtreamApi(private val settings: SettingsStore) {
         }
         return lock.withLock {
             cacheLock.withLock { cache[key] }?.let { return it }
+            // Saved copy from the last run: served at once (so search and lists open instantly), and
+            // refreshed quietly in the background once it is a few hours old.
+            val saved = readDisk(key)
+            if (saved != null) {
+                cacheLock.withLock { cache[key] = saved.first }
+                if (System.currentTimeMillis() - saved.second > DISK_FRESH_MS && refreshing.add(key)) {
+                    refreshScope.launch {
+                        try {
+                            val fresh = items(kind, null, account)
+                            if (fresh.isNotEmpty()) { cacheLock.withLock { cache[key] = fresh }; writeDisk(key, fresh) }
+                        } catch (_: Exception) { /* keep the saved copy */ } finally { refreshing.remove(key) }
+                    }
+                }
+                return saved.first
+            }
             val list = items(kind, null, account)
-            if (list.isNotEmpty()) cacheLock.withLock { cache[key] = list }
+            if (list.isNotEmpty()) { cacheLock.withLock { cache[key] = list }; writeDisk(key, list) }
             list
+        }
+    }
+
+    /** Folder for the saved lists (set once at start); null in tests, which then skip the disk. */
+    @Volatile var diskDir: java.io.File? = null
+    private val refreshScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val refreshing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val listSerializer = kotlinx.serialization.builtins.ListSerializer(XtreamItem.serializer())
+
+    private fun diskFile(key: String): java.io.File? = diskDir?.let { java.io.File(it, "x-" + Integer.toHexString(key.hashCode()) + ".json.gz") }
+
+    private fun readDisk(key: String): Pair<List<XtreamItem>, Long>? {
+        val f = diskFile(key)?.takeIf { it.exists() } ?: return null
+        return runCatching {
+            val list = java.util.zip.GZIPInputStream(f.inputStream().buffered(64 * 1024)).use { json.decodeFromString(listSerializer, it.readBytes().decodeToString()) }
+            if (list.isEmpty()) null else list to f.lastModified()
+        }.getOrNull()
+    }
+
+    private fun writeDisk(key: String, list: List<XtreamItem>) {
+        val f = diskFile(key) ?: return
+        runCatching {
+            f.parentFile?.mkdirs()
+            val tmp = java.io.File(f.parentFile, f.name + ".tmp")
+            java.util.zip.GZIPOutputStream(tmp.outputStream().buffered(64 * 1024)).use { it.write(json.encodeToString(listSerializer, list).encodeToByteArray()) }
+            if (!tmp.renameTo(f)) tmp.delete()
         }
     }
 
@@ -500,6 +541,7 @@ class XtreamApi(private val settings: SettingsStore) {
     }
 
     companion object {
+        private const val DISK_FRESH_MS = 3 * 60 * 60_000L
         /** "example.com:8080/" → "http://example.com:8080", and drops a pasted "player_api.php". */
         fun normalizeHost(raw: String): String {
             var host = raw.trim().trimEnd('/')
