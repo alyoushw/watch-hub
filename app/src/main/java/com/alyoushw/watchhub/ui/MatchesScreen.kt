@@ -706,11 +706,10 @@ private fun LeagueDialog(
             val oldLeagueState = androidx.compose.foundation.lazy.rememberLazyListState()
             LazyColumn(Modifier.fillMaxSize().tvScrollAssist(oldLeagueState), state = oldLeagueState, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
-                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(modifier = Modifier.focusFrame(), onClick = onClose) { Text("‹ رجوع") }
-                        TeamLogo(ScoresApi.leagueLogos[slug], ScoresApi.league(slug)?.name.orEmpty(), 40.dp)
-                        Text(ScoresApi.league(slug)?.name ?: board.firstOrNull()?.league.orEmpty(), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    }
+                    val st = appContainer().settings
+                    LeagueBanner(slug, ScoresApi.league(slug)?.name ?: board.firstOrNull()?.league.orEmpty(), "", slug in favLeagues, {
+                        st.setMatchPrefs(if (slug in st.matchLeagues.value) st.matchLeagues.value - slug else st.matchLeagues.value + slug, st.matchTeams.value)
+                    }, onClose)
                 }
                 listOf("مباشر الآن" to live, "المباريات القادمة" to next, "آخر النتائج" to last).forEach { (title, rows) ->
                     if (rows.isNotEmpty()) item(key = "lp-$title") {

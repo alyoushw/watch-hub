@@ -108,8 +108,9 @@ private fun SportsBanner(tab: Int, matchesToday: Int, live: Int) {
             drawLine(line, androidx.compose.ui.geometry.Offset(size.width / 2, 0f), androidx.compose.ui.geometry.Offset(size.width / 2, size.height), strokeWidth = 3f)
             drawCircle(line, radius = size.height * 0.28f, center = androidx.compose.ui.geometry.Offset(size.width / 2, size.height / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(3f))
         }
-        Column(Modifier.align(Alignment.CenterStart).padding(start = 20.dp, end = 110.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.align(Alignment.CenterStart).padding(start = 20.dp, end = 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("المباريات", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(sub, fontSize = 13.sp, color = Color.White.copy(alpha = 0.85f))
             if (tab == 0 && live > 0) Row(
                 Modifier.clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.35f)).padding(horizontal = 10.dp, vertical = 3.dp),
@@ -117,6 +118,7 @@ private fun SportsBanner(tab: Int, matchesToday: Int, live: Int) {
             ) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFFF4D4D)))
                 Text("$live مباشر الآن", fontSize = 12.sp, color = Color.White)
+            }
             }
         }
         Icon(WhIcons.Sports, contentDescription = null, tint = Color.White.copy(alpha = 0.3f), modifier = Modifier.align(Alignment.CenterEnd).padding(end = 22.dp).size(56.dp))

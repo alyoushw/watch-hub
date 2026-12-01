@@ -130,28 +130,11 @@ internal fun LeaguePage(
             val listState = androidx.compose.foundation.lazy.rememberLazyListState()
             LazyColumn(Modifier.fillMaxSize().tvScrollAssist(listState), state = listState, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item(key = "head") {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            TextButton(modifier = Modifier.focusFrame(), onClick = onClose) { Text("‹ رجوع") }
-                            Spacer(Modifier.weight(1f))
-                            if (season != null) Text(season, fontSize = 14.sp, modifier = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 14.dp, vertical = 6.dp))
-                            Text(
-                                if (followed) "✓ أتابع" else "أتابع", fontWeight = FontWeight.Bold,
-                                color = if (followed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.focusFrame().clip(RoundedCornerShape(50)).background(if (followed) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.onSurface)
-                                    .clickable(onClick = onFollow).padding(horizontal = 18.dp, vertical = 8.dp),
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            TeamLogo(ScoresApi.leagueLogos[slug], info?.name.orEmpty(), 64.dp)
-                            Column {
-                                Text(info?.name ?: board.firstOrNull()?.league.orEmpty(), fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                                fixtures?.optJSONArray("matches").objs().firstOrNull()?.optString("comp_name_ar")?.takeIf { it.isNotBlank() && it != info?.name }?.let {
-                                    Text(it, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
+                    val sub = listOfNotNull(
+                        fixtures?.optJSONArray("matches").objs().firstOrNull()?.optString("comp_name_ar")?.takeIf { it.isNotBlank() && it != info?.name },
+                        season,
+                    ).joinToString(" · ")
+                    LeagueBanner(slug, info?.name ?: board.firstOrNull()?.league.orEmpty(), sub, followed, onFollow, onClose)
                 }
                 // The leagues, to switch between them without leaving this page.
                 if (onSwitch != null) item(key = "leagues") {
@@ -170,17 +153,7 @@ internal fun LeaguePage(
                     }
                 }
                 item(key = "tabs") {
-                    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("جدول الترتيب", "المباريات", "إحصائيات اللاعبين", "الانتقالات", "فريق الجولة", "إحصائيات الفرق").withIndex().toList()) { (i, t) ->
-                            Text(
-                                t, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal,
-                                color = if (tab == i) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.focusFrame(RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))
-                                    .background(if (tab == i) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent).clickable { tab = i }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                            )
-                        }
-                    }
+                    FramedTabs(listOf("جدول الترتيب", "المباريات", "إحصائيات اللاعبين", "الانتقالات", "فريق الجولة", "إحصائيات الفرق"), tab) { tab = it }
                 }
                 when (tab) {
                     0 -> item(key = "table") { TablePane(standings, teams, marks) { openClub(it) } }
@@ -600,6 +573,36 @@ private fun TeamStatsPane(standings: JSONObject?, teams: Map<Int, LTeam>, onClub
                             modifier = Modifier.clip(RoundedCornerShape(50)).background(if (i == 0) MaterialTheme.colorScheme.primary else Color.Transparent).padding(horizontal = 10.dp, vertical = 3.dp))
                     }
                 }
+            }
+        }
+    }
+}
+
+/** A competition's banner: its colour and crest in the background, then crest, name, season and «أتابع». */
+@Composable
+internal fun LeagueBanner(slug: String, name: String, sub: String, followed: Boolean, onFollow: (() -> Unit)?, onClose: () -> Unit) {
+    val tint = Color(ScoresApi.catalog.firstOrNull { it.slug == slug }?.color ?: 0xFF2A0F45)
+    val logo = ScoresApi.leagueLogos[slug]
+    val shape = RoundedCornerShape(20.dp)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(modifier = Modifier.focusFrame(), onClick = onClose) { Text("‹ رجوع") }
+        Box(Modifier.fillMaxWidth().height(132.dp).clip(shape)
+            .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(tint, tint.copy(alpha = 0.55f), Color(0xFF101010))))) {
+            if (logo != null) coil.compose.AsyncImage(model = logo, contentDescription = null, alpha = 0.16f,
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).size(150.dp))
+            Row(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box(Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.92f)).padding(8.dp), contentAlignment = Alignment.Center) {
+                    TeamLogo(logo, name, 48.dp)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(name, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    if (sub.isNotBlank()) Text(sub, fontSize = 13.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1)
+                }
+                if (onFollow != null) Text(
+                    if (followed) "✓ أتابع" else "أتابع", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color.White,
+                    modifier = Modifier.focusFrame().clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.35f))
+                        .clickable(onClick = onFollow).padding(horizontal = 14.dp, vertical = 7.dp),
+                )
             }
         }
     }
