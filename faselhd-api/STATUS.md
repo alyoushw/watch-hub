@@ -1,32 +1,11 @@
-# Delivery status — updated 2026-12-01
+# Playback delivery status
 
-Changes are restricted to `faselhd-api/` on the `faselhd-api` branch. The official app and original service are excluded.
+Work is on the isolated `faselhd-api` branch. The stable app/server are not deployment targets.
 
-## Confirmed before this deployment
+This release adds owner-authorized published source import, movie/episode source reconciliation, on-demand refresh, native direct-stream resolution with bounded media verification, public read-only playback endpoints, and a durable WordPress change-notification queue. An optional WordPress plugin sends changes; installation needs access to the site and is not assumed complete.
 
-- Catalog version 0.2.0 was deployed automatically by Render at commit `7cafff1`.
-- Render workspace authorized by the owner: `My Workspace`.
-- Isolated free service: `srv-dc789g68bjmc73fd193g`.
-- Isolated free PostgreSQL 17 instance: `dpg-dc78hidg1s2s73arb200-a`, Virginia.
-- Database expires 2026-12-31; no paid service or permanent retention is claimed.
-- Local live HTTP validation passed 33 checks, including restart retention on SQLite. Temporary test fixtures are excluded from real import counts.
+The private Android detail page includes a play button, source-title confirmation if TMDB identity is not linked, episode selection, a server bottom sheet, actual reported quality choices, and the existing internal PlayerActivity. It never launches an embedded page as a native stream and does not expose the administrator key in the APK.
 
-## This release
+Before deployment, local API checks used captured real movie/episode HTML to verify 12 movie players and 9 episode players, deduplication, stale player removal, source preservation on malformed pages, and notification deduplication. A real published MP4 was downloaded in bounded ranges, identified as H.264 1728×720, and its first video frame decoded successfully. Provider availability and device compatibility vary; live counts, deployment and build results must be verified after publication. Embedded-source count is not a count of proven playable native videos.
 
-- Render configuration uses an internal PostgreSQL reference, no credentials in Git.
-- Public reference metadata importer discovers movie/series sitemaps and records source URLs. It imports listed episode numbers and never extracts playback players.
-- Automatic metadata refresh processes oldest/unseen pages, with manual bounded refresh, status and JSON export.
-- TMDB import/search is implemented but needs the operator's own TMDB credential; no credential was found configured on the service.
-- No owned/licensed playback feed was supplied. Authorized playback source count remains zero unless a provider is added separately.
-
-## Validation after database connection
-
-26 additional production HTTP checks passed against the real PostgreSQL service, including import/upsert of a real source series and its five listed episodes, authentication, export, season queries and duplicate rejection. No invalid fixture records were stored in production. A follow-up fix makes scheduled refresh use persisted timestamps so it catches up when the free service wakes. Metadata fetching is bounded to two parallel upstream requests.
-
-## Live outcome
-
-Consult `/health` for actual configured storage/version capability, `/api/v1/stats` for real counts, and protected `/api/v1/admin/status` for reference import progress. A committed configuration is not proof that a Blueprint was applied. The final conversation report records the deployment and counts verified after this commit.
-
-## Remaining requirements
-
-Durable storage beyond the free database expiry, a TMDB credential, and a licensed playback provider remain operator dependencies. A sleeping free web service cannot guarantee wall-clock scheduling. A reference listing does not prove video rights or TMDB accuracy. See README.md for private Watch Hub integration and backup/migration instructions.
+Permanent retention remains outstanding: the free PostgreSQL database expires 2026-12-31. TMDB API authentication still requires configuration. No paid resources are introduced.

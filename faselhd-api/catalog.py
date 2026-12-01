@@ -66,10 +66,11 @@ def tmdb_batch(kind, tmdb_id):
     return ImportBatch(titles=[title], episodes=episodes)
 
 
-def scheduler(stop, refresh, due):
+def scheduler(stop, refresh, due, tick):
     # The due check uses database timestamps, so a free service catches up on wake.
     while not stop.is_set():
         try:
+            tick()
             if due():
                 refresh()
         except Exception:

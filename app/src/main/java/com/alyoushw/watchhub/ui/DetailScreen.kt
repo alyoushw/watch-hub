@@ -539,6 +539,12 @@ private fun DetailContent(
             }
         }
 
+        if (com.alyoushw.watchhub.BuildConfig.IS_PREVIEW) {
+            item { Column(Modifier.padding(horizontal = 16.dp)) {
+                FaselWatchButton(info, Modifier.fillMaxWidth())
+            } }
+        }
+
         item { Column(Modifier.padding(horizontal = 16.dp)) {
             SourceWatchButton(info.sourceLookup().copy(providerId = "4u"), onOpenSources, Modifier.fillMaxWidth(), label = "4U")
         } }
