@@ -24,8 +24,8 @@ class MainActivity : ComponentActivity() {
                 ) {
                     // TV: the keyboard opens only after OK on a text box, not when the remote lands on it.
                     com.alyoushw.watchhub.ui.TvKeyboardGate {
-                        // The trial build carries the new interface; the main app keeps the current one.
-                        if (BuildConfig.IS_PREVIEW) com.alyoushw.watchhub.ui.NextRoot() else WatchHubRoot()
+                        // The new interface (top tabs, matches section) is now the main app.
+                        com.alyoushw.watchhub.ui.NextRoot()
                     }
                 }
             }
