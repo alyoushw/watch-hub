@@ -57,6 +57,14 @@ class LodyNetSourceProviderTest {
         assertFalse(LodyNetSourceProvider.seasonMatches("مسلسل حب وأمنية Love & Wish مترجم", tv("أمنية حب", 1, 1), aliases))
     }
 
+    @Test fun siteNamesWithArabicAndEnglishMatchTheEnglishTitle() {
+        // real title on the site for the Korean series «Days of Deception» (TMDB English: "Days of Deception 100")
+        val raw = "مسلسل 100 يوم من الخداع 100Days of Deception مترجم"
+        assertTrue(LodyNetSourceProvider.seasonMatches(raw, tv("100일의 거짓말", 1, 1), listOf("Days of Deception 100", "100일의 거짓말")))
+        assertFalse(LodyNetSourceProvider.seasonMatches("مسلسل أميري لـ 100 يوم 100Days My Prince مترجم", tv("x", 1, 1), listOf("Days of Deception 100")))
+        assertTrue(LodyNetSourceProvider.movieMatches("فيلم 100Days of Love 2015 مترجم عربي", movie("100 Days of Love", 2015), listOf("100 Days of Love")))
+    }
+
     @Test fun episodeNumberFromTitle() {
         assertEquals(35, LodyNetSourceProvider.episodeNumber("مسلسل أمنية حب الموسم الثاني مترجم الحلقة 35"))
         assertNull(LodyNetSourceProvider.episodeNumber("مسلسل أمنية حب مترجم"))

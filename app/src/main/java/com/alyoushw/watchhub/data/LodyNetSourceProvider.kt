@@ -287,7 +287,7 @@ class LodyNetSourceProvider : WatchSourceProvider {
             val seasonWord = Regex("الموسم\\s+(\\S+)").find(text)?.groupValues?.get(1)
             val season = if (seasonWord == null) 1 else seasonWord.toIntOrNull() ?: ORDINALS.indexOf(seasonWord).takeIf { it >= 0 }?.plus(1) ?: return false
             if (season != (query.season?.takeIf { it > 0 } ?: 1)) return false
-            return sameWork(TAIL.replace(body.substringBefore("الموسم"), " "), aliases, null)
+            return sameWork(TAIL.replace(body.substringBefore("الموسم"), " ").replace(Regex("\\b(?:18|19|20|21)\\d{2}\\b"), " "), aliases, null)
         }
     }
 }
