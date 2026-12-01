@@ -587,6 +587,19 @@ object ArabicNames {
         "juventus" to "يوفنتوس", "intermilan" to "إنتر ميلان", "internazionale" to "إنتر ميلان", "inter" to "إنتر ميلان",
         "acmilan" to "ميلان", "milan" to "ميلان", "napoli" to "نابولي", "roma" to "روما", "lazio" to "لاتسيو", "atalanta" to "أتالانتا",
         "benfica" to "بنفيكا", "porto" to "بورتو", "ajax" to "أياكس", "celtic" to "سلتيك",
+        // national teams
+        "saudiarabia" to "السعودية", "qatar" to "قطر", "unitedarabemirates" to "الإمارات", "uae" to "الإمارات", "kuwait" to "الكويت",
+        "bahrain" to "البحرين", "oman" to "عُمان", "iraq" to "العراق", "jordan" to "الأردن", "egypt" to "مصر", "morocco" to "المغرب",
+        "algeria" to "الجزائر", "tunisia" to "تونس", "syria" to "سوريا", "lebanon" to "لبنان", "palestine" to "فلسطين", "yemen" to "اليمن",
+        "libya" to "ليبيا", "sudan" to "السودان", "mauritania" to "موريتانيا", "comoros" to "جزر القمر", "djibouti" to "جيبوتي", "somalia" to "الصومال",
+        "japan" to "اليابان", "southkorea" to "كوريا الجنوبية", "korearepublic" to "كوريا الجنوبية", "northkorea" to "كوريا الشمالية", "iran" to "إيران",
+        "australia" to "أستراليا", "china" to "الصين", "chinapr" to "الصين", "uzbekistan" to "أوزبكستان", "india" to "الهند", "thailand" to "تايلاند",
+        "argentina" to "الأرجنتين", "brazil" to "البرازيل", "france" to "فرنسا", "germany" to "ألمانيا", "spain" to "إسبانيا", "england" to "إنجلترا",
+        "italy" to "إيطاليا", "portugal" to "البرتغال", "netherlands" to "هولندا", "belgium" to "بلجيكا", "croatia" to "كرواتيا", "switzerland" to "سويسرا",
+        "denmark" to "الدنمارك", "poland" to "بولندا", "turkey" to "تركيا", "türkiye" to "تركيا", "turkiye" to "تركيا", "scotland" to "اسكتلندا", "wales" to "ويلز",
+        "unitedstates" to "أمريكا", "usa" to "أمريكا", "mexico" to "المكسيك", "canada" to "كندا", "uruguay" to "الأوروغواي", "colombia" to "كولومبيا",
+        "chile" to "تشيلي", "ecuador" to "الإكوادور", "peru" to "بيرو", "paraguay" to "باراغواي", "senegal" to "السنغال", "nigeria" to "نيجيريا",
+        "cameroon" to "الكاميرون", "ghana" to "غانا", "ivorycoast" to "كوت ديفوار", "cotedivoire" to "كوت ديفوار", "southafrica" to "جنوب أفريقيا", "mali" to "مالي",
     )
 
     fun of(name: String, id: String? = null): String {

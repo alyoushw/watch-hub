@@ -52,6 +52,9 @@ import com.alyoushw.watchhub.data.LeagueInfo
 import com.alyoushw.watchhub.data.LiveMatch
 import com.alyoushw.watchhub.data.ScoresApi
 import java.time.Instant
+import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.launch
 import java.time.ZoneId
 
 private val HUB_TABS = listOf("اليوم", "التقويم", "البطولات", "الترتيب", "فريقي", "الأهداف")
@@ -96,19 +99,19 @@ private fun SportsBanner(tab: Int, matchesToday: Int, live: Int) {
         else -> "أهداف وملخصات آخر ٣٠ يوم"
     }
     Box(
-        Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter).height(112.dp).clip(shape)
+        Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter).height(120.dp).clip(shape)
             .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0B3D20), Color(0xFF0F6A35), Color(0xFF0B4A27)))),
     ) {
         // pitch markings: centre line and circle
         androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
             val line = Color.White.copy(alpha = 0.14f)
             drawLine(line, androidx.compose.ui.geometry.Offset(size.width / 2, 0f), androidx.compose.ui.geometry.Offset(size.width / 2, size.height), strokeWidth = 3f)
-            drawCircle(line, radius = size.height * 0.3f, center = androidx.compose.ui.geometry.Offset(size.width * 0.18f, size.height / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(3f))
+            drawCircle(line, radius = size.height * 0.28f, center = androidx.compose.ui.geometry.Offset(size.width / 2, size.height / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(3f))
         }
-        Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.align(Alignment.CenterStart).padding(start = 20.dp, end = 110.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("المباريات", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             Text(sub, fontSize = 13.sp, color = Color.White.copy(alpha = 0.85f))
-            if (live > 0) Row(
+            if (tab == 0 && live > 0) Row(
                 Modifier.clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.35f)).padding(horizontal = 10.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -116,41 +119,60 @@ private fun SportsBanner(tab: Int, matchesToday: Int, live: Int) {
                 Text("$live مباشر الآن", fontSize = 12.sp, color = Color.White)
             }
         }
-        Icon(WhIcons.Sports, contentDescription = null, tint = Color.White.copy(alpha = 0.22f), modifier = Modifier.align(Alignment.CenterEnd).padding(end = 18.dp).size(64.dp))
+        Icon(WhIcons.Sports, contentDescription = null, tint = Color.White.copy(alpha = 0.3f), modifier = Modifier.align(Alignment.CenterEnd).padding(end = 22.dp).size(56.dp))
     }
 }
 
-/** Tabs in one rounded frame; a gold marker slides (animated) under the chosen one. Scrolls when there are many. */
+/** Tabs in one rounded frame; the chosen tab fills gold with a short animation. Scrolls when there are many. */
 @Composable
 internal fun FramedTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     val frame = RoundedCornerShape(22.dp)
     val scroll = androidx.compose.foundation.rememberScrollState()
-    val offsets = remember { androidx.compose.runtime.mutableStateMapOf<Int, Pair<Int, Int>>() }
-    val target = offsets[selected]
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val x by androidx.compose.animation.core.animateIntAsState(target?.first ?: 0, androidx.compose.animation.core.tween(280), label = "tabX")
-    val w by androidx.compose.animation.core.animateIntAsState(target?.second ?: 0, androidx.compose.animation.core.tween(280), label = "tabW")
-    Box(
+    Row(
         Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter, vertical = WhDimens.sm).clip(frame)
             .background(MaterialTheme.colorScheme.surfaceContainer).border(1.dp, MaterialTheme.colorScheme.outlineVariant, frame)
             .horizontalScroll(scroll).padding(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (target != null) Box(
-            Modifier.offset { androidx.compose.ui.unit.IntOffset(x, 0) }.width(with(density) { w.toDp() }).height(40.dp)
-                .clip(RoundedCornerShape(17.dp)).background(Gold),
-        )
-        Row {
-            labels.forEachIndexed { i, label ->
-                val on = i == selected
-                val color by androidx.compose.animation.animateColorAsState(if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurfaceVariant, label = "tabC")
-                Box(
-                    Modifier.height(40.dp).onGloballyPositioned { c -> offsets[i] = c.positionInParent().x.toInt() to c.size.width }
-                        .focusFrame(RoundedCornerShape(17.dp)).clip(RoundedCornerShape(17.dp)).clickable { onSelect(i) }.padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center,
-                ) { Text(label, fontSize = 13.sp, fontWeight = if (on) FontWeight.ExtraBold else FontWeight.SemiBold, color = color, maxLines = 1) }
+        labels.forEachIndexed { i, label ->
+            val on = i == selected
+            val bg by androidx.compose.animation.animateColorAsState(if (on) Gold else Color.Transparent, androidx.compose.animation.core.tween(250), label = "tabBg")
+            val fg by androidx.compose.animation.animateColorAsState(if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface, androidx.compose.animation.core.tween(250), label = "tabFg")
+            Box(
+                Modifier.height(40.dp).focusFrame(RoundedCornerShape(17.dp)).clip(RoundedCornerShape(17.dp)).background(bg)
+                    .clickable { onSelect(i) }.padding(horizontal = 18.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(label, fontSize = 14.sp, fontWeight = if (on) FontWeight.ExtraBold else FontWeight.Medium, color = fg, maxLines = 1) }
+        }
+    }
+}
+
+/** Finished matches that really have goal clips or a summary (asked from the match feed, newest first, a few at a time). */
+@Composable
+private fun matchesWithClips(candidates: List<LiveMatch>, limit: Int): List<LiveMatch> {
+    val bad = setOf("POSTPONED", "CANCELED", "CANCELLED", "ABANDONED", "SUSPENDED")
+    val pool = remember(candidates) {
+        candidates.filter { it.state == "post" && bad.none { b -> it.statusName.contains(b) } }.sortedByDescending { it.startMs }.take(limit * 4)
+    }
+    var found by remember(pool) { mutableStateOf<List<LiveMatch>>(emptyList()) }
+    androidx.compose.runtime.LaunchedEffect(pool) {
+        val gate = kotlinx.coroutines.sync.Semaphore(4)
+        val ok = java.util.concurrent.ConcurrentHashMap<String, LiveMatch>()
+        kotlinx.coroutines.coroutineScope {
+            pool.forEach { m ->
+                launch {
+                    gate.withPermit {
+                        if (ok.size >= limit) return@withPermit
+                        val key = "${m.leagueSlug}|${m.id}"
+                        val has = com.alyoushw.watchhub.data.MatchVideoStore.known(key).isNotEmpty() ||
+                            runCatching { ScoresApi.details(m.leagueSlug, m.id, m.homeId, true)?.videos.orEmpty().isNotEmpty() }.getOrDefault(false)
+                        if (has) { ok[key] = m; found = ok.values.sortedByDescending { it.startMs }.take(limit) }
+                    }
+                }
             }
         }
     }
+    return found
 }
 
 /** اليوم: live now, then today's matches by competition, then the newest goals and summaries. */
@@ -167,7 +189,7 @@ private fun TodayTab(month: List<LiveMatch>) {
     val todays = all.filter { Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() == today }
         .sortedWith(compareByDescending<LiveMatch> { it.leagueSlug in favLeagues || it.homeId in favIds || it.awayId in favIds }.thenBy { it.startMs })
     val live = todays.filter { it.state == "in" }
-    val recent = all.filter { it.state == "post" && it.startMs > System.currentTimeMillis() - 30L * 24 * 3600_000 }.sortedByDescending { it.startMs }.take(8)
+    val recent = matchesWithClips(all.filter { it.startMs > System.currentTimeMillis() - 30L * 24 * 3600_000 }, 8)
     val list = rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = WhDimens.xl), verticalArrangement = Arrangement.spacedBy(WhDimens.md)) {
         if (live.isNotEmpty()) {
@@ -312,11 +334,10 @@ private fun SportsVideosTab() {
     val now = System.currentTimeMillis()
     val month by monthMatches(java.time.YearMonth.now())
     val prev by monthMatches(java.time.YearMonth.now().minusMonths(1))
-    val recent = (month + prev).dedupeMatches().filter { m ->
-        m.state == "in" || (m.state == "post" && m.startMs > now - 30L * 24 * 3600_000)
-    }.sortedWith(compareByDescending<LiveMatch> { m -> m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds }.thenByDescending { it.startMs })
+    val recent = matchesWithClips((month + prev).dedupeMatches().filter { m -> m.startMs > now - 30L * 24 * 3600_000 }
+        .sortedWith(compareByDescending<LiveMatch> { m -> m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds }.thenByDescending { it.startMs }), 40)
     if (recent.isEmpty()) {
-        StateBox("جاري تحميل المباريات… أو ما فيه مباريات منتهية بآخر ٣٠ يوم. اضغط أي مباراة لمشاهدة أهدافها وملخّصها.")
+        StateBox("نبحث عن المباريات اللي لها أهداف أو ملخص في آخر ٣٠ يوم…")
         return
     }
     val list = rememberLazyListState()
