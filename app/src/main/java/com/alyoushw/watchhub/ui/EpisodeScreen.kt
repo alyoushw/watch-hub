@@ -147,7 +147,15 @@ fun EpisodeScreen(
         }
     }
     val downloadable = entry.sourceRef == null && entry.fourURef == null && entry.animeRef == null && !entry.isLive
-    val downloaded = container.downloads.has(entry.key)
+    // Download state, live: «جاري التحميل» with its percentage, and a button on top (left) to follow or continue the downloads.
+    val saved by container.downloads.items.collectAsStateWithLifecycle()
+    val live by container.downloads.live.collectAsStateWithLifecycle()
+    val dl = saved.firstOrNull { it.key == entry.key }
+    val dlState = dl?.let { live[it.key] ?: container.downloads.state(it) }
+    val downloaded = dlState?.done == true
+    val downloading = dl != null && !downloaded
+    var showDownloads by remember { mutableStateOf(false) }
+    if (showDownloads) DownloadsPage(onClose = { showDownloads = false })
 
     Scaffold(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0),
@@ -155,6 +163,16 @@ fun EpisodeScreen(
             TopAppBar(
                 title = { Text(if (isSeries) "الحلقة ${target?.second ?: ""}".trim() else entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { BackButton(onBack) },
+                actions = {
+                    if (saved.isNotEmpty()) androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = { showDownloads = true }) {
+                        val running = saved.count { container.downloads.state(it).done.not() }
+                        if (running > 0) androidx.compose.material3.CircularProgressIndicator(
+                            progress = { (dlState?.progress ?: 0f).coerceIn(0f, 1f).takeIf { downloading } ?: 0f },
+                            modifier = Modifier.size(16.dp), strokeWidth = 2.dp,
+                        )
+                        Text(if (running > 0) "  التنزيلات ($running)" else "  التنزيلات", color = Gold)
+                    }
+                },
             )
         },
     ) { pad ->
@@ -198,13 +216,29 @@ fun EpisodeScreen(
                     }
                     if (downloadable) OutlinedButton(
                         onClick = {
-                            if (downloaded) container.downloads.remove(entry.key)
-                            else container.xtream.playUrls(entry).firstOrNull()?.let { container.downloads.start(entry, it) }
+                            when {
+                                downloaded -> container.downloads.remove(entry.key)
+                                downloading -> showDownloads = true
+                                else -> container.xtream.playUrls(entry).firstOrNull()?.let {
+                                    container.downloads.start(entry, it)
+                                    android.widget.Toast.makeText(context, "بدأ التحميل", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         },
                         modifier = Modifier.weight(1f).height(48.dp).focusFrame(),
                     ) {
                         if (downloaded) Icon(Icons.Filled.Check, contentDescription = null)
-                        Text(if (downloaded) "  محمّلة · احذفها" else "تحميل", fontWeight = FontWeight.Bold)
+                        if (downloading) androidx.compose.material3.CircularProgressIndicator(
+                            progress = { (dlState?.progress ?: 0f).coerceIn(0f, 1f) }, modifier = Modifier.size(18.dp), strokeWidth = 2.dp,
+                        )
+                        Text(
+                            when {
+                                downloaded -> "  محمّلة · احذفها"
+                                downloading -> "  جاري التحميل ${((dlState?.progress ?: 0f) * 100).toInt()}٪"
+                                else -> "تحميل"
+                            },
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
