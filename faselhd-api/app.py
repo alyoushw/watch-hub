@@ -26,6 +26,10 @@ async def lifespan(app):
         c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS episodes_number_unique ON episodes(series_id, season, episode)"))
         c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS sources_url_unique ON sources(item_id, url)"))
         c.execute(text('CREATE TABLE IF NOT EXISTS site_updates (url TEXT PRIMARY KEY, queued_at TEXT NOT NULL, last_error TEXT)'))
+        c.execute(text('CREATE TABLE IF NOT EXISTS site_visibility (url TEXT PRIMARY KEY, visible INTEGER NOT NULL)'))
+        c.execute(text('CREATE TABLE IF NOT EXISTS site_maps (url TEXT PRIMARY KEY, modified TEXT NOT NULL)'))
+        c.execute(text('CREATE TABLE IF NOT EXISTS site_versions (url TEXT PRIMARY KEY, sitemap TEXT NOT NULL, modified TEXT NOT NULL)'))
+        c.execute(text('CREATE TABLE IF NOT EXISTS site_scan_state (id INTEGER PRIMARY KEY, last_scan TEXT NOT NULL)'))
         source_columns = {column['name'] for column in inspect(c).get_columns('sources')}
         for name in ('transport', 'provider', 'label', 'referer', 'managed_by'):
             if name not in source_columns:
@@ -97,18 +101,19 @@ def health():
     persistent = engine.dialect.name == "postgresql" or os.getenv("PERSISTENT_STORAGE") == "true"
     return {"status":"ok", "database":engine.dialect.name, "persistent":persistent,
             "tmdb_configured":bool(os.getenv("TMDB_ACCESS_TOKEN") or os.getenv("TMDB_API_KEY")),
+            "site_change_scan_seconds":300,
             "auto_refresh_seconds":os.getenv("SYNC_INTERVAL_SECONDS", "21600"),
             "database_expires_at":os.getenv("DATABASE_EXPIRES_AT"),
             "reference_sync_enabled":os.getenv("REFERENCE_SYNC_ENABLED") == "true"}
 @app.get("/api/v1/titles")
 def titles(kind: Literal["movie","series"] | None = None, q: str = "", limit: int = Query(50,ge=1,le=100), offset: int = Query(0,ge=0)):
     condition = "kind=:kind AND " if kind else ""
-    return rows("SELECT * FROM titles WHERE " + condition + "LOWER(title) LIKE LOWER(:q) ORDER BY id LIMIT :lim OFFSET :off", {"kind":kind,"q":"%"+q+"%","lim":limit,"off":offset})
+    return rows("SELECT * FROM titles WHERE " + condition + "NOT EXISTS (SELECT 1 FROM site_visibility v WHERE v.url=titles.source_url AND v.visible=0) AND LOWER(title) LIKE LOWER(:q) ORDER BY id LIMIT :lim OFFSET :off", {"kind":kind,"q":"%"+q+"%","lim":limit,"off":offset})
 @app.get("/api/v1/series/{id}/episodes")
 def episodes(id: str):
     if title_detail(id)["kind"] != "series":
         raise HTTPException(404, "Series not found")
-    return rows("SELECT * FROM episodes WHERE series_id=:id ORDER BY season,episode",{"id":id})
+    return rows("SELECT * FROM episodes WHERE series_id=:id AND NOT EXISTS (SELECT 1 FROM site_visibility v WHERE v.url=episodes.source_url AND v.visible=0) ORDER BY season,episode",{"id":id})
 @app.get("/api/v1/playback/{id}", dependencies=[Depends(admin)])
 def playback(id: str, refresh: bool = False):
     from datetime import datetime, timezone
@@ -118,8 +123,11 @@ def playback(id: str, refresh: bool = False):
     if item['source_url'] and (refresh or stale):
         try:
             refresh_playback_item(item)
-        except Exception:
-            # Keep the last known records on network/parse failures.
+        except Exception as e:
+            if page_removed(e):
+                hide_site_page(item['source_url'])
+                raise HTTPException(404, 'Item is no longer published')
+            # Keep the last known records on transient network/parse failures.
             pass
     return playback_records(id)
 
@@ -132,7 +140,12 @@ def resolve_playback(id: str, source_id: str):
         raise HTTPException(404, 'Source not found')
     source = sources[0]
     if source['transport'] != 'embed':
-        return {'sources': [source], 'fallback': None}
+        from playback import media_info
+        try:
+            info = media_info(source['url'], source.get('referer') or 'https://faselhd.courses/')
+        except Exception:
+            info = None
+        return {'sources': [{**source, **info}] if info else [], 'fallback': None}
     try:
         direct = resolve_embed(source['url'])
     except Exception:
@@ -163,7 +176,7 @@ def stats():
 @app.get('/api/v1/titles/{id}')
 def title_detail(id: str):
     found = rows('SELECT * FROM titles WHERE id=:id', {'id': id})
-    if not found:
+    if not found or rows('SELECT url FROM site_visibility WHERE url=:url AND visible=0', {'url':found[0]['source_url']}):
         raise HTTPException(404, 'Title not found')
     return found[0]
 
@@ -176,12 +189,12 @@ def seasons(id: str):
 @app.get('/api/v1/series/{id}/seasons/{season}/episodes')
 def season_episodes(id: str, season: int):
     seasons(id)
-    return rows('SELECT * FROM episodes WHERE series_id=:id AND season=:season ORDER BY episode', {'id': id, 'season': season})
+    return rows('SELECT * FROM episodes WHERE series_id=:id AND season=:season AND NOT EXISTS (SELECT 1 FROM site_visibility v WHERE v.url=episodes.source_url AND v.visible=0) ORDER BY episode', {'id': id, 'season': season})
 
 @app.get('/api/v1/admin/status', dependencies=[Depends(admin)])
 def admin_status():
     return {'counts': stats(), 'sync': rows('SELECT * FROM sync_state ORDER BY id'),
-            'refresh_running': lock.locked(), 'playback_sync_running': playback_lock.locked(), 'site_updates_pending': rows('SELECT COUNT(*) AS count FROM site_updates')[0]['count']}
+            'refresh_running': lock.locked(), 'playback_sync_running': playback_lock.locked(), 'site_updates_pending': rows('SELECT COUNT(*) AS count FROM site_updates')[0]['count'], 'site_scan': rows('SELECT last_scan FROM site_scan_state WHERE id=1')}
 
 
 def import_batch(batch: ImportBatch):
@@ -354,6 +367,9 @@ def playback_item(id):
     found = rows("SELECT id,source_url FROM titles WHERE id=:id AND kind='movie' UNION ALL SELECT id,source_url FROM episodes WHERE id=:id", {'id': id})
     if not found:
         raise HTTPException(404, 'Movie or episode not found')
+    urls = [found[0]['source_url']] + [r['source_url'] for r in rows('SELECT t.source_url FROM titles t JOIN episodes e ON e.series_id=t.id WHERE e.id=:id', {'id':id})]
+    if any(rows('SELECT url FROM site_visibility WHERE url=:url AND visible=0', {'url':u}) for u in urls if u):
+        raise HTTPException(404, 'Item is no longer published')
     return found[0]
 
 def playback_records(id):
@@ -378,6 +394,7 @@ def refresh_playback_item(item, client=None):
     records = [source_record(item['id'], f) for f in found]
     from sqlalchemy import bindparam
     with engine.begin() as c:
+        c.execute(text('INSERT INTO site_visibility (url,visible) VALUES (:url,1) ON CONFLICT(url) DO UPDATE SET visible=1'), {'url':item['source_url']})
         for data in records:
             data['managed_by'] = 'faselhd.courses'
             keys = list(data)
@@ -398,13 +415,15 @@ def sync_playback_unlocked(limit):
         items = rows("SELECT x.id,x.source_url FROM (SELECT id,source_url FROM titles WHERE kind='movie' UNION ALL SELECT id,source_url FROM episodes) AS x LEFT JOIN playback_pages p ON p.item_id=x.id WHERE x.source_url IS NOT NULL ORDER BY COALESCE(p.last_checked,''),x.id LIMIT :lim", {'lim': limit})
         def fetch(item):
             try:
-                return {'ok': True, 'sources': refresh_playback_item(item)}
+                return {'ok': True, 'sources': refresh_playback_item(item, shared_client)}
             except Exception:
                 with engine.begin() as c:
                     c.execute(text("INSERT INTO playback_pages (item_id,last_checked,last_error) VALUES (:id,:now,'Page could not be refreshed') ON CONFLICT(item_id) DO UPDATE SET last_checked=excluded.last_checked,last_error=excluded.last_error"), {'id': item['id'], 'now': datetime.now(timezone.utc).isoformat()})
                 return {'ok': False, 'sources': 0}
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(fetch, items))
+        with httpx.Client(timeout=25, follow_redirects=False) as client:
+            shared_client = client
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(fetch, items))
         return {'processed': len(items), 'succeeded': sum(r['ok'] for r in results), 'failed': sum(not r['ok'] for r in results), 'sources_seen': sum(r['sources'] for r in results)}
     finally:
         playback_lock.release()
@@ -431,6 +450,8 @@ def queue_site_update(url):
         c.execute(text('INSERT INTO site_updates (url,queued_at,last_error) VALUES (:url,:now,NULL) ON CONFLICT(url) DO UPDATE SET queued_at=excluded.queued_at,last_error=NULL'), {'url': url, 'now': datetime.now(timezone.utc).isoformat()})
 
 def process_site_updates():
+    if os.getenv('REFERENCE_SYNC_ENABLED') == 'true':
+        scan_site_changes()
     import httpx
     from bs4 import BeautifulSoup
     from reference import get, parse_page, identity, valid_url
@@ -460,8 +481,14 @@ def process_site_updates():
                         for episode in batch.episodes:
                             queue_site_update(episode['source_url'])
             with engine.begin() as c:
+                c.execute(text('INSERT INTO site_visibility (url,visible) VALUES (:url,1) ON CONFLICT(url) DO UPDATE SET visible=1'), {'url':url})
                 c.execute(text('DELETE FROM site_updates WHERE url=:url AND queued_at=:queued_at'), job)
-        except Exception:
+        except Exception as error:
+            if page_removed(error):
+                hide_site_page(job['url'])
+                with engine.begin() as c:
+                    c.execute(text('DELETE FROM site_updates WHERE url=:url AND queued_at=:queued_at'), job)
+                continue
             with engine.begin() as c:
                 c.execute(text("UPDATE site_updates SET last_error='Refresh failed; will retry',queued_at=:retry WHERE url=:url AND queued_at=:queued_at"), {**job, "retry": (datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
 
@@ -469,7 +496,7 @@ def process_site_updates():
 @app.get('/api/v1/watch/{id}')
 def public_watch(id: str):
     sources = playback(id)
-    return {'item_id': id, 'sources': [{k:s[k] for k in ('id','label','provider','transport')} for s in sources]}
+    return {'item_id': id, 'sources': [{**{k:s[k] for k in ('id','label','provider','transport')}, 'embed_url':s['url'] if s['transport']=='embed' else None} for s in sources]}
 
 @app.post('/api/v1/watch/{id}/resolve')
 def public_watch_resolve(id: str, source_id: str):
@@ -478,3 +505,52 @@ def public_watch_resolve(id: str, source_id: str):
     return {'item_id':id, 'source_id':source_id, 'sources':result['sources'],
             'status':'ready' if result['sources'] else 'unavailable',
             'message':None if result['sources'] else 'لم يتوفر رابط مباشر صالح للمشغّل الداخلي من هذا السيرفر'}
+
+
+def hide_site_page(url):
+    with engine.begin() as c:
+        c.execute(text('INSERT INTO site_visibility (url,visible) VALUES (:url,0) ON CONFLICT(url) DO UPDATE SET visible=0'), {'url': url})
+        c.execute(text("DELETE FROM sources WHERE managed_by='faselhd.courses' AND item_id IN (SELECT id FROM titles WHERE source_url=:url UNION SELECT id FROM episodes WHERE source_url=:url)"), {'url': url})
+
+def page_removed(error):
+    return isinstance(error, HTTPException) and error.detail in ('Reference site returned HTTP 404','Reference site returned HTTP 410')
+
+def scan_site_changes():
+    from datetime import datetime, timezone
+    import httpx
+    import xml.etree.ElementTree as ET
+    from reference import BASE, NS, get, valid_url
+    now = datetime.now(timezone.utc)
+    last = rows('SELECT last_scan FROM site_scan_state WHERE id=1')
+    if last and (now-datetime.fromisoformat(last[0]['last_scan'])).total_seconds()<300:
+        return
+    known_items = {r['source_url'] for r in rows('SELECT source_url FROM titles UNION SELECT source_url FROM episodes') if r['source_url']}
+    maps = {r['url']:r['modified'] for r in rows('SELECT * FROM site_maps')}
+    versions = {r['url']:r for r in rows('SELECT * FROM site_versions')}
+    with httpx.Client(timeout=25, follow_redirects=False) as client:
+        index = ET.fromstring(get(client, BASE+'sitemap_index.xml'))
+        for node in index.findall('s:sitemap', NS):
+            map_url=node.findtext('s:loc',namespaces=NS)
+            modified=node.findtext('s:lastmod',default='',namespaces=NS)
+            if not map_url or not any('/fho_'+kind+'-sitemap' in map_url for kind in ('movie','series','episode')):
+                continue
+            if map_url in maps and maps[map_url]==modified:
+                continue
+            page=ET.fromstring(get(client,map_url)); current=set()
+            with engine.begin() as c:
+                for entry in page.findall('s:url',NS):
+                    url=entry.findtext('s:loc',namespaces=NS)
+                    stamp=entry.findtext('s:lastmod',default='',namespaces=NS)
+                    if not url or not any(valid_url(url,k) for k in ('movies','series','episode')):
+                        continue
+                    current.add(url)
+                    old=versions.get(url)
+                    if (old and old['modified']!=stamp) or (not old and url not in known_items):
+                        c.execute(text('INSERT INTO site_updates (url,queued_at,last_error) VALUES (:url,:now,NULL) ON CONFLICT(url) DO UPDATE SET queued_at=excluded.queued_at,last_error=NULL'), {'url':url,'now':now.isoformat()})
+                    c.execute(text('INSERT INTO site_versions (url,sitemap,modified) VALUES (:url,:map,:modified) ON CONFLICT(url) DO UPDATE SET sitemap=excluded.sitemap,modified=excluded.modified'), {'url':url,'map':map_url,'modified':stamp})
+                for url,old in versions.items():
+                    if old['sitemap']==map_url and url not in current:
+                        c.execute(text('INSERT INTO site_updates (url,queued_at,last_error) VALUES (:url,:now,NULL) ON CONFLICT(url) DO UPDATE SET queued_at=excluded.queued_at,last_error=NULL'), {'url':url,'now':now.isoformat()})
+                c.execute(text('INSERT INTO site_maps (url,modified) VALUES (:url,:modified) ON CONFLICT(url) DO UPDATE SET modified=excluded.modified'), {'url':map_url,'modified':modified})
+    with engine.begin() as c:
+        c.execute(text('INSERT INTO site_scan_state (id,last_scan) VALUES (1,:now) ON CONFLICT(id) DO UPDATE SET last_scan=excluded.last_scan'), {'now':now.isoformat()})

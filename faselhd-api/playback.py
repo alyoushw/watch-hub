@@ -147,5 +147,7 @@ def media_info(url, referer):
                     if urlparse(child_url).scheme == 'https':
                         variants.append({'url':child_url, 'height':int(resolution.group(2)) if resolution else None,
                                          'quality':resolution.group(2)+'p' if resolution else None})
-        return {'transport':'hls','mime_type':'application/x-mpegURL','quality':None, 'variants':variants}
+        # Keep external audio groups attached to their master playlist.
+        external_audio = any(line.startswith('#EXT-X-STREAM-INF:') and 'AUDIO=' in line for line in lines)
+        return {'transport':'hls','mime_type':'application/x-mpegURL','quality':'متعدد' if external_audio else None, 'variants':[] if external_audio else variants}
     return None
