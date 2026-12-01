@@ -39,7 +39,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
@@ -213,12 +216,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 composable(NextTab.MORE.route) { MoreScreen(nav) }
                 composable("anime") { AnimeHub(nav) }
                 composable("schedule") { ScheduleScreen(nav) }
-                composable("matches") {
-                    Column(Modifier.fillMaxSize()) {
-                        BackTitle("المباريات") { nav.popBackStack() }
-                        MatchesScreen(onOpenMatchSettings = { nav.navigate("settings") })
-                    }
-                }
+                composable("matches") { SportsHub(onOpenMatchSettings = { nav.navigate("settings") }) }
                 composable("live") {
                     androidx.activity.compose.BackHandler { nav.popBackStack() }
                     Column(Modifier.fillMaxSize().then(if (tv) Modifier else Modifier.statusBarsPadding())) {
