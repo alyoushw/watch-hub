@@ -47,6 +47,9 @@ def inspect_source():
                 result["pages"].append(page)
                 print("SOURCE_ACCESS " + json.dumps(page, ensure_ascii=False), flush=True)
                 if challenge or (path == "/" and response.status_code != 200):
+                    result["ready_for_adapter"] = False
+                    result["blocked_path"] = path
+                    result["blocked_status"] = response.status_code
                     # Do not retry protected pages or change request identity.
                     break
     except Exception as error:
