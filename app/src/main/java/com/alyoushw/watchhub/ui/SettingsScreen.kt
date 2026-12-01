@@ -178,6 +178,7 @@ private fun SettingsHome(onOpen: (SettingsPage) -> Unit, onOpenHistory: () -> Un
     val mode by s.themeMode.collectAsStateWithLifecycle()
     val youtube by s.youtubeEnabled.collectAsStateWithLifecycle()
     val subs by s.subscriptionsTab.collectAsStateWithLifecycle()
+    val lodynet by s.lodynetEnabled.collectAsStateWithLifecycle()
     val claudeKey by s.claudeKey.collectAsStateWithLifecycle()
     val useClaude by s.useClaude.collectAsStateWithLifecycle()
     val kora by s.koraUrl.collectAsStateWithLifecycle()
@@ -194,6 +195,7 @@ private fun SettingsHome(onOpen: (SettingsPage) -> Unit, onOpenHistory: () -> Un
         if (isTv()) SettingsRow("📺", "متابعة المشاهدة على التلفزيون", if (watchNext) "مفعّلة" else "مطفية") { onOpen(SettingsPage.TV_ROW) }
         SettingsRow("🎨", "المظهر", when (mode) { "light" -> "فاتح"; "dark" -> "داكن"; else -> "حسب الجهاز" }) { onOpen(SettingsPage.APPEARANCE) }
         SettingsRow("📅", "اشتراكاتي", if (subs) "ظاهر في الشريط" else "مخفي") { onOpen(SettingsPage.YOUTUBE) }
+        SettingsRow("🎞️", "لودي نت (تجريبي)", if (lodynet) "مفعّل · مصدر إضافي للأعمال الهندية والآسيوية والتركية" else "مطفي · اضغط للتفعيل") { s.setLodynetEnabled(!lodynet) }
         SettingsRow("⬆️", "التحديثات وعن التطبيق", "النسخة ${com.alyoushw.watchhub.BuildConfig.VERSION_NAME}") { onOpen(SettingsPage.ABOUT) }
     }
     SettingsGroup {

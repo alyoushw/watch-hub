@@ -363,7 +363,12 @@ class DetailViewModel(
                 coroutineScope {
                     val ar = async { container.api.details(type, id) }
                     val en = async { runCatching { container.api.englishDetails(type, id) }.getOrNull() }
-                    val info = DetailInfo.from(type, ar.await(), en.await(), container.settings.region.value)
+                    var info = DetailInfo.from(type, ar.await(), en.await(), container.settings.region.value)
+                    // A title only in Korean / Japanese / Chinese: show its Arabic form first (the original stays under it).
+                    if (com.alyoushw.watchhub.data.ArabicTranslator.isForeignScript(info.title) && info.searchTitle.isNotBlank() && info.searchTitle != info.title) {
+                        kotlinx.coroutines.withTimeoutOrNull(3000) { com.alyoushw.watchhub.data.ArabicTranslator.translate(info.searchTitle) }
+                            ?.takeIf { it.isNotBlank() }?.let { info = info.copy(title = it) }
+                    }
                     // Keep the saved copy fresh (new episodes, providers) whenever it is opened.
                     val saved = container.store.data.value.watchlist.firstOrNull { it.key == key }
                     if (saved != null) container.store.upsertWatch(info.toWatchItem(saved, links))
@@ -556,6 +561,7 @@ private fun DetailContent(
                     listOf("tuktuk" to "تشغيل TukTuk", "moviz-time" to "تشغيل Moviz Time", "topcinema" to "تشغيل TopCinema", "egybest" to "تشغيل EgyBest").forEach { (id, label) ->
                         SourceWatchButton(info.sourceLookup().copy(providerId = id), onOpenSources, Modifier.fillMaxWidth(), label = label)
                     }
+                    LodyNetWatchButton(info, onOpenSources)
                 }
             } }
 
@@ -1228,4 +1234,26 @@ private fun ProviderLine(provider: ProviderDto, onClick: () -> Unit) {
         Text(provider.name, modifier = Modifier.weight(1f))
         Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
     }
+}
+
+
+/** «تشغيل لودي نت»: only for Indian / Asian / Turkish works; shown when the site really has this title, and says why when it does not. */
+@Composable
+private fun LodyNetWatchButton(info: DetailInfo, onOpenSources: (SourceLookup) -> Unit) {
+    val settings = appContainer().settings
+    val enabled by settings.lodynetEnabled.collectAsStateWithLifecycle()
+    if (!com.alyoushw.watchhub.data.LodyNetSourceProvider.covers(info.originalLanguage, info.countries)) return
+    if (!enabled) {
+        Text("لودي نت مطفي: فعّله من الإعدادات ← «لودي نت (تجريبي)»", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    val lookup = remember(info.id, info.type) { info.sourceLookup().copy(providerId = "lodynet") }
+    var reason by remember(info.id, info.type) { mutableStateOf<String?>("جاري البحث في لودي نت…") }
+    var done by remember(info.id, info.type) { mutableStateOf(false) }
+    LaunchedEffect(info.id, info.type) {
+        reason = com.alyoushw.watchhub.data.LodyNetSourceProvider().unavailableReason(lookup.query)
+        done = true
+    }
+    if (done && reason == null) SourceWatchButton(lookup, onOpenSources, Modifier.fillMaxWidth(), label = "تشغيل لودي نت")
+    else reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
 }

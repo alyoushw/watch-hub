@@ -447,6 +447,7 @@ class PlayerActivity : ComponentActivity() {
                         "moviz-time" -> container.movizTimeSources
                         "topcinema" -> container.topCinemaSources
                         "egybest" -> container.egyBestSources
+                        "lodynet" -> container.lodyNetSources
                         else -> container.watchSources
                     }
                     val resolved = repository.resolve(sourceRef, container.playbackEngines) { progress ->
@@ -475,6 +476,11 @@ class PlayerActivity : ComponentActivity() {
                         mimeType = mime, httpHeaders = resolved.variant.httpHeaders) }
                     session.sourceQualities = resolved.source.variants.map { it.id to it.label }
                     session.sourceQuality = resolved.variant.id
+                    // A resolution entry of an adaptive stream (id ends «-h720») plays that resolution; every other entry is unconstrained («تلقائي»).
+                    val cap = Regex("-h(\\d{3,4})$").find(resolved.variant.id)?.groupValues?.get(1)?.toIntOrNull()
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().apply {
+                        if (cap != null) setMaxVideoSize(Int.MAX_VALUE, cap).setMinVideoSize(0, cap) else clearVideoSizeConstraints()
+                    }.build()
                     urlIndex = 0
                     setResolvedMedia(startAt)
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }

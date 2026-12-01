@@ -112,6 +112,9 @@ data class AiredEpisodeDto(
     @SerialName("episode_number") val episodeNumber: Int = 0,
     val name: String? = null,
     @SerialName("air_date") val airDate: String? = null,
+    @SerialName("still_path") val stillPath: String? = null,
+    val overview: String? = null,
+    val runtime: Int? = null,
 )
 @Serializable
 data class SeasonEpisodesDto(val episodes: List<AiredEpisodeDto> = emptyList())

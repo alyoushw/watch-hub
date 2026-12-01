@@ -44,6 +44,7 @@ class AppContainer(context: Context) {
     val movizTimeSources = com.alyoushw.watchhub.data.WatchSources({ listOf(com.alyoushw.watchhub.data.MovizTimeSourceProvider()) })
     val topCinemaSources = com.alyoushw.watchhub.data.WatchSources({ listOf(com.alyoushw.watchhub.data.TopCinemaSourceProvider()) })
     val egyBestSources = com.alyoushw.watchhub.data.WatchSources({ listOf(com.alyoushw.watchhub.data.EgyBestSourceProvider()) })
+    val lodyNetSources = com.alyoushw.watchhub.data.WatchSources({ if (settings.lodynetEnabled.value) listOf(com.alyoushw.watchhub.data.LodyNetSourceProvider()) else emptyList() })
     val watchSources = com.alyoushw.watchhub.data.WatchSources({
         listOf(com.alyoushw.watchhub.data.OpenFilmSourceProvider(), com.alyoushw.watchhub.data.ArchiveSourceProvider()) +
             // Torrent sources are off in the slim build (no torrent engine inside); see archive/removed-features/README.md.
@@ -120,6 +121,7 @@ class WatchHubApp : Application() {
         super.onCreate()
         // The clips and summaries found for matches are kept on the device from the start (before any match page opens).
         com.alyoushw.watchhub.data.MatchVideoStore.init(this)
+        com.alyoushw.watchhub.data.ArabicTranslator.init(this)
         // The slim build has no torrents or translation: free what they left on the phone (torrent pieces, language packs,
         // the trial goal recordings), once and quietly.
         Thread {

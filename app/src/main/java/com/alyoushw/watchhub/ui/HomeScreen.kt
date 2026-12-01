@@ -406,6 +406,7 @@ fun HomeScreen(
     onOpenXtreamSeries: (String) -> Unit = {},
     onOpenAnime: (AnimeLookup) -> Unit = {},
     onLiveChange: (Boolean) -> Unit = {},
+    onOpenEpisode: ((com.alyoushw.watchhub.data.WatchEntry) -> Unit)? = null,
 ) {
     val container = appContainer()
     val vm: HomeViewModel = viewModel { HomeViewModel(container) }
@@ -512,7 +513,7 @@ fun HomeScreen(
                 // "تابع المشاهدة" never waits for (or depends on) the TMDB rows.
                 ContinueWatchingRow(onOpenXtreamSeries, continueKinds, onOpenTitle = onOpen, onOpenLive = { live = true },
                     onOpenAnime = { onOpenAnime(it.animeLookup()) },
-                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null })
+                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null }, onOpenEpisode = onOpenEpisode)
                 MessageBox(
                     title = "خدمة المحتوى غير متاحة",
                     body = "تعذر تهيئة بيانات المحتوى في هذه النسخة. ثبّت آخر تحديث للتطبيق.",
@@ -523,7 +524,7 @@ fun HomeScreen(
                 header()
                 ContinueWatchingRow(onOpenXtreamSeries, continueKinds, onOpenTitle = onOpen, onOpenLive = { live = true },
                     onOpenAnime = { onOpenAnime(it.animeLookup()) },
-                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null })
+                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null }, onOpenEpisode = onOpenEpisode)
                 CenteredLoading()
             }
 
@@ -531,7 +532,7 @@ fun HomeScreen(
                 header()
                 ContinueWatchingRow(onOpenXtreamSeries, continueKinds, onOpenTitle = onOpen, onOpenLive = { live = true },
                     onOpenAnime = { onOpenAnime(it.animeLookup()) },
-                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null })
+                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null }, onOpenEpisode = onOpenEpisode)
                 MessageBox(vm.error.orEmpty(), actionLabel = "حاول مرة ثانية", onAction = vm::refresh)
             }
 
@@ -564,7 +565,7 @@ fun HomeScreen(
                     }
                     item(key = "continue") { ContinueWatchingRow(onOpenXtreamSeries, continueKinds, onOpenTitle = onOpen, onOpenLive = { live = true },
                     onOpenAnime = { onOpenAnime(it.animeLookup()) },
-                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null }) }
+                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null }, onOpenEpisode = onOpenEpisode) }
                     item(key = "foryou") { ForYouRow(vm.type, onOpen) }
                     if (vm.type == MediaType.ANIME) {
                         item(key = "animeify-latest") {

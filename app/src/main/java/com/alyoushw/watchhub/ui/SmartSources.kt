@@ -79,11 +79,12 @@ fun SourceWatchScreen(
     var tukEpisode by remember { mutableStateOf<com.alyoushw.watchhub.data.SourceQuery?>(null) }
     val container = appContainer()
     val context = LocalContext.current
-    val website = when (lookup.providerId) { "moviz-time" -> "Moviz Time"; "topcinema" -> "TopCinema"; "egybest" -> "EgyBest"; "tuktuk" -> "TukTuk"; else -> null }
+    val website = when (lookup.providerId) { "moviz-time" -> "Moviz Time"; "topcinema" -> "TopCinema"; "egybest" -> "EgyBest"; "lodynet" -> "لودي نت"; "tuktuk" -> "TukTuk"; else -> null }
     val repository = sources ?: when (lookup.providerId) {
         "moviz-time" -> container.movizTimeSources
         "topcinema" -> container.topCinemaSources
         "egybest" -> container.egyBestSources
+        "lodynet" -> container.lodyNetSources
         else -> container.watchSources
     }
     val catalogue by container.settings.sourceCatalogue.collectAsStateWithLifecycle()
