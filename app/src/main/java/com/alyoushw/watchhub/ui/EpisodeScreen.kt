@@ -257,6 +257,7 @@ fun EpisodeScreen(
         },
     ) { pad ->
         val list = rememberLazyListState()
+        val wideLayout = isTv() || isWideShort()
         LazyColumn(Modifier.fillMaxSize().padding(pad).tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val previewC: @Composable () -> Unit = {
                 val shape = RoundedCornerShape(16.dp)
@@ -342,7 +343,7 @@ fun EpisodeScreen(
                     Text("المصدر: ${chosenLabel ?: "اختر المصدر"}  ▾", fontWeight = FontWeight.Bold)
                 }
             }
-            if (isTv() || isWideShort()) {
+            if (wideLayout) {
                 // TV / wide screen: a small preview on the left, the info and buttons beside it on the right.
                 item(key = "wide") {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
