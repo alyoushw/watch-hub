@@ -962,6 +962,7 @@ private fun AnimeHub(nav: NavHostController) {
         gTabs = null; gTab = 0
         genre?.let { k -> Genres.byKey(k)?.let { g -> gTabs = LinkSources.tabs(container.api, ContentLink(ContentLink.GENRE, g.key, g.label, preferAnime = true)) } }
     }
+    val tvGrid = isTv()
     val gList = gTabs?.getOrNull(gTab.coerceAtLeast(0))?.let { lists.discover(LinkSources.source(it, 0)) }
     LazyColumn(Modifier.fillMaxSize().tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item {
@@ -976,10 +977,10 @@ private fun AnimeHub(nav: NavHostController) {
             val t = gTabs.orEmpty()
             if (t.size > 1) item { PillRow(t.map { it.label }, gTab.coerceIn(0, t.lastIndex)) { gTab = it } }
             val shown = gList?.items.orEmpty()
-            val perRow = if (isTv()) 6 else 3
+            val perRow = if (tvGrid) 6 else 3
             items(shown.chunked(perRow), key = { row -> row.first().let { "${it.mediaType}:${it.id}" } }) { row ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    row.forEach { item -> PosterCard(item, width = if (isTv()) 128.dp else 104.dp) { nav.openTitle(item) } }
+                    row.forEach { item -> PosterCard(item, width = if (tvGrid) 128.dp else 104.dp) { nav.openTitle(item) } }
                 }
             }
             item {
