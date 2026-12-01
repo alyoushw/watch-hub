@@ -729,21 +729,62 @@ fun XtreamWatchButton(
     }
 
     if (chooseVersion) {
+        // Source first: the accounts as tiles, then only that account's versions, then one play button.
+        val byAccount = remember(matches) { matches.groupBy { it.account.id } }
+        var pickedAccount by remember(matches) { mutableStateOf(matches.firstOrNull()?.account?.id) }
+        val versions = byAccount[pickedAccount].orEmpty()
+        var pickedKey by remember(pickedAccount, matches) { mutableStateOf(versions.firstOrNull()?.let { "${it.account.id}:${it.item.id}" }) }
+        val chosen = versions.firstOrNull { "${it.account.id}:${it.item.id}" == pickedKey } ?: versions.firstOrNull()
         val firstFocus = remember { FocusRequester() }
         LaunchedEffect(Unit) { withFrameNanos { }; runCatching { firstFocus.requestFocus() } }
         AlertDialog(
             onDismissRequest = { chooseVersion = false },
-            title = { Text("اختر النسخة (${matches.size})") },
+            title = { Text("اختر المصدر") },
             text = {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(matches, key = { _, choice -> "${choice.account.id}:${choice.item.id}" }) { index, choice ->
-                        OutlinedButton(onClick = { play(choice) },
-                            modifier = Modifier.fillMaxWidth().then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier).focusFrame()) {
-                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(choice.item.name, fontWeight = FontWeight.Bold)
-                                Text(listOfNotNull(choice.account.label, choice.category, choice.item.year).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            itemsIndexed(byAccount.entries.toList(), key = { _, e -> e.key }) { i, (id, list) ->
+                                val on = id == pickedAccount
+                                val shape = RoundedCornerShape(14.dp)
+                                Column(
+                                    Modifier.width(104.dp).then(if (i == 0) Modifier.focusRequester(firstFocus) else Modifier).focusFrame(shape).clip(shape)
+                                        .background(if (on) Gold else MaterialTheme.colorScheme.surfaceVariant)
+                                        .clickable { pickedAccount = id }.padding(horizontal = 6.dp, vertical = 12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(list.first().account.label, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface)
+                                    Text(if (list.size == 1) "نسخة" else "${list.size} نسخ", fontSize = 11.sp,
+                                        color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
+                        }
+                    }
+                    item { Text("النسخ", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    items(versions, key = { "${it.account.id}:${it.item.id}" }) { choice ->
+                        val key = "${choice.account.id}:${choice.item.id}"
+                        val on = key == pickedKey
+                        val shape = RoundedCornerShape(14.dp)
+                        Column(
+                            Modifier.fillMaxWidth().focusFrame(shape).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)
+                                .then(if (on) Modifier.border(2.dp, Gold, shape) else Modifier)
+                                .clickable { pickedKey = key }.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text((if (on) "✓  " else "") + choice.item.name, fontWeight = FontWeight.Bold, color = if (on) Gold else MaterialTheme.colorScheme.onSurface)
+                            val meta = listOfNotNull(choice.category, choice.item.year).joinToString(" · ")
+                            if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    item {
+                        Button(
+                            onClick = { chosen?.let { play(it) } }, enabled = chosen != null,
+                            colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).focusFrame(),
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Text("  تشغيل من ${chosen?.account?.label ?: ""}", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
