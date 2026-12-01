@@ -244,6 +244,14 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 composable("xtream/series/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { e ->
                     XtreamSeriesScreen(seriesId = e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() })
                 }
+                composable("episode/{key}", arguments = listOf(navArgument("key") { type = NavType.StringType })) { e ->
+                    EpisodeScreen(
+                        entryKey = e.arguments?.getString("key").orEmpty(),
+                        onBack = { nav.popBackStack() },
+                        onOpenTitle = { t, i -> nav.openDetail(t, i) },
+                        onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                    )
+                }
                 composable("browse") { BrowseScreen(onBack = { nav.popBackStack() }, onOpen = { t, i -> nav.openDetail(t, i) }) }
                 composable("person/{id}", arguments = listOf(navArgument("id") { type = NavType.IntType })) { e ->
                     PersonScreen(id = e.arguments?.getInt("id") ?: 0, onBack = { nav.popBackStack() }, onOpen = { t, i -> nav.openDetail(t, i) })
@@ -264,7 +272,21 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 ) { e ->
                     val type = MediaType.fromPath(e.arguments?.getString("type")) ?: MediaType.MOVIE
                     val id = e.arguments?.getInt("id") ?: 0
-                    if (type == MediaType.ANIME) {
+                    var animeFallback by remember(id) { mutableStateOf(false) }
+                    val animeContainer = appContainer()
+                    if (type == MediaType.ANIME) LaunchedEffect(id) {
+                        val anime = runCatching { animeContainer.jikan.anime(id) }.getOrNull()
+                        val hit = anime?.let { a ->
+                            findAnimeOnTmdb(animeContainer.api, a.titleEnglish ?: a.title, movie = a.type == "Movie")
+                                ?: findAnimeOnTmdb(animeContainer.api, a.title, movie = a.type == "Movie")
+                        }
+                        if (hit != null) nav.navigate("detail/${(if (anime.type == "Movie") MediaType.MOVIE else MediaType.TV).path}/${hit.id}") {
+                            popUpTo("detail/{type}/{id}") { inclusive = true }
+                        } else animeFallback = true
+                    }
+                    if (type == MediaType.ANIME && !animeFallback) {
+                        CenteredLoading()
+                    } else if (type == MediaType.ANIME) {
                         AnimeDetailScreen(
                             onOpenSources = { l -> nav.navigate(l.route()) },
                             onOpenAnime = { l -> nav.navigate(l.route()) },
@@ -549,6 +571,16 @@ private fun NextHome(nav: NavHostController) {
             if (vm.trending.isNotEmpty()) HeroCarousel(items = vm.trending, header = header, onOpen = { nav.openTitle(it) })
             else Column { header(); if (vm.loading) Skeleton(Modifier.fillMaxWidth().height(210.dp).padding(horizontal = WhDimens.gutter)) }
         }
+        item(key = "continue") {
+            ContinueWatchingRow(
+                onOpenSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                kinds = setOf(WatchEntry.EPISODE, WatchEntry.MOVIE, WatchEntry.ANIME),
+                onOpenTitle = { t, i -> nav.openDetail(t, i) },
+                onOpenLive = { nav.navigate("live") },
+                onOpenAnime = { nav.navigate(it.animeLookup().route()) },
+                onOpenEpisode = { e -> nav.navigate("episode/" + Uri.encode(e.key)) },
+            )
+        }
         item(key = "matches") { MatchesStrip(nav) }
         item(key = "tiles") {
             val tiles = buildList {
@@ -570,15 +602,6 @@ private fun NextHome(nav: NavHostController) {
                     }
                 }
             }
-        }
-        item(key = "continue") {
-            ContinueWatchingRow(
-                onOpenSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
-                kinds = setOf(WatchEntry.EPISODE, WatchEntry.MOVIE, WatchEntry.ANIME),
-                onOpenTitle = { t, i -> nav.openDetail(t, i) },
-                onOpenLive = { nav.navigate("live") },
-                onOpenAnime = { nav.navigate(it.animeLookup().route()) },
-            )
         }
         if (vm.trending.isNotEmpty()) item(key = "top10") {
             TitleRow(title = "الأكثر مشاهدة هذا الأسبوع", items = vm.trending, ranked = true, onOpen = { nav.openTitle(it) })
