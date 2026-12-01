@@ -1,3 +1,5 @@
+> **Publisher corrected:** the active migration target is `https://web12112x.faselhdx.buzz/`. The old `faselhd.courses` data is archived and disabled during validation. See `SOURCE-MIGRATION.md`; earlier counts below describe the rejected publisher, not the corrected site.
+
 # FaselHD API — independent catalog
 
 This project lives only on branch `faselhd-api`, under `faselhd-api/`.

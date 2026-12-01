@@ -6,6 +6,7 @@ from pydantic import BaseModel, HttpUrl, Field, field_validator
 from sqlalchemy import create_engine, text, inspect
 from contextlib import asynccontextmanager
 import threading
+from source_access import SOURCE_BASE, inspect_source
 from catalog import ImportBatch, TMDBImport, tmdb, tmdb_batch, scheduler, lock
 
 url = os.getenv("DATABASE_URL", "sqlite:///catalog.db")
@@ -30,6 +31,7 @@ async def lifespan(app):
         c.execute(text('CREATE TABLE IF NOT EXISTS site_maps (url TEXT PRIMARY KEY, modified TEXT NOT NULL)'))
         c.execute(text('CREATE TABLE IF NOT EXISTS site_versions (url TEXT PRIMARY KEY, sitemap TEXT NOT NULL, modified TEXT NOT NULL)'))
         c.execute(text('CREATE TABLE IF NOT EXISTS site_scan_state (id INTEGER PRIMARY KEY, last_scan TEXT NOT NULL)'))
+        c.execute(text('CREATE TABLE IF NOT EXISTS source_validation (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)'))
         source_columns = {column['name'] for column in inspect(c).get_columns('sources')}
         for name in ('transport', 'provider', 'label', 'referer', 'managed_by'):
             if name not in source_columns:
@@ -43,12 +45,14 @@ async def lifespan(app):
     stop = threading.Event()
     worker = threading.Thread(target=scheduler, args=(stop, refresh_catalog, refresh_due, process_site_updates), daemon=True)
     worker.start()
+    if os.getenv('SOURCE_PROBE_ENABLED') == 'true':
+        threading.Thread(target=validate_replacement_source, daemon=True).start()
     yield
     stop.set()
     worker.join(timeout=1)
     if not worker.is_alive():
         engine.dispose()
-app = FastAPI(title="Independent media catalog", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="Independent media catalog", version="0.6.0", lifespan=lifespan)
 def admin(x_api_key: str = Header(default="")):
     key = os.getenv("ADMIN_API_KEY")
     if not key or not secrets.compare_digest(key, x_api_key): raise HTTPException(401)
@@ -100,6 +104,8 @@ def health():
     rows("SELECT 1")
     persistent = engine.dialect.name == "postgresql" or os.getenv("PERSISTENT_STORAGE") == "true"
     return {"status":"ok", "database":engine.dialect.name, "persistent":persistent,
+            "configured_source":SOURCE_BASE, "source_migration_pending":migration_pending(),
+            "source_validation":source_access_status(),
             "tmdb_configured":bool(os.getenv("TMDB_ACCESS_TOKEN") or os.getenv("TMDB_API_KEY")),
             "site_change_scan_seconds":300,
             "auto_refresh_seconds":os.getenv("SYNC_INTERVAL_SECONDS", "21600"),
@@ -107,6 +113,7 @@ def health():
             "reference_sync_enabled":os.getenv("REFERENCE_SYNC_ENABLED") == "true"}
 @app.get("/api/v1/titles")
 def titles(kind: Literal["movie","series"] | None = None, q: str = "", limit: int = Query(50,ge=1,le=100), offset: int = Query(0,ge=0)):
+    require_active_catalog()
     condition = "kind=:kind AND " if kind else ""
     return rows("SELECT * FROM titles WHERE " + condition + "NOT EXISTS (SELECT 1 FROM site_visibility v WHERE v.url=titles.source_url AND v.visible=0) AND LOWER(title) LIKE LOWER(:q) ORDER BY id LIMIT :lim OFFSET :off", {"kind":kind,"q":"%"+q+"%","lim":limit,"off":offset})
 @app.get("/api/v1/series/{id}/episodes")
@@ -171,10 +178,15 @@ def stats():
     counts['embed_sources'] = rows("SELECT COUNT(*) AS count FROM sources WHERE transport='embed'")[0]['count']
     counts['direct_sources'] = rows("SELECT COUNT(*) AS count FROM sources WHERE transport IN ('video','hls')")[0]['count']
     counts['playback_pages_checked'] = rows('SELECT COUNT(*) AS count FROM playback_pages')[0]['count']
+    if migration_pending():
+        return {"status":"source_migration_pending","source":SOURCE_BASE,
+                **{k:0 for k in counts}, "legacy_archive_counts":counts,
+                "legacy_archive_source":"https://faselhd.courses/"}
     return counts
 
 @app.get('/api/v1/titles/{id}')
 def title_detail(id: str):
+    require_active_catalog()
     found = rows('SELECT * FROM titles WHERE id=:id', {'id': id})
     if not found or rows('SELECT url FROM site_visibility WHERE url=:url AND visible=0', {'url':found[0]['source_url']}):
         raise HTTPException(404, 'Title not found')
@@ -268,6 +280,8 @@ def tmdb_import(item: TMDBImport):
 
 
 def refresh_catalog():
+    if migration_pending():
+        return {'status': 'source_migration_pending', 'source': SOURCE_BASE}
     from datetime import datetime, timezone
     if not lock.acquire(blocking=False):
         raise HTTPException(409, 'Refresh already running')
@@ -293,6 +307,7 @@ def sync():
 
 
 def reference_sync_unlocked(limit):
+    require_active_catalog()
     from datetime import datetime, timezone
     import httpx
     from reference import catalog_urls, get, parse_page
@@ -364,6 +379,7 @@ def refresh_due():
 playback_lock = threading.Lock()
 
 def playback_item(id):
+    require_active_catalog()
     found = rows("SELECT id,source_url FROM titles WHERE id=:id AND kind='movie' UNION ALL SELECT id,source_url FROM episodes WHERE id=:id", {'id': id})
     if not found:
         raise HTTPException(404, 'Movie or episode not found')
@@ -406,6 +422,7 @@ def refresh_playback_item(item, client=None):
     return len(records)
 
 def sync_playback_unlocked(limit):
+    require_active_catalog()
     import httpx
     from concurrent.futures import ThreadPoolExecutor
     from datetime import datetime, timezone
@@ -437,6 +454,7 @@ class SiteUpdate(BaseModel):
 
 @app.post('/api/v1/admin/site-update', dependencies=[Depends(admin)])
 def site_update(event: SiteUpdate):
+    require_active_catalog()
     from reference import valid_url
     url = str(event.url)
     if not any(valid_url(url, section) for section in ('movies','series','episode')):
@@ -450,6 +468,8 @@ def queue_site_update(url):
         c.execute(text('INSERT INTO site_updates (url,queued_at,last_error) VALUES (:url,:now,NULL) ON CONFLICT(url) DO UPDATE SET queued_at=excluded.queued_at,last_error=NULL'), {'url': url, 'now': datetime.now(timezone.utc).isoformat()})
 
 def process_site_updates():
+    if migration_pending():
+        return
     if os.getenv('REFERENCE_SYNC_ENABLED') == 'true':
         scan_site_changes()
     import httpx
@@ -554,3 +574,23 @@ def scan_site_changes():
                 c.execute(text('INSERT INTO site_maps (url,modified) VALUES (:url,:modified) ON CONFLICT(url) DO UPDATE SET modified=excluded.modified'), {'url':map_url,'modified':modified})
     with engine.begin() as c:
         c.execute(text('INSERT INTO site_scan_state (id,last_scan) VALUES (1,:now) ON CONFLICT(id) DO UPDATE SET last_scan=excluded.last_scan'), {'now':now.isoformat()})
+
+
+def migration_pending():
+    return os.getenv("SOURCE_MIGRATION_PENDING") == "true"
+
+def require_active_catalog():
+    if migration_pending():
+        raise HTTPException(503, "Publisher replacement in progress; previous publisher is disabled")
+
+def source_access_status():
+    import json
+    found = rows("SELECT payload FROM source_validation WHERE id=1")
+    return json.loads(found[0]["payload"]) if found else None
+
+def validate_replacement_source():
+    import json
+    result = inspect_source()
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO source_validation (id,payload) VALUES (1,:payload) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload"),
+                  {"payload":json.dumps(result, ensure_ascii=False)})
