@@ -258,7 +258,7 @@ fun EpisodeScreen(
     ) { pad ->
         val list = rememberLazyListState()
         LazyColumn(Modifier.fillMaxSize().padding(pad).tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            item(key = "preview") {
+            val previewC: @Composable () -> Unit = {
                 val shape = RoundedCornerShape(16.dp)
                 Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().aspectRatio(16f / 9f).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)
                     .focusFrame(shape).clickable { play() }, contentAlignment = Alignment.Center) {
@@ -270,7 +270,7 @@ fun EpisodeScreen(
                     ProgressStrip(entry, Modifier.align(Alignment.BottomCenter))
                 }
             }
-            item(key = "title") {
+            val titleC: @Composable () -> Unit = {
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(entry.title, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
                     val line = buildString {
@@ -285,7 +285,7 @@ fun EpisodeScreen(
                     current?.overview?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp)) }
                 }
             }
-            item(key = "actions") {
+            val actionsC: @Composable () -> Unit = {
                 Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = { play() }, modifier = Modifier.weight(1f).height(48.dp).focusFrame(),
@@ -322,7 +322,7 @@ fun EpisodeScreen(
                     }
                 }
             }
-            item(key = "links") {
+            val linksC: @Composable () -> Unit = {
                 Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     work?.let { (t, i) ->
                         OutlinedButton(onClick = { onOpenTitle(t, i) }, modifier = Modifier.weight(1f).focusFrame()) { Text(if (isSeries) "صفحة العمل" else "صفحة الفيلم") }
@@ -337,10 +337,27 @@ fun EpisodeScreen(
                     }
                 }
             }
-            if (isSeries) item(key = "source") {
+            val sourceC: @Composable () -> Unit = {
                 OutlinedButton(onClick = { picking = true }, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().focusFrame()) {
                     Text("المصدر: ${chosenLabel ?: "اختر المصدر"}  ▾", fontWeight = FontWeight.Bold)
                 }
+            }
+            if (isTv() || isWideShort()) {
+                // TV / wide screen: a small preview on the left, the info and buttons beside it on the right.
+                item(key = "wide") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1.3f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            titleC(); actionsC(); linksC(); if (isSeries) sourceC()
+                        }
+                        Box(Modifier.weight(1f)) { previewC() }
+                    }
+                }
+            } else {
+                item(key = "preview") { previewC() }
+                item(key = "title") { titleC() }
+                item(key = "actions") { actionsC() }
+                item(key = "links") { linksC() }
+                if (isSeries) item(key = "source") { sourceC() }
             }
             if (loading) item(key = "loading") { CenteredLoading() }
             if (isSeries && episodes.isNotEmpty()) {
