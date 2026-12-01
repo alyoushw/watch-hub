@@ -71,6 +71,30 @@ class LodyNetSourceProviderTest {
         assertFalse(LodyNetSourceProvider.movieMatches("مشاهدة فيلم الجريمة والدراما الكوري Hopeless 2023 مترجم", movie("Hope", 2023), listOf("Hope")))
     }
 
+    private fun hls(id: String) = SourceVariant(id, "x", "https://h/$id.m3u8", SourceTransport.HLS)
+    private fun mp4(id: String) = SourceVariant(id, "x", "https://h/$id.mp4", SourceTransport.MP4)
+
+    @Test fun adaptiveStreamGivesAutoAndEachResolution() {
+        val list = LodyNetSourceProvider.qualityVariants(hls("lody-1-0"), listOf(1080, 720))
+        assertEquals(listOf("تلقائي", "1080p", "720p"), list.map { it.label })
+        assertEquals(listOf("lody-1-0-a", "lody-1-0-h1080", "lody-1-0-h720"), list.map { it.id })
+        // one declared resolution is shown alone; a stream with none says so
+        assertEquals(listOf("800p"), LodyNetSourceProvider.qualityVariants(hls("a"), listOf(800)).map { it.label })
+        assertEquals(listOf("جودة واحدة"), LodyNetSourceProvider.qualityVariants(mp4("b"), emptyList()).map { it.label })
+        assertEquals(listOf("جودة واحدة"), LodyNetSourceProvider.qualityVariants(hls("c"), emptyList()).map { it.label })
+    }
+
+    @Test fun listIsNamedByQualityAndOrderedAutoFirst() {
+        val s1 = LodyNetSourceProvider.qualityVariants(hls("lody-1-0"), listOf(1080, 720, 360))
+        val s2 = LodyNetSourceProvider.qualityVariants(mp4("lody-2-0"), emptyList())
+        val s3 = LodyNetSourceProvider.qualityVariants(hls("lody-3-0"), listOf(1080, 720))
+        val out = LodyNetSourceProvider.arrange(listOf(s1, emptyList(), s2, s3))
+        assertEquals("تلقائي", out.first().label)
+        assertEquals("جودة واحدة", out.last().label)
+        // never a host / player name; the same quality from another working server is a fallback, numbered by working order
+        assertEquals(listOf("تلقائي", "تلقائي · سيرفر 3", "1080p", "1080p · سيرفر 3", "720p", "720p · سيرفر 3", "360p", "جودة واحدة"), out.map { it.label })
+    }
+
     @Test fun episodeNumberFromTitle() {
         assertEquals(35, LodyNetSourceProvider.episodeNumber("مسلسل أمنية حب الموسم الثاني مترجم الحلقة 35"))
         assertNull(LodyNetSourceProvider.episodeNumber("مسلسل أمنية حب مترجم"))

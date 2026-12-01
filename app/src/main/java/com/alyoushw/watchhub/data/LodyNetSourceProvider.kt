@@ -119,23 +119,31 @@ class LodyNetSourceProvider : WatchSourceProvider {
     private suspend fun resolve(doc: Document, base: HttpUrl, query: SourceQuery, targetId: String?): WatchSource? {
         val page = doc.location().toHttpUrlOrNull()?.takeIf { it.host == base.host } ?: return null
         val post = postId(doc) ?: return null
-        val servers = parseServers(doc.html())
+        val html = doc.html()
+        // ViD LO's address needs the page's signed token appended (the site's own player does exactly this).
+        val vidloToken = Regex("\"TokenVidlo\":\"([^\"]*)\"").find(html)?.groupValues?.get(1).orEmpty()
+        val wantedServer = targetId?.let { Regex("lody-(\\d+)-").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+        val servers = parseServers(html).filter { !it.encrypted && it.embedUrl != null && (wantedServer == null || it.id == wantedServer) }
+            .mapNotNull { s ->
+                val url = s.embedUrl!!.let { u -> if (u.toHttpUrlOrNull()?.host in VIDLO_HOSTS && vidloToken.startsWith("?")) u + vidloToken else u }
+                s.copy(embedUrl = url).takeIf { url.toHttpUrlOrNull()?.host in EMBED_HOSTS }
+            }
         val limit = Semaphore(3)
-        val variants = coroutineScope {
-            servers.withIndex().filter { (_, s) -> !s.encrypted && s.embedUrl != null && s.embedUrl.toHttpUrlOrNull()?.host in EMBED_HOSTS }
-                .map { (index, server) -> async {
-                    limit.withPermit {
-                        try {
-                            embeds.resolveEmbed(server.embedUrl!!, page.toString(), server.name, index.toString(), EMBED_HOSTS)
-                                .mapIndexed { n, variant -> variant.copy(id = "lody-${server.id}-$n") }
-                                .filter { targetId == null || it.id == targetId }
-                                .filter { probe.compatible(it) }
-                                .map { describe(it) }
-                        } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { emptyList() }
-                    }
-                } }.awaitAll().flatten().distinctBy { it.url }
+        // One list per server (in the page's order); a server whose video does not answer contributes nothing.
+        val perServer = coroutineScope {
+            servers.withIndex().map { (index, server) -> async {
+                limit.withPermit {
+                    try {
+                        embeds.resolveEmbed(server.embedUrl!!, page.toString(), server.name, index.toString(), EMBED_HOSTS)
+                            .mapIndexed { n, variant -> variant.copy(id = "lody-${server.id}-$n") }
+                            .filter { probe.compatible(it) }
+                            .flatMap { expand(it) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { emptyList() }
+                }
+            } }.awaitAll()
         }
+        val variants = arrange(perServer).filter { targetId == null || it.id == targetId }
         // Direct playback only: a page with no playable server is "no source", never a web page offered as a video.
         if (variants.isEmpty()) return null
         return WatchSource("lodynet-$post", "lodynet", "LodyNet", query, variants,
@@ -143,24 +151,19 @@ class LodyNetSourceProvider : WatchSourceProvider {
     }
 
     /**
-     * The label shows what the playlist really offers: an HLS master lists «تلقائي» and its resolutions (the player then applies the
-     * viewer's choice); one resolution is shown alone; a file with no declared quality says so instead of guessing from the title.
+     * What the stream really offers, named by quality: an HLS master with several resolutions gives «تلقائي» and one entry per
+     * resolution (the player caps the adaptive stream to the chosen one); one resolution is shown alone; a file with no declared
+     * quality says so instead of guessing from a title.
      */
-    private fun describe(variant: SourceVariant): SourceVariant {
-        val server = variant.label.substringBefore(" · ")
-        if (variant.transport != SourceTransport.HLS) return variant.copy(label = "$server · جودة واحدة (${variant.transport.name})")
+    private fun expand(variant: SourceVariant): List<SourceVariant> {
+        if (variant.transport != SourceTransport.HLS) return qualityVariants(variant, emptyList())
         val heights = try {
             val request = Request.Builder().url(variant.url).apply { variant.httpHeaders.forEach { (k, v) -> header(k, v) } }.build()
             SourceHttp.client.newCall(request).execute().use { r ->
                 if (!r.isSuccessful) emptyList() else hlsHeights(r.body?.source()?.let { s -> s.request(256 * 1024L); s.buffer.clone().readUtf8() }.orEmpty())
             }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
-        val label = when {
-            heights.size > 1 -> "$server · تلقائي (${heights.joinToString("، ") { "${it}p" }})"
-            heights.size == 1 -> "$server · ${heights.first()}p"
-            else -> "$server · HLS"
-        }
-        return variant.copy(label = label)
+        return qualityVariants(variant, heights)
     }
 
     private fun aliases(query: SourceQuery) = listOfNotNull(query.searchTitle, query.originalTitle)
@@ -219,7 +222,8 @@ class LodyNetSourceProvider : WatchSourceProvider {
         /** Only embed hosts the shared resolver reads (same set as EgyBest). */
         val EMBED_HOSTS = setOf("uqload.vc", "uqload.net", "www.mp4upload.com", "mp4upload.com", "vidspeed.org", "vidmoly.org", "1vid.xyz", "mp4plus.org",
             "forafile.com", "smoothpre.com", "minochinos.com", "stmruby.com", "streamruby.com", "hgcloud.to", "playmogo.com", "mixdrop.top", "mixdrop.ps",
-            "mixdrop.ag", "voe.sx")
+            "mixdrop.ag", "voe.sx", "www.vidlo.us", "vidlo.us")
+        private val VIDLO_HOSTS = setOf("www.vidlo.us", "vidlo.us")
 
         data class Server(val name: String, val id: Int, val encrypted: Boolean, val embedUrl: String?)
 
@@ -241,6 +245,31 @@ class LodyNetSourceProvider : WatchSourceProvider {
         /** The post number the page reports about itself (used to find it again later without storing a temporary link). */
         fun postId(doc: Document): String? = Regex("PostData\\s*=\\s*\\{.*?\\bID:\\s*(\\d{1,10})", RegexOption.DOT_MATCHES_ALL)
             .find(doc.html())?.groupValues?.get(1) ?: Regex("SeoData\\.Id\\s*=\\s*(\\d{1,10})").find(doc.html())?.groupValues?.get(1)
+
+        /** The entries one stream gives: «تلقائي» + each resolution (HLS with several), the one resolution, or an unlabeled single quality. */
+        fun qualityVariants(base: SourceVariant, heights: List<Int>): List<SourceVariant> = when {
+            base.transport == SourceTransport.HLS && heights.size > 1 ->
+                listOf(base.copy(id = base.id + "-a", label = AUTO)) + heights.map { base.copy(id = base.id + "-h$it", label = "${it}p") }
+            base.transport == SourceTransport.HLS && heights.size == 1 -> listOf(base.copy(label = "${heights[0]}p"))
+            else -> listOf(base.copy(label = SINGLE))
+        }
+
+        /**
+         * One list for the viewer, named by quality only (never by player / host): «تلقائي» first, then resolutions from the highest, then
+         * streams with no declared quality. The same quality from another working server follows as «… · سيرفر N» (N = the server's
+         * place among the working ones), so a failure can fall back to it.
+         */
+        fun arrange(perServer: List<List<SourceVariant>>): List<SourceVariant> {
+            val working = perServer.withIndex().filter { it.value.isNotEmpty() }
+            val all = working.flatMapIndexed { ordinal, (_, list) -> list.map { ordinal + 1 to it } }
+            fun rank(label: String) = when (label) { AUTO -> 100_000; SINGLE -> -1; else -> label.removeSuffix("p").toIntOrNull() ?: 0 }
+            val seen = HashSet<String>()
+            return all.sortedWith(compareByDescending<Pair<Int, SourceVariant>> { rank(it.second.label) }.thenBy { it.first })
+                .map { (n, v) -> if (seen.add(v.label)) v else v.copy(label = "${v.label} · سيرفر $n") }
+        }
+
+        const val AUTO = "تلقائي"
+        const val SINGLE = "جودة واحدة"
 
         /** Declared resolutions of an HLS master playlist, highest first (empty for a plain media playlist). */
         fun hlsHeights(text: String): List<Int> = Regex("#EXT-X-STREAM-INF:[^\\n]*RESOLUTION=\\d+x(\\d+)").findAll(text)
