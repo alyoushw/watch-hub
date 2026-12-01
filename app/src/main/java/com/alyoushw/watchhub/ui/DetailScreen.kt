@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AssistChip
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -544,28 +546,31 @@ private fun DetailContent(
             }
         }
 
-        item { Column(Modifier.padding(horizontal = 16.dp)) {
-            SourceWatchButton(info.sourceLookup().copy(providerId = "4u"), onOpenSources, Modifier.fillMaxWidth(), label = "4U")
-        } }
-
+        // One clean «مشاهدة» button: the sources (4U, TukTuk, Moviz, TopCinema, EgyBest, LodyNet) live in its picker, not on the page.
         if (!isAnime) {
             item { WatchButtons(info, links, subscribedKeys, onWatch) }
-
-            // The other web players stay folded under one button, below the main ways to watch.
-            item { Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                var more by rememberSaveable(info.id) { mutableStateOf(false) }
-                OutlinedButton(onClick = { more = !more }, modifier = Modifier.fillMaxWidth().height(44.dp).focusFrame()) {
-                    Text(if (more) "مصادر إضافية ▴" else "مصادر إضافية ▾", fontWeight = FontWeight.Bold)
-                }
-                if (more) {
-                    listOf("tuktuk" to "تشغيل TukTuk", "moviz-time" to "تشغيل Moviz Time", "topcinema" to "تشغيل TopCinema", "egybest" to "تشغيل EgyBest").forEach { (id, label) ->
-                        SourceWatchButton(info.sourceLookup().copy(providerId = id), onOpenSources, Modifier.fillMaxWidth(), label = label)
-                    }
-                    LodyNetWatchButton(info, onOpenSources)
-                }
-            } }
-
         }
+        item { Column(Modifier.padding(horizontal = 16.dp)) {
+            var picker by rememberSaveable(info.id) { mutableStateOf(false) }
+            Button(
+                onClick = { picker = true }, modifier = Modifier.fillMaxWidth().height(48.dp).focusFrame(),
+                colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
+            ) { Icon(Icons.Filled.PlayArrow, contentDescription = null); Text("  مشاهدة", fontWeight = FontWeight.Bold) }
+            if (picker) androidx.compose.material3.AlertDialog(
+                onDismissRequest = { picker = false },
+                title = { Text("اختر المصدر") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SourceWatchButton(info.sourceLookup().copy(providerId = "4u"), { picker = false; onOpenSources(it) }, Modifier.fillMaxWidth(), label = "4U")
+                        if (!isAnime) listOf("tuktuk" to "TukTuk", "moviz-time" to "Moviz Time", "topcinema" to "TopCinema", "egybest" to "EgyBest").forEach { (id, label) ->
+                            SourceWatchButton(info.sourceLookup().copy(providerId = id), { picker = false; onOpenSources(it) }, Modifier.fillMaxWidth(), label = label)
+                        }
+                        LodyNetWatchButton(info) { picker = false; onOpenSources(it) }
+                    }
+                },
+                confirmButton = { androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = { picker = false }) { Text("إغلاق") } },
+            )
+        } }
 
         if (isAnime) {
             item {
