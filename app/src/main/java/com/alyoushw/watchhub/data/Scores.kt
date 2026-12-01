@@ -3,6 +3,7 @@ package com.alyoushw.watchhub.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -123,6 +124,50 @@ object ScoresApi {
     )
 
     fun league(slug: String): LeagueInfo? = leagues.firstOrNull { it.slug == slug } ?: cups.firstOrNull { it.slug == slug }
+        ?: catalog.firstOrNull { it.slug == slug }?.let { LeagueInfo(it.slug, it.name, emptyList()) }
+
+    enum class Group(val label: String) {
+        LEAGUES("الدوريات"), CLUBS("بطولات الأندية القارية"), NATIONAL("المنتخبات"), CUPS("الكؤوس")
+    }
+
+    /** A competition worth showing in the sports section (ESPN's own slug, an Arabic name, its group and a card colour). */
+    data class Tournament(val slug: String, val name: String, val group: Group, val color: Long)
+
+    /**
+     * Every major competition, not only the leagues the app started with: the big leagues, the continental club cups, the national-team
+     * tournaments (World Cup, Euro, Asian Cup, Copa América, Africa Cup, Gold Cup, Gulf Cup, Nations League and the qualifiers) and the main
+     * cups. A competition with no match in the asked month simply gives an empty board.
+     */
+    val catalog: List<Tournament> = listOf(
+        Tournament("ksa.1", "الدوري السعودي", Group.LEAGUES, 0xFF0D5B2E), Tournament("eng.1", "الدوري الإنجليزي", Group.LEAGUES, 0xFF6A1B9A),
+        Tournament("esp.1", "الدوري الإسباني", Group.LEAGUES, 0xFFB3123A), Tournament("ita.1", "الدوري الإيطالي", Group.LEAGUES, 0xFF1565C0),
+        Tournament("ger.1", "الدوري الألماني", Group.LEAGUES, 0xFFB7791F), Tournament("fra.1", "الدوري الفرنسي", Group.LEAGUES, 0xFF1D3557),
+        Tournament("por.1", "الدوري البرتغالي", Group.LEAGUES, 0xFF11823B), Tournament("ned.1", "الدوري الهولندي", Group.LEAGUES, 0xFFE65100),
+        Tournament("tur.1", "الدوري التركي", Group.LEAGUES, 0xFFB71C1C), Tournament("sco.1", "الدوري الاسكتلندي", Group.LEAGUES, 0xFF0D47A1),
+        Tournament("eng.2", "تشامبيونشيب الإنجليزي", Group.LEAGUES, 0xFF4A148C), Tournament("bra.1", "الدوري البرازيلي", Group.LEAGUES, 0xFF2E7D32),
+        Tournament("usa.1", "الدوري الأمريكي", Group.LEAGUES, 0xFF1A237E), Tournament("mex.1", "الدوري المكسيكي", Group.LEAGUES, 0xFF1B5E20),
+        Tournament("uefa.champions", "دوري أبطال أوروبا", Group.CLUBS, 0xFF0B1C33), Tournament("uefa.europa", "الدوري الأوروبي", Group.CLUBS, 0xFFE65100),
+        Tournament("uefa.europa.conf", "دوري المؤتمر الأوروبي", Group.CLUBS, 0xFF1B5E20), Tournament("uefa.super_cup", "كأس السوبر الأوروبي", Group.CLUBS, 0xFF37474F),
+        Tournament("afc.champions", "دوري أبطال آسيا", Group.CLUBS, 0xFF0D5B2E), Tournament("afc.cup", "دوري أبطال آسيا 2", Group.CLUBS, 0xFF2E7D32),
+        Tournament("caf.champions", "دوري أبطال أفريقيا", Group.CLUBS, 0xFFB7791F), Tournament("conmebol.libertadores", "كوبا ليبرتادوريس", Group.CLUBS, 0xFF1A237E),
+        Tournament("conmebol.sudamericana", "كوبا سودأمريكانا", Group.CLUBS, 0xFF00695C), Tournament("concacaf.champions", "دوري أبطال كونكاكاف", Group.CLUBS, 0xFF283593),
+        Tournament("fifa.cwc", "كأس العالم للأندية", Group.CLUBS, 0xFF880E4F), Tournament("fifa.intercontinental_cup", "كأس الإنتركونتيننتال", Group.CLUBS, 0xFF4E342E),
+        Tournament("fifa.world", "كأس العالم", Group.NATIONAL, 0xFF8E0038), Tournament("fifa.worldq.afc", "تصفيات كأس العالم - آسيا", Group.NATIONAL, 0xFF6A1B3A),
+        Tournament("fifa.worldq.uefa", "تصفيات كأس العالم - أوروبا", Group.NATIONAL, 0xFF6A1B3A), Tournament("fifa.worldq.caf", "تصفيات كأس العالم - أفريقيا", Group.NATIONAL, 0xFF6A1B3A),
+        Tournament("fifa.worldq.conmebol", "تصفيات كأس العالم - أمريكا الجنوبية", Group.NATIONAL, 0xFF6A1B3A), Tournament("fifa.worldq.concacaf", "تصفيات كأس العالم - كونكاكاف", Group.NATIONAL, 0xFF6A1B3A),
+        Tournament("uefa.euro", "كأس أمم أوروبا", Group.NATIONAL, 0xFF0D47A1), Tournament("uefa.euroq", "تصفيات أمم أوروبا", Group.NATIONAL, 0xFF1A3A6B),
+        Tournament("uefa.nations", "دوري الأمم الأوروبية", Group.NATIONAL, 0xFF01579B), Tournament("conmebol.america", "كوبا أمريكا", Group.NATIONAL, 0xFF00695C),
+        Tournament("afc.asian.cup", "كأس آسيا", Group.NATIONAL, 0xFF0D5B2E), Tournament("afc.cupq", "تصفيات كأس آسيا", Group.NATIONAL, 0xFF1B6B3A),
+        Tournament("caf.nations", "كأس الأمم الأفريقية", Group.NATIONAL, 0xFFB7791F), Tournament("caf.nations_qual", "تصفيات أمم أفريقيا", Group.NATIONAL, 0xFF8A5A14),
+        Tournament("concacaf.gold", "الكأس الذهبية", Group.NATIONAL, 0xFFB38600), Tournament("concacaf.nations.league", "دوري أمم كونكاكاف", Group.NATIONAL, 0xFF283593),
+        Tournament("global.gulf_cup", "كأس الخليج", Group.NATIONAL, 0xFF1B5E20), Tournament("fifa.olympics", "كرة القدم الأولمبية", Group.NATIONAL, 0xFF37474F),
+        Tournament("fifa.world.u20", "كأس العالم تحت 20", Group.NATIONAL, 0xFF4A148C), Tournament("fifa.friendly", "ودّيات المنتخبات", Group.NATIONAL, 0xFF455A64),
+        Tournament("ksa.kings.cup", "كأس خادم الحرمين الشريفين", Group.CUPS, 0xFF0D5B2E), Tournament("eng.fa", "كأس الاتحاد الإنجليزي", Group.CUPS, 0xFF374151),
+        Tournament("eng.league_cup", "كأس الرابطة الإنجليزية", Group.CUPS, 0xFF374151), Tournament("esp.copa_del_rey", "كأس ملك إسبانيا", Group.CUPS, 0xFF374151),
+        Tournament("esp.super_cup", "كأس السوبر الإسباني", Group.CUPS, 0xFF374151), Tournament("ita.coppa_italia", "كأس إيطاليا", Group.CUPS, 0xFF374151),
+        Tournament("ita.super_cup", "كأس السوبر الإيطالي", Group.CUPS, 0xFF374151), Tournament("ger.dfb_pokal", "كأس ألمانيا", Group.CUPS, 0xFF374151),
+        Tournament("fra.coupe_de_france", "كأس فرنسا", Group.CUPS, 0xFF374151), Tournament("por.taca.portugal", "كأس البرتغال", Group.CUPS, 0xFF374151),
+    )
 
     /** League crests the feed gave us (filled while loading matches). */
     val leagueLogos = ConcurrentHashMap<String, String>()
@@ -171,8 +216,27 @@ object ScoresApi {
         val list = parseEvents(j.optJSONArray("events"), l)
         val now = System.currentTimeMillis()
         val live = list.any { it.state == "in" || kotlin.math.abs(it.startMs - now) < 3 * 3600_000L }
-        boards[key] = Board(now, if (live) 60_000L else 15 * 60_000L, list)
+        // A month that is already over never changes again: keep it for hours.
+        val over = month < LocalDate.now().format(ym)
+        boards[key] = Board(now, if (live) 60_000L else if (over) 12 * 3600_000L else 15 * 60_000L, list)
         return list
+    }
+
+    /**
+     * One month of every competition in the [catalog], as it arrives: [onPart] gets the matches found so far after each competition
+     * answers (a few at a time, so the page fills up quickly and a slow competition never blocks the others). A month that is over
+     * is kept for hours, the current one for a minute while a match is on.
+     */
+    suspend fun fetchMonthAll(month: String, onPart: (List<LiveMatch>) -> Unit) = coroutineScope {
+        val gate = kotlinx.coroutines.sync.Semaphore(6)
+        val found = java.util.concurrent.CopyOnWriteArrayList<LiveMatch>()
+        catalog.map { t -> async {
+            gate.withPermit {
+                val l = league(t.slug) ?: return@withPermit
+                val part = runCatching { board(l, month) }.getOrDefault(emptyList())
+                if (part.isNotEmpty()) { found.addAll(part); onPart(found.distinctBy { it.id }.sortedBy { it.startMs }) }
+            }
+        } }.forEach { it.await() }
     }
 
     /** Every match of the months that hold the next [days] days, for [leagueList]. */
