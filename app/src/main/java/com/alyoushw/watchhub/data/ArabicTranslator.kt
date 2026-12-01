@@ -30,6 +30,10 @@ object ArabicTranslator {
     fun clean(text: String): String =
         text.replace(Regex("(?m)^\\s*=+\\s*[^=\\n]+?\\s*=+\\s*$"), "").replace(Regex("\\n{3,}"), "\n\n").trim()
 
+    /** True for a name written in Korean / Japanese / Chinese / Cyrillic etc. (not Arabic, not Latin). */
+    fun isForeignScript(s: String): Boolean =
+        s.any { it.isLetter() && it.code > 0x24F && it !in '\u0600'..'\u06FF' } && s.none { it in '\u0600'..'\u06FF' }
+
     fun cached(text: String): String? {
         val k = key(clean(text))
         return memory[k] ?: prefs?.getString(k, null)?.also { memory[k] = it }

@@ -348,7 +348,12 @@ class DetailViewModel(
                 coroutineScope {
                     val ar = async { container.api.details(type, id) }
                     val en = async { runCatching { container.api.englishDetails(type, id) }.getOrNull() }
-                    val info = DetailInfo.from(type, ar.await(), en.await(), container.settings.region.value)
+                    var info = DetailInfo.from(type, ar.await(), en.await(), container.settings.region.value)
+                    // A title only in Korean / Japanese / Chinese: show its Arabic form first (the original stays under it).
+                    if (com.alyoushw.watchhub.data.ArabicTranslator.isForeignScript(info.title) && info.searchTitle.isNotBlank() && info.searchTitle != info.title) {
+                        kotlinx.coroutines.withTimeoutOrNull(3000) { com.alyoushw.watchhub.data.ArabicTranslator.translate(info.searchTitle) }
+                            ?.takeIf { it.isNotBlank() }?.let { info = info.copy(title = it) }
+                    }
                     // Keep the saved copy fresh (new episodes, providers) whenever it is opened.
                     val saved = container.store.data.value.watchlist.firstOrNull { it.key == key }
                     if (saved != null) container.store.upsertWatch(info.toWatchItem(saved, links))
