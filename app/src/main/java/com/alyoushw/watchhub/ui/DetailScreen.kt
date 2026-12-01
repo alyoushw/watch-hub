@@ -555,7 +555,7 @@ private fun DetailContent(
             Button(
                 onClick = { picker = true }, modifier = Modifier.fillMaxWidth().height(48.dp).focusFrame(),
                 colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
-            ) { Icon(Icons.Filled.PlayArrow, contentDescription = null); Text("  مشاهدة", fontWeight = FontWeight.Bold) }
+            ) { Icon(Icons.Filled.PlayArrow, contentDescription = null); Text("  مصادر إضافية", fontWeight = FontWeight.Bold) }
             if (picker) androidx.compose.material3.AlertDialog(
                 onDismissRequest = { picker = false },
                 title = { Text("اختر المصدر") },
@@ -769,7 +769,7 @@ private fun WatchButtons(
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (direct != null || links == null) "شاهد على ${service.label}" else "ابحث عنه في ${service.label}",
+                    "شاهد على ${service.label}",
                     fontWeight = FontWeight.Bold,
                 )
                 if (service.key in subscribedKeys) {
@@ -778,23 +778,7 @@ private fun WatchButtons(
             }
         }
 
-        if (services.isEmpty()) {
-            Text(
-                "ما لقينا هذا العمل على نتفلكس أو برايم أو كرنشي رول في منطقتك (${info.region}). تقدر تدوّر عليه بنفسك:",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
         CustomAppButtons(info.searchTitle)
-
-        val others = StreamingService.entries.filter { it !in services }
-        if (others.isNotEmpty()) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                others.forEach { service ->
-                    OutlinedButton(modifier = Modifier.focusFrame(), onClick = { onWatch(service) }) { Text("ابحث في ${service.label}") }
-                }
-            }
-        }
     }
 }
 
