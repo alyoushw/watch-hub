@@ -155,6 +155,7 @@ object LinkSources {
         } else {
             tabs += LinkTab("أنمي", MediaType.TV, mapOf("with_genres" to "16", "with_original_language" to "ja"))
         }
-        return if (link.preferAnime) tabs.sortedBy { if (it.label.startsWith("أنمي")) 0 else 1 } else tabs
+        // From the anime section a genre shows only anime (series, then films): never live-action tabs.
+        return if (link.preferAnime) tabs.filter { it.label.startsWith("أنمي") || it.label.startsWith("أفلام أنمي") }.ifEmpty { tabs } else tabs
     }
 }
