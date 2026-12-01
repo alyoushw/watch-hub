@@ -187,10 +187,10 @@ fun HeroCarousel(
     val tv = isTv()
     val wideShort = isWideShort()
     val height = when {
-        tv -> screenHeight * 0.66f
-        wideShort -> screenHeight * 0.92f
-        // screenHeightDp is in unscaled units; phones draw ~12% smaller, so this is about half the screen.
-        else -> (screenHeight * 0.62f).coerceAtMost(560.dp)
+        tv -> screenHeight * 0.52f
+        wideShort -> screenHeight * 0.85f
+        // A compact banner (about a third of the screen): the rows below stay visible, as in the approved design.
+        else -> (screenHeight * 0.36f).coerceIn(220.dp, 320.dp)
     }
 
     // The banner never moves by itself on any version: it changes only when the user swipes or
@@ -325,8 +325,8 @@ private fun HeroText(
         Text(
             item.displayTitle,
             color = Color.White,
-            fontSize = if (compact) 26.sp else 30.sp,
-            lineHeight = if (compact) 30.sp else 36.sp,
+            fontSize = if (compact) 24.sp else if (isTv()) 30.sp else 22.sp,
+            lineHeight = if (compact) 28.sp else if (isTv()) 36.sp else 26.sp,
             fontWeight = FontWeight.ExtraBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -338,7 +338,7 @@ private fun HeroText(
             ratingLabel(item.voteAverage),
         ).joinToString("  ·  ")
         Text(meta, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
-        if (!item.overview.isNullOrBlank()) {
+        if (!item.overview.isNullOrBlank() && (isTv() || compact)) {
             Text(
                 item.overview,
                 color = Color.White.copy(alpha = 0.78f),
