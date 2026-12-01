@@ -196,15 +196,20 @@ fun FaselWatchButton(info: DetailInfo, modifier: Modifier = Modifier) {
             itemId = activeItem, title = info.title, tmdbId = info.id,
             image = info.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" })
         val mime = stream.optString("mime_type").takeIf { it.isNotBlank() && it != "null" }
-        PlayerActivity.start(context, listOf(QueueItem(listOf(url), entry, mimeType = mime, httpHeaders = headers, recordHistory = false)), 0)
+        PlayerActivity.start(context, listOf(QueueItem(listOf(url), entry, mimeType = mime, httpHeaders = headers, recordHistory = true)), 0)
         task?.cancel()
         open = false
     }
     Button(enabled = !loading, onClick = {
         open = true
+        // Start fresh each time so a previous run never blocks replaying.
+        page = "titles"; choices = emptyList(); error = null; activeItem = ""
         request {
             val kind = if (info.type == MediaType.TV) "series" else "movie"
-            val terms = listOf(info.originalTitle, info.searchTitle, info.title).filter { it.isNotBlank() }.distinct()
+            fun clean(t: String) = t.replace(Regex("\\b(مترجم|مدبلج|اون لاين|كامل|الموسم|الحلقة|مسلسل|فيلم|season|episode)\\b", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("[\\[\\]()\\-_:|]"), " ").replace(Regex("\\s+"), " ").trim()
+            val terms = listOf(info.originalTitle, info.searchTitle, info.title)
+                .flatMap { listOf(it, clean(it)) }.filter { it.isNotBlank() && it.length >= 2 }.distinct()
             var found: List<JSONObject> = emptyList()
             for (term in terms) {
                 found = FaselApi.list(JSONArray(FaselApi.read("/api/v1/titles?kind=$kind&limit=100&q=${FaselApi.encode(term)}")))
@@ -245,7 +250,7 @@ fun FaselWatchButton(info: DetailInfo, modifier: Modifier = Modifier) {
                         else -> "${item.optString("label", "سيرفر")} · ${item.optString("provider")}"
                     }
                     val quality = when(page) {
-                        "qualities" -> item.optString("quality").takeIf { it.isNotBlank() && it != "null" } ?: "المصدر"
+                        "qualities" -> item.optString("quality").takeIf { it.isNotBlank() && it != "null" } ?: "تلقائي"
                         "sources" -> "فحص"
                         else -> "اختيار"
                     }
@@ -272,7 +277,7 @@ fun FaselWatchButton(info: DetailInfo, modifier: Modifier = Modifier) {
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(label, color = Color.White, fontWeight = FontWeight.Bold)
-                                Text(if (page == "sources") "يُجهّز للمشغّل الداخلي عند الاختيار" else if (page == "qualities") "مباشر" else "فاصل HD", color = Color.Gray)
+                                Text(if (page == "sources") "يُجهّز للمشغّل الداخلي عند الاختيار" else if (page == "qualities") "جودة من المصدر" else "من فهرس فاصل", color = Color.Gray)
                             }
                             Surface(shape = CircleShape, border = BorderStroke(2.dp, red), color = dark) {
                                 Icon(Icons.Filled.PlayArrow, null, tint = red, modifier = Modifier.padding(10.dp).size(25.dp))
