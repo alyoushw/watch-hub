@@ -138,6 +138,86 @@ fun EpisodeScreen(
     val stillUrl = TmdbApi.image(current?.stillPath, "w780") ?: TmdbApi.image(details?.backdropPath, "w780") ?: entry.image
     val seasonsCount = details?.seasons?.count { it.seasonNumber > 0 } ?: 0
 
+    // Source: the one this episode came from, or another chosen here (an IPTV folder, EgyBest…). Every episode of the list then plays
+    // from the chosen source at once; it never sends you to the work's search page.
+    val accounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
+    val lodynetOn by container.settings.lodynetEnabled.collectAsStateWithLifecycle()
+    val options = remember(accounts, lodynetOn) {
+        buildList {
+            accounts.filter { it.isComplete }.forEach { add("xt:${it.id}" to it.label) }
+            add("prov:egybest" to "EgyBest"); add("prov:topcinema" to "TopCinema"); add("prov:moviz-time" to "Moviz Time")
+            if (lodynetOn) add("prov:lodynet" to "لودي نت")
+        }
+    }
+    var chosen by remember(entry.key, options) {
+        mutableStateOf(
+            entry.sourceRef?.providerId?.let { "prov:$it" }?.takeIf { id -> options.any { it.first == id } }
+                ?: entry.accountId?.let { "xt:$it" }?.takeIf { id -> options.any { it.first == id } },
+        )
+    }
+    var picking by remember { mutableStateOf(false) }
+    var busyEpisode by remember { mutableStateOf<Int?>(null) }
+    val chosenLabel = options.firstOrNull { it.first == chosen }?.second
+
+    fun playEpisode(ep: AiredEpisodeDto) {
+        val tmdb = work?.second ?: return
+        val src = chosen
+        if (src == null) { picking = true; return }
+        scope.launch {
+            busyEpisode = ep.episodeNumber
+            val ok = try {
+                if (src.startsWith("xt:")) {
+                    val account = accounts.firstOrNull { it.id == src.removePrefix("xt:") }
+                    val item = account?.let {
+                        container.xtream.findMatches(com.alyoushw.watchhub.data.XtreamKind.SERIES, tmdb,
+                            listOfNotNull(details?.name, details?.originalName, entry.title), details?.year, it).firstOrNull()
+                    }
+                    val series = item?.let { container.xtream.series(it.id, account) }
+                    val xe = series?.episodes?.firstOrNull { it.season == season && it.number == ep.episodeNumber }
+                    if (account != null && item != null && series != null && xe != null) {
+                        PlayerActivity.start(context, container.xtream.playUrls(xe, account),
+                            WatchEntry.episode(account, item.id, series.name, series.cover, xe))
+                        true
+                    } else false
+                } else {
+                    val repo = when (src.removePrefix("prov:")) {
+                        "egybest" -> container.egyBestSources; "topcinema" -> container.topCinemaSources
+                        "moviz-time" -> container.movizTimeSources; "lodynet" -> container.lodyNetSources; else -> null
+                    }
+                    val d = details
+                    val query = com.alyoushw.watchhub.data.SourceQuery(MediaType.TV, tmdb, d?.originalName ?: entry.title, d?.year?.toIntOrNull() ?: 0,
+                        season, ep.episodeNumber, d?.imdbId ?: d?.externalIds?.imdbId, d?.name,
+                        country = d?.originCountry?.firstOrNull(), language = d?.originalLanguage)
+                    val found = repo?.search(query)?.sources?.firstOrNull { it.variants.isNotEmpty() }
+                    val variant = found?.variants?.firstOrNull()
+                    if (found != null && variant != null) {
+                        val ref = com.alyoushw.watchhub.data.WatchSourceRef(found.providerId, found.id, query, variant.id, found.providerName)
+                        val lookup = SourceLookup(query, entry.title, poster = TmdbApi.image(ep.stillPath, "w500"))
+                        PlayerActivity.start(context, listOf(QueueItem(emptyList(), sourceEntry(lookup, ref))), 0)
+                        true
+                    } else false
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+            busyEpisode = null
+            if (!ok) android.widget.Toast.makeText(context, "ما لقينا الحلقة ${ep.episodeNumber} في «$chosenLabel». غيّر المصدر وجرّب.", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    if (picking) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { picking = false },
+        title = { Text("اختر المصدر") },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(options, key = { it.first }) { (id, label) ->
+                    Text((if (id == chosen) "✓  " else "") + label, fontWeight = if (id == chosen) FontWeight.Bold else FontWeight.Normal,
+                        color = if (id == chosen) Gold else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))
+                            .clickable { chosen = id; picking = false }.padding(horizontal = 12.dp, vertical = 12.dp))
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = { picking = false }) { Text("إغلاق") } },
+    )
+
     fun play() {
         when {
             entry.sourceRef?.providerId == "tuktuk" -> work?.let { (t, i) -> onOpenTitle(t, i) } // a TukTuk link cannot be reopened: pick the server again
@@ -147,7 +227,15 @@ fun EpisodeScreen(
         }
     }
     val downloadable = entry.sourceRef == null && entry.fourURef == null && entry.animeRef == null && !entry.isLive
-    val downloaded = container.downloads.has(entry.key)
+    // Download state, live: «جاري التحميل» with its percentage, and a button on top (left) to follow or continue the downloads.
+    val saved by container.downloads.items.collectAsStateWithLifecycle()
+    val live by container.downloads.live.collectAsStateWithLifecycle()
+    val dl = saved.firstOrNull { it.key == entry.key }
+    val dlState = dl?.let { live[it.key] ?: container.downloads.state(it) }
+    val downloaded = dlState?.done == true
+    val downloading = dl != null && !downloaded
+    var showDownloads by remember { mutableStateOf(false) }
+    if (showDownloads) DownloadsPage(onClose = { showDownloads = false })
 
     Scaffold(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0),
@@ -155,6 +243,16 @@ fun EpisodeScreen(
             TopAppBar(
                 title = { Text(if (isSeries) "الحلقة ${target?.second ?: ""}".trim() else entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { BackButton(onBack) },
+                actions = {
+                    if (saved.isNotEmpty()) androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = { showDownloads = true }) {
+                        val running = saved.count { container.downloads.state(it).done.not() }
+                        if (running > 0) androidx.compose.material3.CircularProgressIndicator(
+                            progress = { (dlState?.progress ?: 0f).coerceIn(0f, 1f).takeIf { downloading } ?: 0f },
+                            modifier = Modifier.size(16.dp), strokeWidth = 2.dp,
+                        )
+                        Text(if (running > 0) "  التنزيلات ($running)" else "  التنزيلات", color = Gold)
+                    }
+                },
             )
         },
     ) { pad ->
@@ -198,13 +296,29 @@ fun EpisodeScreen(
                     }
                     if (downloadable) OutlinedButton(
                         onClick = {
-                            if (downloaded) container.downloads.remove(entry.key)
-                            else container.xtream.playUrls(entry).firstOrNull()?.let { container.downloads.start(entry, it) }
+                            when {
+                                downloaded -> container.downloads.remove(entry.key)
+                                downloading -> showDownloads = true
+                                else -> container.xtream.playUrls(entry).firstOrNull()?.let {
+                                    container.downloads.start(entry, it)
+                                    android.widget.Toast.makeText(context, "بدأ التحميل", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         },
                         modifier = Modifier.weight(1f).height(48.dp).focusFrame(),
                     ) {
                         if (downloaded) Icon(Icons.Filled.Check, contentDescription = null)
-                        Text(if (downloaded) "  محمّلة · احذفها" else "تحميل", fontWeight = FontWeight.Bold)
+                        if (downloading) androidx.compose.material3.CircularProgressIndicator(
+                            progress = { (dlState?.progress ?: 0f).coerceIn(0f, 1f) }, modifier = Modifier.size(18.dp), strokeWidth = 2.dp,
+                        )
+                        Text(
+                            when {
+                                downloaded -> "  محمّلة · احذفها"
+                                downloading -> "  جاري التحميل ${((dlState?.progress ?: 0f) * 100).toInt()}٪"
+                                else -> "تحميل"
+                            },
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
@@ -221,6 +335,11 @@ fun EpisodeScreen(
                     trailer?.let {
                         OutlinedButton(onClick = { context.openUrl("https://www.youtube.com/watch?v=${it.key}") }, modifier = Modifier.weight(1f).focusFrame()) { Text("الإعلان") }
                     }
+                }
+            }
+            if (isSeries) item(key = "source") {
+                OutlinedButton(onClick = { picking = true }, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().focusFrame()) {
+                    Text("المصدر: ${chosenLabel ?: "اختر المصدر"}  ▾", fontWeight = FontWeight.Bold)
                 }
             }
             if (loading) item(key = "loading") { CenteredLoading() }
@@ -253,8 +372,8 @@ fun EpisodeScreen(
                             val shape = RoundedCornerShape(12.dp)
                             Column(Modifier.width(if (isTv()) 240.dp else 168.dp).focusHighlight(shape).clip(shape)
                                 .clickable {
-                                    // The current episode plays; another one opens the work's own episode picker (its servers differ per episode).
-                                    if (isCurrent) play() else work?.let { (t, i) -> onOpenTitle(t, i) }
+                                    // The current episode plays as it was; any other plays from the chosen source straight away.
+                                    if (isCurrent) play() else playEpisode(ep)
                                 }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)) {
                                     TmdbApi.image(ep.stillPath, "w300")?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
@@ -264,7 +383,7 @@ fun EpisodeScreen(
                                         modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp))
                                     if (isCurrent) ProgressStrip(entry, Modifier.align(Alignment.BottomCenter))
                                 }
-                                Text(ep.name?.takeIf { it.isNotBlank() } ?: "الحلقة ${ep.episodeNumber}", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp,
+                                Text(if (busyEpisode == ep.episodeNumber) "نجهّز الحلقة…" else ep.name?.takeIf { it.isNotBlank() } ?: "الحلقة ${ep.episodeNumber}", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp,
                                     color = if (isCurrent) Gold else MaterialTheme.colorScheme.onSurface, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal)
                                 Text(if (isCurrent) "الحالية" else listOfNotNull(ep.runtime?.let { "$it د" }, ep.airDate).joinToString(" · "),
                                     fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -274,8 +393,8 @@ fun EpisodeScreen(
                 }
                 val next = episodes.firstOrNull { season == target?.first && it.episodeNumber == (target?.second ?: 0) + 1 }
                 if (next != null) item(key = "next") {
-                    OutlinedButton(onClick = { work?.let { (t, i) -> onOpenTitle(t, i) } }, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().focusFrame()) {
-                        Text("الحلقة التالية — الحلقة ${next.episodeNumber}")
+                    OutlinedButton(onClick = { playEpisode(next) }, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().focusFrame()) {
+                        Text(if (busyEpisode == next.episodeNumber) "نجهّز الحلقة…" else "الحلقة التالية — الحلقة ${next.episodeNumber}")
                     }
                 }
             }
