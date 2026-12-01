@@ -206,6 +206,7 @@ private fun PersonHeader(person: PersonDetails, englishBio: String?, wiki: com.a
                 // An Arabic spelling of the name, if TMDB has one; else the name in Arabic letters (translated once, kept on the phone).
                 val tmdbArabic = person.alsoKnownAs.firstOrNull { n -> n.any { it in '؀'..'ۿ' } && n != person.name }
                 val arabicName by androidx.compose.runtime.produceState<String?>(tmdbArabic, person.name, tmdbArabic) {
+                    value = tmdbArabic
                     if (tmdbArabic == null && com.alyoushw.watchhub.data.ArabicTranslator.isForeignScript(person.name)) {
                         value = com.alyoushw.watchhub.data.ArabicTranslator.cached(person.name)
                             ?: com.alyoushw.watchhub.data.ArabicTranslator.translate(person.name)
