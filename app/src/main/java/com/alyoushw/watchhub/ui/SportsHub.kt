@@ -60,9 +60,10 @@ import java.time.ZoneId
 fun SportsHub(onOpenMatchSettings: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf(
-        Triple("المباريات", WhIcons.Sports, 0),
+        Triple("اليوم", WhIcons.Sports, 0),
+        Triple("التقويم", WhIcons.Sports, 3),
         Triple("البطولات", WhIcons.Trophy, 1),
-        Triple("الفيديوهات", WhIcons.Movie, 2),
+        Triple("الأهداف والملخصات", WhIcons.Movie, 2),
     )
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -80,6 +81,7 @@ fun SportsHub(onOpenMatchSettings: () -> Unit) {
             0 -> MatchesScreen(onOpenMatchSettings = onOpenMatchSettings)
             1 -> TournamentsTab()
             2 -> SportsVideosTab()
+            3 -> CalendarTab()
         }
     }
 }
@@ -90,36 +92,36 @@ private fun TournamentsTab() {
     val container = appContainer()
     val ov = container.matchOverlays
     val favLeagues by container.settings.matchLeagues.collectAsStateWithLifecycle()
-    val leagues = ScoresApi.leagues
-    val cups = ScoresApi.cups
     val grid = rememberLazyGridState()
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(if (isTv()) 220.dp else 170.dp),
+        columns = GridCells.Adaptive(if (isTv()) 220.dp else 160.dp),
         modifier = Modifier.fillMaxSize().tvScrollAssist(grid),
         state = grid,
         contentPadding = PaddingValues(WhDimens.gutter),
         horizontalArrangement = Arrangement.spacedBy(WhDimens.sm),
         verticalArrangement = Arrangement.spacedBy(WhDimens.sm),
     ) {
-        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { SectionHeader("الدوريات") }
-        items(leagues) { l -> TournamentRow(l, favLeagues.contains(l.slug)) { ov.leaguePage = l.slug } }
-        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { SectionHeader("الكؤوس") }
-        items(cups) { l -> TournamentRow(l, favLeagues.contains(l.slug)) { ov.leaguePage = l.slug } }
+        ScoresApi.Group.values().forEach { g ->
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }, key = "h-${g.name}") { SectionHeader(g.label) }
+            items(ScoresApi.catalog.filter { it.group == g }, key = { it.slug }) { t ->
+                TournamentRow(t, favLeagues.contains(t.slug)) { ov.leaguePage = t.slug }
+            }
+        }
     }
 }
 
 @Composable
-private fun TournamentRow(l: LeagueInfo, fav: Boolean, onClick: () -> Unit) {
+private fun TournamentRow(l: ScoresApi.Tournament, fav: Boolean, onClick: () -> Unit) {
     val logo = ScoresApi.leagueLogos[l.slug]
     Row(
         Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(WhDimens.rCard)).clip(RoundedCornerShape(WhDimens.rCard))
-            .background(MaterialTheme.colorScheme.surfaceContainer).clickable(onClick = onClick).padding(WhDimens.md),
+            .background(Color(l.color)).clickable(onClick = onClick).padding(WhDimens.md),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(WhDimens.md),
     ) {
         if (logo != null) coil.compose.AsyncImage(model = logo, contentDescription = null, modifier = Modifier.size(34.dp))
-        else Icon(WhIcons.Trophy, contentDescription = null, tint = Gold, modifier = Modifier.size(28.dp))
-        Text(l.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        else Icon(WhIcons.Trophy, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+        Text(l.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (fav) Box(Modifier.size(8.dp).clip(CircleShape).background(Gold))
         Icon(WhIcons.ChevronEnd, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(WhDimens.iconSm))
     }
@@ -137,12 +139,13 @@ private fun SportsVideosTab() {
     val favTeams by container.settings.matchTeams.collectAsStateWithLifecycle()
     val favIds = remember(favTeams) { favTeams.map { it.substringAfter(':') }.toSet() }
     val now = System.currentTimeMillis()
-    val recent = MatchesMemo.list.orEmpty().filter { m ->
-        val mine = m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds
-        mine && (m.state == "in" || (m.state == "post" && m.startMs > now - 7L * 24 * 3600_000))
-    }.sortedByDescending { it.startMs }
+    val month by monthMatches(java.time.YearMonth.now())
+    val prev by monthMatches(java.time.YearMonth.now().minusMonths(1))
+    val recent = (month + prev).dedupeMatches().filter { m ->
+        m.state == "in" || (m.state == "post" && m.startMs > now - 30L * 24 * 3600_000)
+    }.sortedWith(compareByDescending<LiveMatch> { m -> m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds }.thenByDescending { it.startMs })
     if (recent.isEmpty()) {
-        StateBox("تظهر هنا مباريات دورياتك وفرقك الأخيرة، واضغط أي مباراة لمشاهدة أهدافها وملخّصها. اختر فرقك من «مبارياتي».")
+        StateBox("جاري تحميل المباريات… أو ما فيه مباريات منتهية بآخر ٣٠ يوم. اضغط أي مباراة لمشاهدة أهدافها وملخّصها.")
         return
     }
     val list = rememberLazyListState()
@@ -152,8 +155,8 @@ private fun SportsVideosTab() {
         contentPadding = PaddingValues(bottom = WhDimens.xl),
         verticalArrangement = Arrangement.spacedBy(WhDimens.sm),
     ) {
-        item { SectionHeader("أحدث المباريات — الأهداف والملخّصات") }
-        items(recent, key = { it.id }) { m -> VideoMatchRow(m) { ov.detailMatch = m } }
+        item { SectionHeader("آخر ٣٠ يوم — اضغط المباراة لأهدافها وملخّصها") }
+        items(recent, key = { "${it.leagueSlug}|${it.id}" }) { m -> VideoMatchRow(m) { ov.detailMatch = m } }
     }
 }
 
@@ -177,5 +180,51 @@ private fun VideoMatchRow(m: LiveMatch, onOpen: () -> Unit) {
             Text(m.league + (if (m.state == "in") " • مباشر" else ""), fontSize = 11.sp, color = if (m.state == "in") Color(0xFFFF5252) else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
         Icon(WhIcons.ChevronEnd, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(WhDimens.iconSm))
+    }
+}
+
+/** One normalised key per real match (competition + day + both teams), so the same match from two feeds shows once. */
+private fun List<LiveMatch>.dedupeMatches(): List<LiveMatch> {
+    fun n(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
+    return distinctBy { m ->
+        val day = Instant.ofEpochMilli(m.startMs).atZone(ZoneId.systemDefault()).toLocalDate()
+        "${m.leagueSlug}|$day|${n(m.homeEn.ifBlank { m.home })}|${n(m.awayEn.ifBlank { m.away })}"
+    }
+}
+
+/** A month of every competition, filling as each answers. */
+@Composable
+private fun monthMatches(ym: java.time.YearMonth): androidx.compose.runtime.State<List<LiveMatch>> {
+    val st = remember(ym) { androidx.compose.runtime.mutableStateOf<List<LiveMatch>>(emptyList()) }
+    androidx.compose.runtime.LaunchedEffect(ym) {
+        runCatching { ScoresApi.fetchMonthAll(ym.format(java.time.format.DateTimeFormatter.ofPattern("yyyyMM"))) { st.value = it } }
+    }
+    return st
+}
+
+/** The whole month, day by day, all tournaments; step back to see earlier months (the history). */
+@Composable
+private fun CalendarTab() {
+    val ov = appContainer().matchOverlays
+    var ym by rememberSaveable { mutableIntStateOf(java.time.YearMonth.now().year * 12 + java.time.YearMonth.now().monthValue - 1) }
+    val cur = java.time.YearMonth.of(ym / 12, ym % 12 + 1)
+    val matches by monthMatches(cur)
+    val zone = ZoneId.systemDefault()
+    val days = matches.dedupeMatches().groupBy { Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() }.toSortedMap()
+    val list = rememberLazyListState()
+    val fmt = java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", java.util.Locale("ar"))
+    LazyColumn(Modifier.fillMaxSize().tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = WhDimens.xl), verticalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
+        item(key = "nav") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter), horizontalArrangement = Arrangement.spacedBy(WhDimens.sm), verticalAlignment = Alignment.CenterVertically) {
+                WhChip("الشهر السابق", false) { ym -= 1 }
+                Text(cur.format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale("ar"))), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                WhChip("التالي", false) { ym += 1 }
+            }
+        }
+        if (days.isEmpty()) item(key = "empty") { StateBox("جاري تحميل مباريات الشهر…") }
+        days.forEach { (day, ms) ->
+            item(key = "d-$day") { SectionHeader(day.format(fmt)) }
+            items(ms.sortedBy { it.startMs }, key = { "${it.leagueSlug}|${it.id}" }) { m -> VideoMatchRow(m) { ov.detailMatch = m } }
+        }
     }
 }
