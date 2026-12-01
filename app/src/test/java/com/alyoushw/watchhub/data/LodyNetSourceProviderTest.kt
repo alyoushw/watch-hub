@@ -65,6 +65,12 @@ class LodyNetSourceProviderTest {
         assertTrue(LodyNetSourceProvider.movieMatches("فيلم 100Days of Love 2015 مترجم عربي", movie("100 Days of Love", 2015), listOf("100 Days of Love")))
     }
 
+    @Test fun titlesStartingWithWatchWordStillMatch() {
+        // real site title: «مشاهدة فيلم الجريمة والدراما الكوري Hopeless 2023 مترجم»
+        assertTrue(LodyNetSourceProvider.movieMatches("مشاهدة فيلم الجريمة والدراما الكوري Hopeless 2023 مترجم", movie("Hopeless", 2023), listOf("Hopeless")))
+        assertFalse(LodyNetSourceProvider.movieMatches("مشاهدة فيلم الجريمة والدراما الكوري Hopeless 2023 مترجم", movie("Hope", 2023), listOf("Hope")))
+    }
+
     @Test fun episodeNumberFromTitle() {
         assertEquals(35, LodyNetSourceProvider.episodeNumber("مسلسل أمنية حب الموسم الثاني مترجم الحلقة 35"))
         assertNull(LodyNetSourceProvider.episodeNumber("مسلسل أمنية حب مترجم"))

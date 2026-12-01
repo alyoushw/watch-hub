@@ -274,7 +274,7 @@ class LodyNetSourceProvider : WatchSourceProvider {
 
         /** «فيلم Spark 2026 مترجم» ↔ the film: same name (any alias) and the same year. */
         fun movieMatches(raw: String, query: SourceQuery, aliases: List<String>): Boolean {
-            val text = norm(raw)
+            val text = norm(raw).removePrefix("مشاهده ")
             if (!text.startsWith("فيلم ")) return false
             val years = Regex("\\b(?:18|19|20|21)\\d{2}\\b").findAll(text).mapNotNull { it.value.toIntOrNull() }.toList()
             if (query.year !in years) return false
@@ -283,7 +283,7 @@ class LodyNetSourceProvider : WatchSourceProvider {
 
         /** «مسلسل X الموسم الثاني مترجم» (a season page) ↔ the series and season; no season word means the first. */
         fun seasonMatches(raw: String, query: SourceQuery, aliases: List<String>): Boolean {
-            val text = norm(raw)
+            val text = norm(raw).removePrefix("مشاهده ")
             val body = when {
                 text.startsWith("مسلسل ") -> text.removePrefix("مسلسل ")
                 text.startsWith("الموسم ") -> text.substringAfter("لمسلسل ", "")
