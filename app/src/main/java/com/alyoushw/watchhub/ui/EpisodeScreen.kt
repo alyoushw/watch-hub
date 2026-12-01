@@ -283,8 +283,6 @@ fun EpisodeScreen(
     }
 }
 
-private fun Modifier.height(48.dp) = this.then(Modifier.size(width = androidx.compose.ui.unit.Dp.Unspecified, height = 48.dp))
-
 @Composable
 private fun BackButton(onBack: () -> Unit) {
     IconButton(modifier = Modifier.focusFrame(), onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع") }
