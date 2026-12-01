@@ -31,7 +31,7 @@ async def lifespan(app):
         c.execute(text('CREATE TABLE IF NOT EXISTS reference_pages (url TEXT PRIMARY KEY, last_checked TEXT NOT NULL)'))
         c.execute(text("CREATE TABLE IF NOT EXISTS sync_state (id INTEGER PRIMARY KEY, last_success TEXT, last_error TEXT)"))
     stop = threading.Event()
-    worker = threading.Thread(target=scheduler, args=(stop, refresh_catalog), daemon=True)
+    worker = threading.Thread(target=scheduler, args=(stop, refresh_catalog, refresh_due), daemon=True)
     worker.start()
     yield
     stop.set()
@@ -248,9 +248,20 @@ def reference_sync_unlocked(limit):
         urls.sort(key=lambda url: (checked.get(url, ''), url))
         selected = urls[:max(1, min(limit, 100))]
         total = {'discovered': len(urls), 'processed': 0, 'inserted': 0, 'updated': 0, 'episodes': 0, 'failed': 0}
-        for url in selected:
+        from concurrent.futures import ThreadPoolExecutor
+        def fetch_metadata(url):
+            import time
+            time.sleep(.2)
             try:
-                batch = parse_page(url, get(client, url))
+                return parse_page(url, get(client, url))
+            except (HTTPException, ValueError, httpx.HTTPError):
+                return None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fetched = list(pool.map(fetch_metadata, selected))
+        for url, batch in zip(selected, fetched):
+            try:
+                if batch is None:
+                    raise ValueError('Metadata page could not be read')
                 existing = rows('SELECT * FROM titles WHERE id=:id', {'id': batch.titles[0]['id']})
                 if existing and existing[0]['tmdb_id']:
                     batch.titles[0] = {**existing[0], 'source_url': url}
@@ -262,8 +273,6 @@ def reference_sync_unlocked(limit):
                 total['failed'] += 1
             with engine.begin() as c:
                 c.execute(text('INSERT INTO reference_pages (url,last_checked) VALUES (:url,:now) ON CONFLICT(url) DO UPDATE SET last_checked=excluded.last_checked'), {'url': url, 'now': now})
-            import time
-            time.sleep(.2)
         with engine.begin() as c:
             import json
             c.execute(text('INSERT INTO sync_state (id,last_success,last_error) VALUES (2,:now,:summary) ON CONFLICT(id) DO UPDATE SET last_success=excluded.last_success,last_error=excluded.last_error'), {'now': now, 'summary': json.dumps(total)})
@@ -282,3 +291,16 @@ def reference_sync(limit: int = Query(50, ge=1, le=100)):
 @app.get('/api/v1/admin/export', dependencies=[Depends(admin)])
 def export_catalog():
     return {table: rows(f'SELECT * FROM {table} ORDER BY id') for table in ('titles', 'episodes', 'sources')}
+
+
+def refresh_due():
+    from datetime import datetime, timezone
+    try:
+        interval = max(300, int(os.getenv('SYNC_INTERVAL_SECONDS', '21600')))
+    except ValueError:
+        interval = 21600
+    successes = [r['last_success'] for r in rows('SELECT last_success FROM sync_state WHERE last_success IS NOT NULL')]
+    if not successes:
+        return True
+    latest = datetime.fromisoformat(max(successes))
+    return (datetime.now(timezone.utc) - latest).total_seconds() >= interval

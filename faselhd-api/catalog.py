@@ -66,15 +66,12 @@ def tmdb_batch(kind, tmdb_id):
     return ImportBatch(titles=[title], episodes=episodes)
 
 
-def scheduler(stop, refresh):
-    try:
-        interval = max(300, int(os.getenv('SYNC_INTERVAL_SECONDS', '21600')))
-    except ValueError:
-        log.error('Invalid SYNC_INTERVAL_SECONDS; using six hours')
-        interval = 21600
-    while not stop.wait(interval):
+def scheduler(stop, refresh, due):
+    # The due check uses database timestamps, so a free service catches up on wake.
+    while not stop.is_set():
         try:
-            refresh()
+            if due():
+                refresh()
         except Exception:
-            # Never log remote responses, credentials or feed URLs.
             log.error('Catalog refresh failed; inspect /api/v1/admin/status')
+        stop.wait(60)

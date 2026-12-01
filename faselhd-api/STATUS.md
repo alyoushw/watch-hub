@@ -19,6 +19,10 @@ Changes are restricted to `faselhd-api/` on the `faselhd-api` branch. The offici
 - TMDB import/search is implemented but needs the operator's own TMDB credential; no credential was found configured on the service.
 - No owned/licensed playback feed was supplied. Authorized playback source count remains zero unless a provider is added separately.
 
+## Validation after database connection
+
+26 additional production HTTP checks passed against the real PostgreSQL service, including import/upsert of a real source series and its five listed episodes, authentication, export, season queries and duplicate rejection. No invalid fixture records were stored in production. A follow-up fix makes scheduled refresh use persisted timestamps so it catches up when the free service wakes. Metadata fetching is bounded to two parallel upstream requests.
+
 ## Live outcome
 
 Consult `/health` for actual configured storage/version capability, `/api/v1/stats` for real counts, and protected `/api/v1/admin/status` for reference import progress. A committed configuration is not proof that a Blueprint was applied. The final conversation report records the deployment and counts verified after this commit.
