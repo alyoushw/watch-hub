@@ -249,14 +249,31 @@ class LodyNetSourceProvider : WatchSourceProvider {
 
         fun episodeNumber(raw: String): Int? = Regex("الحلقه\\s*(\\d+)").find(norm(raw))?.groupValues?.get(1)?.toIntOrNull()
 
+        /**
+         * The site writes «اسم عربي English Name» (e.g. «100 يوم من الخداع 100Days of Deception»). The work is the same when the
+         * Latin words and numbers of the site's name are exactly those of one of our titles (so «Spark Plug» is not «Spark», and a
+         * sequel's number counts); a title with no Latin words must equal the site's Arabic words.
+         */
+        fun sameWork(name: String, aliases: List<String>, year: Int?): Boolean {
+            fun words(v: String) = java.text.Normalizer.normalize(norm(v), java.text.Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT)
+                .replace(Regex("(?<=\\d)(?=\\p{L})|(?<=\\p{L})(?=\\d)"), " ").split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+            val n = words(name)
+            val latinName = n.filter { w -> w.all { it in 'a'..'z' || it in '0'..'9' } }.filter { year == null || it != year.toString() }.toSet()
+            return aliases.any { alias ->
+                val a = words(alias)
+                val latin = a.filter { w -> w.all { it in 'a'..'z' || it in '0'..'9' } }.filter { year == null || it != year.toString() }.toSet()
+                if (latin.any { w -> w.any { it in 'a'..'z' } }) latin.isNotEmpty() && latin == latinName
+                else a.isNotEmpty() && a == n.filter { w -> w.any { it !in 'a'..'z' && it !in '0'..'9' } || year == null }.filter { it != year?.toString() }
+            }
+        }
+
         /** «فيلم Spark 2026 مترجم» ↔ the film: same name (any alias) and the same year. */
         fun movieMatches(raw: String, query: SourceQuery, aliases: List<String>): Boolean {
             val text = norm(raw)
             if (!text.startsWith("فيلم ")) return false
             val years = Regex("\\b(?:18|19|20|21)\\d{2}\\b").findAll(text).mapNotNull { it.value.toIntOrNull() }.toList()
             if (query.year !in years) return false
-            val name = TAIL.replace(text.removePrefix("فيلم "), " ").replace(Regex("\\b${query.year}\\b"), " ")
-            return aliases.any { SourceQuery.titleKey(norm(it)) == SourceQuery.titleKey(name) }
+            return sameWork(TAIL.replace(text.removePrefix("فيلم "), " "), aliases, query.year)
         }
 
         /** «مسلسل X الموسم الثاني مترجم» (a season page) ↔ the series and season; no season word means the first. */
@@ -270,8 +287,7 @@ class LodyNetSourceProvider : WatchSourceProvider {
             val seasonWord = Regex("الموسم\\s+(\\S+)").find(text)?.groupValues?.get(1)
             val season = if (seasonWord == null) 1 else seasonWord.toIntOrNull() ?: ORDINALS.indexOf(seasonWord).takeIf { it >= 0 }?.plus(1) ?: return false
             if (season != (query.season?.takeIf { it > 0 } ?: 1)) return false
-            val name = TAIL.replace(body.substringBefore("الموسم"), " ").replace(Regex("\\b(?:18|19|20|21)\\d{2}\\b"), " ")
-            return aliases.any { SourceQuery.titleKey(norm(it)) == SourceQuery.titleKey(name) }
+            return sameWork(TAIL.replace(body.substringBefore("الموسم"), " "), aliases, null)
         }
     }
 }
