@@ -888,6 +888,8 @@ fun ContinueWatchingRow(
     onOpenLive: () -> Unit = {},
     onOpenAnime: ((WatchEntry) -> Unit)? = null,
     animeMovies: Boolean? = null,
+    /** When set, a tap opens the episode (or film) page instead of playing at once. */
+    onOpenEpisode: ((WatchEntry) -> Unit)? = null,
 ) {
     val container = appContainer()
     val context = LocalContext.current
@@ -1054,7 +1056,9 @@ fun ContinueWatchingRow(
             items(list, key = { it.key }) { e ->
                 val shape = RoundedCornerShape(12.dp)
                 val resume = {
-                    if (e.sourceRef?.providerId == "tuktuk") {
+                    if (onOpenEpisode != null && !e.isLive) {
+                        onOpenEpisode(e)
+                    } else if (e.sourceRef?.providerId == "tuktuk") {
                         // A TukTuk link cannot be reopened later: open the title's page to pick the server again (the position resumes).
                         openPlatformPage(e)
                     } else if (e.sourceRef != null || e.fourURef != null) {

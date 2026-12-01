@@ -198,6 +198,7 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                     onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
                     onOpenAnime = { lookup -> nav.navigate(lookup.route()) },
                     onLiveChange = { homeLive = it },
+                    onOpenEpisode = { e -> nav.navigate("episode/" + Uri.encode(e.key)) },
                     onSeeAll = { section ->
                         val source = section.source
                         if (source != null) {
@@ -215,6 +216,14 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                     id = entry.arguments?.getInt("id") ?: 0,
                     onBack = { nav.popBackStack() },
                     onOpen = { t, i -> nav.openDetail(t, i) },
+                )
+            }
+            composable("episode/{key}", arguments = listOf(navArgument("key") { type = NavType.StringType })) { entry ->
+                EpisodeScreen(
+                    entryKey = entry.arguments?.getString("key").orEmpty(),
+                    onBack = { nav.popBackStack() },
+                    onOpenTitle = { t, i -> nav.openDetail(t, i) },
+                    onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
                 )
             }
             composable("browse") {
@@ -278,6 +287,20 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                 val type = MediaType.fromPath(entry.arguments?.getString("type")) ?: MediaType.MOVIE
                 val id = entry.arguments?.getInt("id") ?: 0
                 if (type == MediaType.ANIME) {
+                    // An anime's page is its TMDB page (never MyAnimeList): find it by name, and open the MAL page only if TMDB has none.
+                    var fallback by androidx.compose.runtime.remember(id) { androidx.compose.runtime.mutableStateOf(false) }
+                    androidx.compose.runtime.LaunchedEffect(id) {
+                        val container = appContainer()
+                        val anime = runCatching { container.jikan.anime(id) }.getOrNull()
+                        val hit = anime?.let { a ->
+                            findAnimeOnTmdb(container.api, a.titleEnglish ?: a.title, movie = a.type == "Movie")
+                                ?: findAnimeOnTmdb(container.api, a.title, movie = a.type == "Movie")
+                        }
+                        if (hit != null) nav.navigate("detail/${(if (anime.type == "Movie") MediaType.MOVIE else MediaType.TV).path}/${hit.id}") {
+                            popUpTo("detail/{type}/{id}") { inclusive = true }
+                        } else fallback = true
+                    }
+                    if (!fallback) { CenteredLoading(); return@composable }
                     AnimeDetailScreen(
                         onOpenSources = { lookup -> nav.navigate(lookup.route()) },
                         onOpenAnime = { lookup -> nav.navigate(lookup.route()) },
