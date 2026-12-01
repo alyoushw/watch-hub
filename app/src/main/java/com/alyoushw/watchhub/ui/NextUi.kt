@@ -927,22 +927,36 @@ class AnimeHubViewModel(private val container: AppContainer) : ViewModel() {
         private set
     private var started = false
 
+    private val parts = java.util.concurrent.ConcurrentHashMap<Int, Pair<String, Pair<RowSource?, List<SearchResult>>>>()
+    private val studioParts = java.util.concurrent.ConcurrentHashMap<Int, com.alyoushw.watchhub.data.CompanyDto>()
+
+    /** Everything is asked at the same time and each row / studio appears the moment it arrives (nothing waits for the slowest one). */
     fun load() {
         if (started) return
         started = true
+        val anime = mapOf("with_original_language" to "ja", "with_genres" to "16")
+        val defs = listOf(
+            "أنمي رائج" to RowSource.Discover(MediaType.TV, anime + ("sort_by" to "popularity.desc"), false),
+            "أفلام أنمي" to RowSource.Discover(MediaType.MOVIE, anime + ("sort_by" to "popularity.desc"), false),
+            "الأعلى تقييماً" to RowSource.Discover(MediaType.TV, anime + mapOf("sort_by" to "vote_average.desc", "vote_count.gte" to "300"), false),
+        )
+        fun publish() { rows = parts.entries.sortedBy { it.key }.map { it.value }.filter { it.second.second.isNotEmpty() } }
         viewModelScope.launch {
-            val anime = mapOf("with_original_language" to "ja", "with_genres" to "16")
-            val defs = listOf(
-                "أنمي رائج" to RowSource.Discover(MediaType.TV, anime + ("sort_by" to "popularity.desc"), false),
-                "أفلام أنمي" to RowSource.Discover(MediaType.MOVIE, anime + ("sort_by" to "popularity.desc"), false),
-                "الأعلى تقييماً" to RowSource.Discover(MediaType.TV, anime + mapOf("sort_by" to "vote_average.desc", "vote_count.gte" to "300"), false),
-            )
-            coroutineScope {
-                val season = async { runCatching { container.jikan.seasonNow().map { it.toSearchResult() } }.getOrDefault(emptyList()) }
-                val loaded = defs.map { (t, s) -> async { t to (s as RowSource? to runCatching { container.api.page(s, 1).results.filter { it.posterPath != null } }.getOrDefault(emptyList())) } }
-                rows = (listOf("موسم الأنمي الحالي" to (null as RowSource? to season.await())) + loaded.awaitAll()).filter { it.second.second.isNotEmpty() }
+            launch {
+                val r = runCatching { container.jikan.seasonNow().map { it.toSearchResult() } }.getOrDefault(emptyList())
+                parts[0] = "موسم الأنمي الحالي" to (null as RowSource? to r); publish()
             }
-            studios = coroutineScope { ANIME_STUDIOS.map { n -> async { runCatching { container.api.findCompany(n) }.getOrNull() } }.awaitAll().filterNotNull() }
+            defs.forEachIndexed { i, (t, src) ->
+                launch {
+                    val r = runCatching { container.api.page(src, 1).results.filter { it.posterPath != null } }.getOrDefault(emptyList())
+                    parts[i + 1] = t to (src as RowSource? to r); publish()
+                }
+            }
+            ANIME_STUDIOS.forEachIndexed { i, n ->
+                launch {
+                    runCatching { container.api.findCompany(n) }.getOrNull()?.let { studioParts[i] = it; studios = studioParts.entries.sortedBy { e -> e.key }.map { e -> e.value } }
+                }
+            }
         }
     }
 }
