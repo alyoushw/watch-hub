@@ -1,0 +1,277 @@
+package com.alyoushw.watchhub.data
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+
+/**
+ * LodyNet (Indian, Asian and Turkish films and series): the same flow as EgyBest / TukTuk. It finds the exact title on the
+ * site (name + year + type, or series + season + episode), lists the public servers the page declares, resolves each server
+ * to a video the in-app player can play (never a web page) and keeps only the ones that answer. Servers marked encrypted
+ * («Lody Plus», a paid subscription) are never touched. Switched on in Settings; off by default.
+ */
+class LodyNetSourceProvider : WatchSourceProvider {
+    private val embeds = TopCinemaSourceProvider()
+    private val probe = StreamProbe(verifyHlsSegments = true)
+
+    /** Cheap check for the detail page: is there a page for this exact title? (No server is opened.) */
+    suspend fun available(query: SourceQuery): Boolean = withContext(Dispatchers.IO) {
+        try {
+            if (query.type == MediaType.TV) {
+                // A series: its season page exists on the site (the episode is chosen afterwards).
+                val base = base()
+                val titles = aliases(query)
+                titles.take(2).any { t -> searchResults(read(base.newBuilder().addQueryParameter("s", t).build().toString(), base), base).any { seasonMatches(it.title, query, titles) } }
+            } else locate(query, resolveServers = false) != null
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    }
+
+    override suspend fun search(query: SourceQuery): List<WatchSource> = withContext(Dispatchers.IO) {
+        if (!query.valid) return@withContext emptyList()
+        listOfNotNull(locate(query, resolveServers = true))
+    }
+
+    override suspend fun find(query: SourceQuery, id: String): WatchSource? = withContext(Dispatchers.IO) {
+        if (!query.valid) return@withContext null
+        val post = Regex("lodynet-(\\d{1,10})").matchEntire(id)?.groupValues?.get(1) ?: return@withContext null
+        val base = base()
+        resolve(read(base.newBuilder().addQueryParameter("p", post).build().toString(), base), base, query, null)
+    }
+
+    override suspend fun findVariant(query: SourceQuery, id: String, variantId: String): WatchSource? = withContext(Dispatchers.IO) {
+        if (!query.valid) return@withContext null
+        val post = Regex("lodynet-(\\d{1,10})").matchEntire(id)?.groupValues?.get(1) ?: return@withContext null
+        val base = base()
+        resolve(read(base.newBuilder().addQueryParameter("p", post).build().toString(), base), base, query, variantId)
+    }
+
+    private suspend fun locate(query: SourceQuery, resolveServers: Boolean): WatchSource? {
+        if (!query.valid) return null
+        val base = base()
+        val titles = aliases(query)
+        val visited = mutableSetOf<String>()
+        for (title in titles.take(2)) {
+            val results = searchResults(read(base.newBuilder().addQueryParameter("s", title).build().toString(), base), base)
+            if (query.type == MediaType.MOVIE) {
+                for (hit in results.filter { movieMatches(it.title, query, titles) }.take(3)) {
+                    if (!visited.add(hit.url)) continue
+                    val doc = try { read(hit.url, base) } catch (e: CancellationException) { throw e } catch (_: Exception) { continue }
+                    if (!resolveServers) return pageSource(doc, query)
+                    resolve(doc, base, query, null)?.let { return it }
+                }
+            } else {
+                for (season in results.filter { seasonMatches(it.title, query, titles) }.take(3)) {
+                    if (!visited.add(season.url)) continue
+                    val episode = findEpisode(season.url, base, query) ?: continue
+                    if (!resolveServers) return pageSource(episode, query)
+                    resolve(episode, base, query, null)?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
+    /** Season pages list their episodes newest first, a few pages deep. */
+    private fun findEpisode(seasonUrl: String, base: HttpUrl, query: SourceQuery): Document? {
+        var next: String? = seasonUrl
+        for (page in 1..6) {
+            val doc = try { read(next ?: break, base) } catch (e: CancellationException) { throw e } catch (_: Exception) { return null }
+            val hit = doc.select("#AreaNewly .ItemNewly a[title][href]").firstOrNull { a ->
+                a.absUrl("href").toHttpUrlOrNull()?.host == base.host && episodeNumber(a.attr("title")) == query.episode
+            }
+            if (hit != null) return try { read(hit.absUrl("href"), base) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            next = doc.select("a.next, a[rel=next], a.next.page-numbers").map { it.absUrl("href") }
+                .firstOrNull { it.toHttpUrlOrNull()?.host == base.host }
+                ?: doc.select("a[href*=/page/${page + 1}/]").map { it.absUrl("href") }.firstOrNull { it.toHttpUrlOrNull()?.host == base.host }
+        }
+        return null
+    }
+
+    /** A source with no servers yet: only proves the exact page exists (for the detail-page button). */
+    private fun pageSource(doc: Document, query: SourceQuery): WatchSource? {
+        val page = doc.location().toHttpUrlOrNull() ?: return null
+        val post = postId(doc) ?: return null
+        return WatchSource("lodynet-$post", "lodynet", "LodyNet", query, emptyList(),
+            attribution = "LodyNet · ${query.originalTitle} · $page", licenceUrl = page.toString(),
+            webLinks = listOf(SourceWebLink("LodyNet", page.toString())))
+    }
+
+    private suspend fun resolve(doc: Document, base: HttpUrl, query: SourceQuery, targetId: String?): WatchSource? {
+        val page = doc.location().toHttpUrlOrNull()?.takeIf { it.host == base.host } ?: return null
+        val post = postId(doc) ?: return null
+        val servers = parseServers(doc.html())
+        val limit = Semaphore(3)
+        val variants = coroutineScope {
+            servers.withIndex().filter { (_, s) -> !s.encrypted && s.embedUrl != null && s.embedUrl.toHttpUrlOrNull()?.host in EMBED_HOSTS }
+                .map { (index, server) -> async {
+                    limit.withPermit {
+                        try {
+                            embeds.resolveEmbed(server.embedUrl!!, page.toString(), server.name, index.toString(), EMBED_HOSTS)
+                                .mapIndexed { n, variant -> variant.copy(id = "lody-${server.id}-$n") }
+                                .filter { targetId == null || it.id == targetId }
+                                .filter { probe.compatible(it) }
+                                .map { describe(it) }
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { emptyList() }
+                    }
+                } }.awaitAll().flatten().distinctBy { it.url }
+        }
+        // Direct playback only: a page with no playable server is "no source", never a web page offered as a video.
+        if (variants.isEmpty()) return null
+        return WatchSource("lodynet-$post", "lodynet", "LodyNet", query, variants,
+            attribution = "LodyNet · ${query.originalTitle} · $page", licenceUrl = page.toString())
+    }
+
+    /**
+     * The label shows what the playlist really offers: an HLS master lists «تلقائي» and its resolutions (the player then applies the
+     * viewer's choice); one resolution is shown alone; a file with no declared quality says so instead of guessing from the title.
+     */
+    private fun describe(variant: SourceVariant): SourceVariant {
+        val server = variant.label.substringBefore(" · ")
+        if (variant.transport != SourceTransport.HLS) return variant.copy(label = "$server · جودة واحدة (${variant.transport.name})")
+        val heights = try {
+            val request = Request.Builder().url(variant.url).apply { variant.httpHeaders.forEach { (k, v) -> header(k, v) } }.build()
+            SourceHttp.client.newCall(request).execute().use { r ->
+                if (!r.isSuccessful) emptyList() else hlsHeights(r.body?.source()?.let { s -> s.request(256 * 1024L); s.buffer.clone().readUtf8() }.orEmpty())
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        val label = when {
+            heights.size > 1 -> "$server · تلقائي (${heights.joinToString("، ") { "${it}p" }})"
+            heights.size == 1 -> "$server · ${heights.first()}p"
+            else -> "$server · HLS"
+        }
+        return variant.copy(label = label)
+    }
+
+    private fun aliases(query: SourceQuery) = listOfNotNull(query.searchTitle, query.originalTitle)
+        .filter { it.isNotBlank() }.distinctBy { SourceQuery.titleKey(it) }
+
+    private fun base(): HttpUrl {
+        val now = System.currentTimeMillis()
+        cached?.takeIf { now - cachedAt < 10 * 60_000L }?.let { return it }
+        // The site rotates domains (m4.llodynet.cyou → … → current): follow the redirects and keep the live host.
+        for (start in listOf(START, FALLBACK)) {
+            try {
+                SourceHttp.client.newCall(Request.Builder().url(start).header("User-Agent", AGENT).build()).execute().use { r ->
+                    if (r.isSuccessful) {
+                        val live = r.request.url.newBuilder().encodedPath("/").query(null).fragment(null).build()
+                        if (live.isHttps) { cached = live; cachedAt = now; return live }
+                    }
+                }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { /* try the next entry point */ }
+        }
+        throw SourceException("تعذر الوصول إلى لودي نت حالياً")
+    }
+
+    private fun read(url: String, base: HttpUrl): Document {
+        val parsed = url.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: throw SourceException("رابط لودي نت غير متوافق")
+        return SourceHttp.client.newCall(Request.Builder().url(parsed).header("User-Agent", AGENT).build()).execute().use { response ->
+            if (!response.isSuccessful) throw SourceException("تعذر الوصول إلى لودي نت (${response.code})")
+            val source = response.body?.source() ?: throw SourceException("صفحة لودي نت فارغة")
+            if (source.request(3 * 1024 * 1024L + 1)) throw SourceException("صفحة لودي نت أكبر من الحد المسموح")
+            Jsoup.parse(source.readByteArray().toString(Charsets.UTF_8), response.request.url.toString())
+        }
+    }
+
+    private fun searchResults(doc: Document, base: HttpUrl): List<Hit> =
+        doc.select("#AreaNewly .ItemNewly a[title][href]").mapNotNull { a ->
+            val url = a.absUrl("href").toHttpUrlOrNull()?.takeIf { it.host == base.host } ?: return@mapNotNull null
+            Hit(Jsoup.parse(a.attr("title")).text(), url.toString())
+        }.distinctBy { it.url }
+
+    data class Hit(val title: String, val url: String)
+
+    companion object {
+        private const val START = "https://m4.llodynet.cyou/"
+        private const val FALLBACK = "https://lodynet.top/"
+        private const val AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+        @Volatile private var cached: HttpUrl? = null
+        @Volatile private var cachedAt = 0L
+        private val json = Json { ignoreUnknownKeys = true }
+        private val ORDINALS = listOf("الاول", "الثاني", "الثالث", "الرابع", "الخامس", "السادس", "السابع", "الثامن", "التاسع", "العاشر")
+        private val LANGUAGES = setOf("hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "ur", "gu", "tr", "ko", "ja", "zh", "cn", "th", "id", "ms", "tl", "vi", "fil")
+        private val COUNTRIES = setOf("IN", "PK", "BD", "LK", "NP", "TR", "KR", "JP", "CN", "TW", "HK", "TH", "ID", "MY", "PH", "VN")
+
+        /** LodyNet carries Indian, Asian and Turkish works only: other works never ask it. */
+        fun covers(originalLanguage: String?, countries: List<String>): Boolean =
+            originalLanguage?.lowercase() in LANGUAGES || countries.any { it.uppercase() in COUNTRIES }
+
+        /** Only embed hosts the shared resolver reads (same set as EgyBest). */
+        val EMBED_HOSTS = setOf("uqload.vc", "uqload.net", "www.mp4upload.com", "mp4upload.com", "vidspeed.org", "vidmoly.org", "1vid.xyz", "mp4plus.org",
+            "forafile.com", "smoothpre.com", "minochinos.com", "stmruby.com", "streamruby.com", "hgcloud.to", "playmogo.com", "mixdrop.top", "mixdrop.ps",
+            "mixdrop.ag", "voe.sx")
+
+        data class Server(val name: String, val id: Int, val encrypted: Boolean, val embedUrl: String?)
+
+        @Serializable
+        private data class RawServer(@SerialName("Name") val name: String = "", @SerialName("Embed") val embed: String = "",
+            @SerialName("Id") val id: Int = 0, @SerialName("Encrypted") val encrypted: Boolean = false)
+
+        /** The page declares its servers as `ServersWatch: [...]` with base64 embed addresses; encrypted ones are the paid plan. */
+        fun parseServers(html: String): List<Server> {
+            val raw = Regex("ServersWatch:\\s*(\\[.*?\\]),\\s*ID:", RegexOption.DOT_MATCHES_ALL).find(html)?.groupValues?.get(1) ?: return emptyList()
+            val list = try { json.decodeFromString(ListSerializer(RawServer.serializer()), raw) } catch (_: Exception) { return emptyList() }
+            return list.map { s ->
+                val url = if (s.encrypted || s.embed.isBlank()) null
+                else try { String(java.util.Base64.getDecoder().decode(s.embed), Charsets.UTF_8) } catch (_: Exception) { null }
+                Server(s.name, s.id, s.encrypted, url?.takeIf { it.toHttpUrlOrNull()?.isHttps == true })
+            }
+        }
+
+        /** The post number the page reports about itself (used to find it again later without storing a temporary link). */
+        fun postId(doc: Document): String? = Regex("PostData\\s*=\\s*\\{.*?\\bID:\\s*(\\d{1,10})", RegexOption.DOT_MATCHES_ALL)
+            .find(doc.html())?.groupValues?.get(1) ?: Regex("SeoData\\.Id\\s*=\\s*(\\d{1,10})").find(doc.html())?.groupValues?.get(1)
+
+        /** Declared resolutions of an HLS master playlist, highest first (empty for a plain media playlist). */
+        fun hlsHeights(text: String): List<Int> = Regex("#EXT-X-STREAM-INF:[^\\n]*RESOLUTION=\\d+x(\\d+)").findAll(text)
+            .mapNotNull { it.groupValues[1].toIntOrNull() }.distinct().sortedDescending().toList()
+
+        private fun norm(value: String) = value.map { char -> when (char) {
+            'أ', 'إ', 'آ' -> 'ا'; 'ة' -> 'ه'; 'ى' -> 'ي'; in '٠'..'٩' -> '0' + (char - '٠'); in '۰'..'۹' -> '0' + (char - '۰'); else -> char
+        } }.joinToString("").trim()
+
+        private val TAIL = Regex("\\b(مترجم|مترجمه|مدبلج|مدبلجه|عربي|اونلاين|كامل|كاملا|اون لاين)\\b")
+
+        fun episodeNumber(raw: String): Int? = Regex("الحلقه\\s*(\\d+)").find(norm(raw))?.groupValues?.get(1)?.toIntOrNull()
+
+        /** «فيلم Spark 2026 مترجم» ↔ the film: same name (any alias) and the same year. */
+        fun movieMatches(raw: String, query: SourceQuery, aliases: List<String>): Boolean {
+            val text = norm(raw)
+            if (!text.startsWith("فيلم ")) return false
+            val years = Regex("\\b(?:18|19|20|21)\\d{2}\\b").findAll(text).mapNotNull { it.value.toIntOrNull() }.toList()
+            if (query.year !in years) return false
+            val name = TAIL.replace(text.removePrefix("فيلم "), " ").replace(Regex("\\b${query.year}\\b"), " ")
+            return aliases.any { SourceQuery.titleKey(norm(it)) == SourceQuery.titleKey(name) }
+        }
+
+        /** «مسلسل X الموسم الثاني مترجم» (a season page) ↔ the series and season; no season word means the first. */
+        fun seasonMatches(raw: String, query: SourceQuery, aliases: List<String>): Boolean {
+            val text = norm(raw)
+            val body = when {
+                text.startsWith("مسلسل ") -> text.removePrefix("مسلسل ")
+                text.startsWith("الموسم ") -> text.substringAfter("لمسلسل ", "")
+                else -> return false
+            }
+            val seasonWord = Regex("الموسم\\s+(\\S+)").find(text)?.groupValues?.get(1)
+            val season = if (seasonWord == null) 1 else seasonWord.toIntOrNull() ?: ORDINALS.indexOf(seasonWord).takeIf { it >= 0 }?.plus(1) ?: return false
+            if (season != (query.season?.takeIf { it > 0 } ?: 1)) return false
+            val name = TAIL.replace(body.substringBefore("الموسم"), " ").replace(Regex("\\b(?:18|19|20|21)\\d{2}\\b"), " ")
+            return aliases.any { SourceQuery.titleKey(norm(it)) == SourceQuery.titleKey(name) }
+        }
+    }
+}

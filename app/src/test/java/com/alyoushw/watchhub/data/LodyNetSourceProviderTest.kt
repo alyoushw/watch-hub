@@ -1,0 +1,71 @@
+package com.alyoushw.watchhub.data
+
+import org.jsoup.Jsoup
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Parsing and matching of LodyNet pages, with text taken from the real site (December 2026). */
+class LodyNetSourceProviderTest {
+    // A real page declares its servers like this; «Lody Plus 1» is the paid, encrypted one.
+    private val page = """<script>const EncryptionStatus = false;
+        const PostData = {
+        ServersWatch: [{"Name":"Lody Plus 1","Embed":"","Id":73,"Encrypted":true},{"Name":"Uqload","Embed":"aHR0cHM6Ly91cWxvYWQudmMvZW1iZWQtOWd3NHcxdWJudGs4Lmh0bWw=","Id":302,"Encrypted":false},{"Name":"old","Embed":"aHR0cDovL3ZpZHRvLm1lL2VtYmVkLXU1YWpoMXp2Y2xkdi5odG1s","Id":5,"Encrypted":false}],
+        ID: 39044,
+        Type: 2,
+        FirstServerWatch: { ID: 35164 }
+        };</script><script>var SeoData = {}; SeoData.Id = 39044;</script>"""
+
+    @Test fun serversSkipPaidAndPlainHttp() {
+        val servers = LodyNetSourceProvider.parseServers(page)
+        assertEquals(3, servers.size)
+        assertTrue(servers[0].encrypted); assertNull(servers[0].embedUrl)
+        assertEquals("https://uqload.vc/embed-9gw4w1ubntk8.html", servers[1].embedUrl)
+        // an old http-only host is never offered
+        assertNull(servers[2].embedUrl)
+    }
+
+    @Test fun postIdFromPage() = assertEquals("39044", LodyNetSourceProvider.postId(Jsoup.parse(page)))
+
+    @Test fun hlsResolutionsListedHighestFirst() {
+        val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2,RESOLUTION=1920x1080\nb.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=3,RESOLUTION=640x360\nc.m3u8"
+        assertEquals(listOf(1080, 720, 360), LodyNetSourceProvider.hlsHeights(master))
+        assertTrue(LodyNetSourceProvider.hlsHeights("#EXTM3U\n#EXTINF:6,\nseg.ts").isEmpty())
+    }
+
+    private fun movie(title: String, year: Int, alt: String? = null) = SourceQuery(MediaType.MOVIE, 1, title, year, searchTitle = alt)
+    private fun tv(title: String, season: Int?, ep: Int) = SourceQuery(MediaType.TV, 1, title, 2024, season ?: 1, ep, searchTitle = null)
+
+    @Test fun movieNeedsSameNameAndYear() {
+        val q = movie("Spark", 2026)
+        assertTrue(LodyNetSourceProvider.movieMatches("فيلم Spark 2026 مترجم", q, listOf("Spark")))
+        assertFalse(LodyNetSourceProvider.movieMatches("فيلم Spark 2025 مترجم", q, listOf("Spark")))
+        assertFalse(LodyNetSourceProvider.movieMatches("فيلم Spark Plug 2026 مترجم", q, listOf("Spark")))
+        assertFalse(LodyNetSourceProvider.movieMatches("مسلسل Spark 2026 مترجم", q, listOf("Spark")))
+        // a different film with the same first word (a sequel) is not accepted
+        assertFalse(LodyNetSourceProvider.movieMatches("فيلم Raaz: The Mystery Continues 2009 مترجم", movie("Raaz", 2009), listOf("Raaz")))
+    }
+
+    @Test fun seasonPagesMatchBySeries() {
+        val aliases = listOf("أمنية حب")
+        assertTrue(LodyNetSourceProvider.seasonMatches("مسلسل أمنية حب الموسم الثاني مترجم", tv("أمنية حب", 2, 34), aliases))
+        assertFalse(LodyNetSourceProvider.seasonMatches("مسلسل أمنية حب الموسم الثاني مترجم", tv("أمنية حب", 1, 1), aliases))
+        assertTrue(LodyNetSourceProvider.seasonMatches("مسلسل أمنية حب مترجم", tv("أمنية حب", 1, 1), aliases))
+        assertTrue(LodyNetSourceProvider.seasonMatches("الموسم الأول لمسلسل Akka 2026 مترجم", tv("Akka", 1, 1), listOf("Akka")))
+        assertFalse(LodyNetSourceProvider.seasonMatches("مسلسل حب وأمنية Love & Wish مترجم", tv("أمنية حب", 1, 1), aliases))
+    }
+
+    @Test fun episodeNumberFromTitle() {
+        assertEquals(35, LodyNetSourceProvider.episodeNumber("مسلسل أمنية حب الموسم الثاني مترجم الحلقة 35"))
+        assertNull(LodyNetSourceProvider.episodeNumber("مسلسل أمنية حب مترجم"))
+    }
+
+    @Test fun onlyIndianAsianTurkishWorksAskTheSite() {
+        assertTrue(LodyNetSourceProvider.covers("hi", emptyList()))
+        assertTrue(LodyNetSourceProvider.covers("en", listOf("IN")))
+        assertTrue(LodyNetSourceProvider.covers("tr", emptyList()))
+        assertFalse(LodyNetSourceProvider.covers("en", listOf("US")))
+    }
+}

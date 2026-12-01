@@ -543,6 +543,7 @@ private fun DetailContent(
                     listOf("tuktuk" to "تشغيل TukTuk", "moviz-time" to "تشغيل Moviz Time", "topcinema" to "تشغيل TopCinema", "egybest" to "تشغيل EgyBest").forEach { (id, label) ->
                         SourceWatchButton(info.sourceLookup().copy(providerId = id), onOpenSources, Modifier.fillMaxWidth(), label = label)
                     }
+                    LodyNetWatchButton(info, onOpenSources)
                 }
             } }
 
@@ -1199,4 +1200,17 @@ private fun ProviderLine(provider: ProviderDto, onClick: () -> Unit) {
         Text(provider.name, modifier = Modifier.weight(1f))
         Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
     }
+}
+
+
+/** «تشغيل لودي نت»: shown only when it is switched on in Settings, the work is Indian / Asian / Turkish and the site really has this title. */
+@Composable
+private fun LodyNetWatchButton(info: DetailInfo, onOpenSources: (SourceLookup) -> Unit) {
+    val settings = appContainer().settings
+    val enabled by settings.lodynetEnabled.collectAsStateWithLifecycle()
+    if (!enabled || !com.alyoushw.watchhub.data.LodyNetSourceProvider.covers(info.originalLanguage, info.countries)) return
+    val lookup = remember(info.id, info.type) { info.sourceLookup().copy(providerId = "lodynet") }
+    var found by remember(info.id, info.type) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(info.id, info.type) { found = com.alyoushw.watchhub.data.LodyNetSourceProvider().available(lookup.query) }
+    if (found == true) SourceWatchButton(lookup, onOpenSources, Modifier.fillMaxWidth(), label = "تشغيل لودي نت")
 }

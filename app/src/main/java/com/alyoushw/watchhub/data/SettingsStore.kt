@@ -393,6 +393,14 @@ class SettingsStore(context: Context) {
         _webUrl.value = v.ifEmpty { DEFAULT_WEB_URL }
     }
 
+    /** LodyNet as an extra watch source: off until the owner switches it on (experimental). */
+    private val _lodynetEnabled = MutableStateFlow(prefs.getBoolean("lodynet_enabled", false))
+    val lodynetEnabled: StateFlow<Boolean> = _lodynetEnabled.asStateFlow()
+    fun setLodynetEnabled(value: Boolean) {
+        prefs.edit().putBoolean("lodynet_enabled", value).apply()
+        _lodynetEnabled.value = value
+    }
+
     private val _torrentIndexEnabled = MutableStateFlow(prefs.getBoolean("torrent_index_enabled", true))
     val torrentIndexEnabled: StateFlow<Boolean> = _torrentIndexEnabled.asStateFlow()
     fun setTorrentIndexEnabled(value: Boolean) {
