@@ -19,6 +19,9 @@ Set these secrets in the existing service's environment, never in Git:
 | `DATABASE_URL` | PostgreSQL connection URL. Both `postgres://` and `postgresql://` are supported with psycopg. SQLite is a local development fallback only. |
 | `ADMIN_API_KEY` | Strong random server-side key for all writes, sync, TMDB access and playback. |
 | `TMDB_ACCESS_TOKEN` | TMDB API Read Access Token; alternatively `TMDB_API_KEY`. |
+| `REFERENCE_SYNC_ENABLED` | Set `true` to crawl public reference catalog metadata, without player extraction. |
+| `REFERENCE_SYNC_LIMIT` | Metadata pages refreshed per interval (default 50, maximum 100). |
+| `DATABASE_EXPIRES_AT` | Optional expiry date reported by `/health`; does not extend database lifetime. |
 | `SYNC_INTERVAL_SECONDS` | Refresh interval, default 21600 (six hours), minimum 300. |
 | `PERSISTENT_STORAGE` | Set `true` only for SQLite on an actual persistent mounted disk; does not create storage. |
 
@@ -46,6 +49,8 @@ Interactive OpenAPI: `/docs`, schema: `/openapi.json`.
 | POST | `/api/v1/admin/import` | Atomic JSON batch import; key required |
 | GET | `/api/v1/admin/tmdb/search?q=title&kind=movie` | Search TMDB for an explicit match; key required |
 | POST | `/api/v1/admin/tmdb/import` | Import a chosen TMDB movie or series, including its seasons' episodes; key required |
+| POST | `/api/v1/admin/reference/sync?limit=50` | Import oldest/unseen reference pages from public movie/series sitemaps; key required |
+| GET | `/api/v1/admin/export` | Export catalog JSON for backup/migration; key required |
 | POST | `/api/v1/admin/sync` | Refresh all linked titles and episodes; key required |
 | GET | `/api/v1/admin/status` | Counts, last sync outcome and process-local refresh lock; key required |
 
@@ -77,7 +82,7 @@ Batch limits: 500 titles, 10,000 episodes, 10,000 sources. Invalid references or
 
 ## Automatic updates and limits
 
-A single-worker process refreshes linked TMDB titles and episodes every configured interval. The first automatic run occurs after that interval; use `/admin/sync` for an immediate run. No new unrelated titles are discovered automatically. New owned-source batches should be pushed by the licensed content provider to `/admin/import`. Expiring playback URLs need fresh provider batches; this version does not renew them or fetch arbitrary feeds.
+A single-worker process refreshes linked TMDB titles and episodes every configured interval. The first automatic run occurs after that interval; use `/admin/sync` for an immediate run. When `REFERENCE_SYNC_ENABLED=true`, each run additionally discovers movie/series URLs from the reference sitemap and processes unseen/oldest pages first. Stable page-derived IDs prevent duplicates. Only explicitly listed seasons and episode numbers are imported; player code, embeds and video URLs are never extracted. Metadata from this reference is unverified, with `source_url` and `metadata_provider` identifying its origin. Different translated/source pages may represent the same real work; they require confirmed TMDB linkage before merging. Reference refresh preserves manually attached TMDB identity. No automatic title-to-TMDB guessing occurs. New owned-source batches should be pushed by the licensed content provider to `/admin/import`. Expiring playback URLs need fresh provider batches; this version does not renew them or fetch arbitrary feeds.
 
 Run one worker/instance: refresh locking is process-local. On a free Render service, the refresh worker stops while the service sleeps; this is not a guaranteed wall-clock schedule. No paid cron or wake-up service was created. Refresh errors are recorded in `/admin/status`; a later run retries. HTTP 503 indicates missing TMDB configuration; 502 indicates an upstream failure. The server preserves existing playback sources during TMDB updates.
 
@@ -95,3 +100,10 @@ Base URL: `https://faselhd-api-xdl2.onrender.com` (verify deployed version via `
 ## Validation recorded 2026-12-01
 
 Local live Uvicorn HTTP checks cover every route, authentication rejection, invalid source rejection, atomic rollback, identity conflicts, deduplication, and SQLite retention across a process restart. Fixtures are temporary and are not real imports. Actual TMDB retrieval, PostgreSQL, production persistence and licensed video playback remain unverified until the required credentials/storage/provider are configured. See `STATUS.md` for the deployment handoff.
+
+
+## Existing Render service and temporary database
+
+`render.yaml` is scoped only to `faselhd-api` and `faselhd-catalog`. Adopt the matching existing resources rather than creating a duplicate service. It configures the internal database URL through `fromDatabase`, keeps both plans free, adds `/health` readiness checks, and enables reference metadata refresh. Existing administrator/TMDB environment variables are preserved. Do not apply it to the official Watch Hub service.
+
+The free database created on 2026-12-01 expires **2026-12-31**. This is restart-safe storage during the free database lifetime, not permanent storage. Export `/api/v1/admin/export` before expiry and import into a durable database. No paid upgrade is authorized or configured. The current deployment and counts must be checked at `/health`, `/api/v1/stats`, and `/api/v1/admin/status`; code or a Blueprint file alone does not confirm deployment success.

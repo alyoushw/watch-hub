@@ -1,31 +1,28 @@
-# Delivery status — 2026-12-01
+# Delivery status — updated 2026-12-01
 
-## Implemented on isolated faselhd-api branch
+Changes are restricted to `faselhd-api/` on the `faselhd-api` branch. The official app and original service are excluded.
 
-- Compatible schema migration with TMDB descriptions and image paths.
-- Unique natural identities for titles, episodes and playback sources.
-- Atomic validated batch upserts and canonical ID mappings.
-- Metadata import from explicitly selected TMDB IDs, including series episodes.
-- Background refresh, manual refresh and refresh outcome reporting.
-- Season/detail/statistics endpoints and private Watch Hub integration instructions.
+## Confirmed before this deployment
 
-## Verified
+- Catalog version 0.2.0 was deployed automatically by Render at commit `7cafff1`.
+- Render workspace authorized by the owner: `My Workspace`.
+- Isolated free service: `srv-dc789g68bjmc73fd193g`.
+- Isolated free PostgreSQL 17 instance: `dpg-dc78hidg1s2s73arb200-a`, Virginia.
+- Database expires 2026-12-31; no paid service or permanent retention is claimed.
+- Local live HTTP validation passed 33 checks, including restart retention on SQLite. Temporary test fixtures are excluded from real import counts.
 
-33 local HTTP checks against live Uvicorn passed: all routes, access control, validation, duplicate handling, rollback, restart retention on local SQLite. TMDB routes return 503 when credentials are absent. No fixture was sent to production. No persistent test/CI/workflow files were added.
+## This release
 
-Existing production service responded to `/health` with `{"status":"ok"}`. `/api/v1/titles` returned `[]` before changes. Its published OpenAPI was version 0.1.0. Root `/` returned 404; it is not a health endpoint.
+- Render configuration uses an internal PostgreSQL reference, no credentials in Git.
+- Public reference metadata importer discovers movie/series sitemaps and records source URLs. It imports listed episode numbers and never extracts playback players.
+- Automatic metadata refresh processes oldest/unseen pages, with manual bounded refresh, status and JSON export.
+- TMDB import/search is implemented but needs the operator's own TMDB credential; no credential was found configured on the service.
+- No owned/licensed playback feed was supplied. Authorized playback source count remains zero unless a provider is added separately.
 
-## Outstanding blockers
+## Live outcome
 
-- Render connector reported no selected workspace and explicitly requires user confirmation. The available workspace is `My Workspace` (`tea-dbo8d8m7bikc7387tmh0`). Resource inspection, deployment configuration and manual deploy were not performed without that confirmation.
-- Production environment variables, existing database and service plan have not been inspected. Actual PostgreSQL configuration and credentials still need verification after workspace confirmation.
-- No TMDB credential was provided to the local runtime. Real upstream imports remain untested. Do not assume the production service is missing a credential until its configuration is inspected.
-- No owned/licensed playback feed or videos were supplied. No external playback extraction was performed.
-- Render free PostgreSQL expires after 30 days; do not claim it is permanent. Use an existing durable database or arrange a suitable free external database; any paid resource requires explicit user approval.
-- The background worker runs only while the web process is awake. A free sleeping service cannot guarantee scheduled refreshes.
+Consult `/health` for actual configured storage/version capability, `/api/v1/stats` for real counts, and protected `/api/v1/admin/status` for reference import progress. A committed configuration is not proof that a Blueprint was applied. The final conversation report records the deployment and counts verified after this commit.
 
-## Counts from this execution
+## Remaining requirements
 
-Real movies imported: **0**. Real series imported: **0**. Real episodes imported: **0**. Authorized playback sources added: **0**. Local fixtures are excluded.
-
-No paid services created. No official application/server files changed. Code readiness and local tests do not mean the production service has been deployed or the end-to-end system is ready.
+Durable storage beyond the free database expiry, a TMDB credential, and a licensed playback provider remain operator dependencies. A sleeping free web service cannot guarantee wall-clock scheduling. A reference listing does not prove video rights or TMDB accuracy. See README.md for private Watch Hub integration and backup/migration instructions.

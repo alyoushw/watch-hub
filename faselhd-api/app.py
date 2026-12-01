@@ -19,12 +19,16 @@ async def lifespan(app):
         c.execute(text("CREATE TABLE IF NOT EXISTS episodes (id VARCHAR(128) PRIMARY KEY, series_id VARCHAR(128) NOT NULL REFERENCES titles(id), season INTEGER NOT NULL, episode INTEGER NOT NULL, title TEXT NOT NULL)"))
         c.execute(text("CREATE TABLE IF NOT EXISTS sources (id VARCHAR(128) PRIMARY KEY, item_id VARCHAR(128) NOT NULL, url TEXT NOT NULL, rights_reference TEXT NOT NULL)"))
         columns = {column['name'] for column in inspect(c).get_columns('titles')}
-        for name in ('overview', 'poster_path', 'backdrop_path', 'original_title'):
+        for name in ('overview', 'poster_path', 'backdrop_path', 'original_title', 'source_url', 'metadata_provider'):
             if name not in columns:
                 c.execute(text(f'ALTER TABLE titles ADD COLUMN {name} TEXT'))
         c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS titles_tmdb_unique ON titles(kind, tmdb_id)"))
         c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS episodes_number_unique ON episodes(series_id, season, episode)"))
         c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS sources_url_unique ON sources(item_id, url)"))
+        episode_columns = {column['name'] for column in inspect(c).get_columns('episodes')}
+        if 'source_url' not in episode_columns:
+            c.execute(text('ALTER TABLE episodes ADD COLUMN source_url TEXT'))
+        c.execute(text('CREATE TABLE IF NOT EXISTS reference_pages (url TEXT PRIMARY KEY, last_checked TEXT NOT NULL)'))
         c.execute(text("CREATE TABLE IF NOT EXISTS sync_state (id INTEGER PRIMARY KEY, last_success TEXT, last_error TEXT)"))
     stop = threading.Event()
     worker = threading.Thread(target=scheduler, args=(stop, refresh_catalog), daemon=True)
@@ -34,7 +38,7 @@ async def lifespan(app):
     worker.join(timeout=1)
     if not worker.is_alive():
         engine.dispose()
-app = FastAPI(title="Independent media catalog", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Independent media catalog", version="0.3.0", lifespan=lifespan)
 def admin(x_api_key: str = Header(default="")):
     key = os.getenv("ADMIN_API_KEY")
     if not key or not secrets.compare_digest(key, x_api_key): raise HTTPException(401)
@@ -48,11 +52,14 @@ class Title(BaseModel):
     poster_path: str | None = None
     backdrop_path: str | None = None
     original_title: str | None = None
+    source_url: HttpUrl | None = None
+    metadata_provider: str | None = None
 class Episode(BaseModel):
     id: str = Field(min_length=1, max_length=128)
     series_id: str
     season: int = Field(ge=0)
     episode: int = Field(ge=1)
+    source_url: HttpUrl | None = None
     title: str = Field(min_length=1, max_length=1000)
 class Source(BaseModel):
     id: str = Field(min_length=1, max_length=128)
@@ -79,7 +86,9 @@ def health():
     persistent = engine.dialect.name == "postgresql" or os.getenv("PERSISTENT_STORAGE") == "true"
     return {"status":"ok", "database":engine.dialect.name, "persistent":persistent,
             "tmdb_configured":bool(os.getenv("TMDB_ACCESS_TOKEN") or os.getenv("TMDB_API_KEY")),
-            "auto_refresh_seconds":os.getenv("SYNC_INTERVAL_SECONDS", "21600")}
+            "auto_refresh_seconds":os.getenv("SYNC_INTERVAL_SECONDS", "21600"),
+            "database_expires_at":os.getenv("DATABASE_EXPIRES_AT"),
+            "reference_sync_enabled":os.getenv("REFERENCE_SYNC_ENABLED") == "true"}
 @app.get("/api/v1/titles")
 def titles(kind: Literal["movie","series"] | None = None, q: str = "", limit: int = Query(50,ge=1,le=100), offset: int = Query(0,ge=0)):
     condition = "kind=:kind AND " if kind else ""
@@ -130,7 +139,7 @@ def season_episodes(id: str, season: int):
 
 @app.get('/api/v1/admin/status', dependencies=[Depends(admin)])
 def admin_status():
-    return {'counts': stats(), 'sync': rows('SELECT * FROM sync_state WHERE id=1'),
+    return {'counts': stats(), 'sync': rows('SELECT * FROM sync_state ORDER BY id'),
             'refresh_running': lock.locked()}
 
 
@@ -138,8 +147,8 @@ def import_batch(batch: ImportBatch):
     from pydantic import ValidationError
     from sqlalchemy.exc import IntegrityError
     try:
-        titles_data = [Title.model_validate(item).model_dump() for item in batch.titles]
-        episodes_data = [Episode.model_validate(item).model_dump() for item in batch.episodes]
+        titles_data = [Title.model_validate(item).model_dump(mode="json") for item in batch.titles]
+        episodes_data = [Episode.model_validate(item).model_dump(mode="json") for item in batch.episodes]
         sources_data = [Source.model_validate(item).model_dump(mode='json') for item in batch.sources]
     except ValidationError:
         raise HTTPException(422, 'Invalid import record; check title, episode and HTTPS source schemas') from None
@@ -210,11 +219,12 @@ def refresh_catalog():
         raise HTTPException(409, 'Refresh already running')
     try:
         results = []
+        reference_result = reference_sync_unlocked(int(os.getenv('REFERENCE_SYNC_LIMIT', '50'))) if os.getenv('REFERENCE_SYNC_ENABLED') == 'true' else None
         for item in rows('SELECT kind,tmdb_id FROM titles WHERE tmdb_id IS NOT NULL'):
             results.append(import_batch(tmdb_batch(item['kind'], item['tmdb_id'])))
         with engine.begin() as c:
             c.execute(text('INSERT INTO sync_state (id,last_success,last_error) VALUES (1,:now,NULL) ON CONFLICT(id) DO UPDATE SET last_success=excluded.last_success,last_error=NULL'), {'now': datetime.now(timezone.utc).isoformat()})
-        return {'refreshed': len(results)}
+        return {'refreshed': len(results), 'reference': reference_result}
     except Exception:
         with engine.begin() as c:
             c.execute(text("INSERT INTO sync_state (id,last_error) VALUES (1,'Refresh failed; inspect configuration and retry') ON CONFLICT(id) DO UPDATE SET last_error=excluded.last_error"))
@@ -225,3 +235,50 @@ def refresh_catalog():
 @app.post('/api/v1/admin/sync', dependencies=[Depends(admin)])
 def sync():
     return refresh_catalog()
+
+
+def reference_sync_unlocked(limit):
+    from datetime import datetime, timezone
+    import httpx
+    from reference import catalog_urls, get, parse_page
+    now = datetime.now(timezone.utc).isoformat()
+    with httpx.Client(timeout=30, follow_redirects=False) as client:
+        urls = catalog_urls(client)
+        checked = {r['url']: r['last_checked'] for r in rows('SELECT url,last_checked FROM reference_pages')}
+        urls.sort(key=lambda url: (checked.get(url, ''), url))
+        selected = urls[:max(1, min(limit, 100))]
+        total = {'discovered': len(urls), 'processed': 0, 'inserted': 0, 'updated': 0, 'episodes': 0, 'failed': 0}
+        for url in selected:
+            try:
+                batch = parse_page(url, get(client, url))
+                existing = rows('SELECT * FROM titles WHERE id=:id', {'id': batch.titles[0]['id']})
+                if existing and existing[0]['tmdb_id']:
+                    batch.titles[0] = {**existing[0], 'source_url': url}
+                result = import_batch(batch)
+                for key in ('inserted', 'updated', 'episodes'):
+                    total[key] += result[key]
+                total['processed'] += 1
+            except (HTTPException, ValueError, httpx.HTTPError):
+                total['failed'] += 1
+            with engine.begin() as c:
+                c.execute(text('INSERT INTO reference_pages (url,last_checked) VALUES (:url,:now) ON CONFLICT(url) DO UPDATE SET last_checked=excluded.last_checked'), {'url': url, 'now': now})
+            import time
+            time.sleep(.2)
+        with engine.begin() as c:
+            import json
+            c.execute(text('INSERT INTO sync_state (id,last_success,last_error) VALUES (2,:now,:summary) ON CONFLICT(id) DO UPDATE SET last_success=excluded.last_success,last_error=excluded.last_error'), {'now': now, 'summary': json.dumps(total)})
+        return total
+
+@app.post('/api/v1/admin/reference/sync', dependencies=[Depends(admin)])
+def reference_sync(limit: int = Query(50, ge=1, le=100)):
+    if not lock.acquire(blocking=False):
+        raise HTTPException(409, 'Refresh already running')
+    try:
+        return reference_sync_unlocked(limit)
+    finally:
+        lock.release()
+
+
+@app.get('/api/v1/admin/export', dependencies=[Depends(admin)])
+def export_catalog():
+    return {table: rows(f'SELECT * FROM {table} ORDER BY id') for table in ('titles', 'episodes', 'sources')}
