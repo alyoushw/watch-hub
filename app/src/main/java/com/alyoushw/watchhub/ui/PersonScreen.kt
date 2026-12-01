@@ -231,11 +231,11 @@ private fun PersonHeader(person: PersonDetails, englishBio: String?, wiki: com.a
         if (w != null && w.text.length > bio.length) {
             // TMDB has little: the full Wikipedia article.
             SectionTitle("السيرة")
-            TranslatedText(w.text, isEnglish = !w.arabic, style = MaterialTheme.typography.bodyMedium)
+            TranslatedText(com.alyoushw.watchhub.data.ArabicTranslator.clean(w.text), isEnglish = !w.arabic, style = MaterialTheme.typography.bodyMedium)
             Text("المصدر: ويكيبيديا", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else if (bio.isNotBlank()) {
             SectionTitle("السيرة")
-            TranslatedText(bio, isEnglish = arabicBio.isBlank(), style = MaterialTheme.typography.bodyMedium)
+            TranslatedText(com.alyoushw.watchhub.data.ArabicTranslator.clean(bio), isEnglish = arabicBio.isBlank(), style = MaterialTheme.typography.bodyMedium)
         } else if (w == null) {
             Text("ما لقينا سيرة لهذا الشخص في TMDB ولا ويكيبيديا.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
