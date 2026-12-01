@@ -624,38 +624,6 @@ private fun NextHome(nav: NavHostController) {
                 }
             }
         }
-        item(key = "continue") {
-            ContinueWatchingRow(
-                onOpenSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
-                kinds = setOf(WatchEntry.EPISODE, WatchEntry.MOVIE, WatchEntry.ANIME),
-                onOpenTitle = { t, i -> nav.openDetail(t, i) },
-                onOpenLive = { nav.navigate("live") },
-                onOpenAnime = { nav.navigate(it.animeLookup().route()) },
-                onOpenEpisode = { e -> nav.navigate("episode/" + Uri.encode(e.key)) },
-            )
-        }
-        item(key = "matches") { MatchesStrip(nav) }
-        item(key = "tiles") {
-            val tiles = buildList {
-                add(QuickTile("الأنمي", WhIcons.Anime, Color(0xFF8E2DE2), "anime"))
-                add(QuickTile("المباريات", WhIcons.Sports, Color(0xFF11823B), "matches"))
-                add(QuickTile("القنوات", WhIcons.LiveTv, Color(0xFFB3123A), "live"))
-                if (xtream.any { it.isComplete }) add(QuickTile("حساباتي", WhIcons.Account, Color(0xFF1F5FA8), "xtream"))
-            }
-            LazyRow(contentPadding = PaddingValues(horizontal = WhDimens.gutter), horizontalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
-                items(tiles) { t ->
-                    Row(
-                        Modifier.width(150.dp).height(64.dp).focusFrame(RoundedCornerShape(WhDimens.rTile)).clip(RoundedCornerShape(WhDimens.rTile))
-                            .background(Brush.linearGradient(listOf(t.color, t.color.copy(alpha = 0.5f))))
-                            .clickable { nav.navigate(t.route) }.padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(WhDimens.sm),
-                    ) {
-                        Icon(t.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(WhDimens.iconLg))
-                        Text(t.label, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
-                    }
-                }
-            }
-        }
         if (vm.trending.isNotEmpty()) item(key = "top10") {
             TitleRow(title = "الأكثر مشاهدة هذا الأسبوع", items = vm.trending, ranked = true, onOpen = { nav.openTitle(it) })
         }
