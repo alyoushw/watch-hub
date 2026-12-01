@@ -30,15 +30,20 @@ class LodyNetSourceProvider : WatchSourceProvider {
     private val probe = StreamProbe(verifyHlsSegments = true)
 
     /** Cheap check for the detail page: is there a page for this exact title? (No server is opened.) */
-    suspend fun available(query: SourceQuery): Boolean = withContext(Dispatchers.IO) {
+    suspend fun available(query: SourceQuery): Boolean = unavailableReason(query) == null
+
+    /** null when the site has this exact title; otherwise why not (shown on the detail page so a missing button is never a mystery). */
+    suspend fun unavailableReason(query: SourceQuery): String? = withContext(Dispatchers.IO) {
         try {
-            if (query.type == MediaType.TV) {
+            val found = if (query.type == MediaType.TV) {
                 // A series: its season page exists on the site (the episode is chosen afterwards).
                 val base = base()
                 val titles = aliases(query)
                 titles.take(2).any { t -> searchResults(read(base.newBuilder().addQueryParameter("s", t).build().toString(), base), base).any { seasonMatches(it.title, query, titles) } }
             } else locate(query, resolveServers = false) != null
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+            if (found) null else "ما لقينا هذا العمل في لودي نت"
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { "تعذر الاتصال بلودي نت: ${e.message ?: e.javaClass.simpleName}" }
     }
 
     override suspend fun search(query: SourceQuery): List<WatchSource> = withContext(Dispatchers.IO) {

@@ -1203,14 +1203,23 @@ private fun ProviderLine(provider: ProviderDto, onClick: () -> Unit) {
 }
 
 
-/** «تشغيل لودي نت»: shown only when it is switched on in Settings, the work is Indian / Asian / Turkish and the site really has this title. */
+/** «تشغيل لودي نت»: only for Indian / Asian / Turkish works; shown when the site really has this title, and says why when it does not. */
 @Composable
 private fun LodyNetWatchButton(info: DetailInfo, onOpenSources: (SourceLookup) -> Unit) {
     val settings = appContainer().settings
     val enabled by settings.lodynetEnabled.collectAsStateWithLifecycle()
-    if (!enabled || !com.alyoushw.watchhub.data.LodyNetSourceProvider.covers(info.originalLanguage, info.countries)) return
+    if (!com.alyoushw.watchhub.data.LodyNetSourceProvider.covers(info.originalLanguage, info.countries)) return
+    if (!enabled) {
+        Text("لودي نت مطفي: فعّله من الإعدادات ← «لودي نت (تجريبي)»", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
     val lookup = remember(info.id, info.type) { info.sourceLookup().copy(providerId = "lodynet") }
-    var found by remember(info.id, info.type) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(info.id, info.type) { found = com.alyoushw.watchhub.data.LodyNetSourceProvider().available(lookup.query) }
-    if (found == true) SourceWatchButton(lookup, onOpenSources, Modifier.fillMaxWidth(), label = "تشغيل لودي نت")
+    var reason by remember(info.id, info.type) { mutableStateOf<String?>("جاري البحث في لودي نت…") }
+    var done by remember(info.id, info.type) { mutableStateOf(false) }
+    LaunchedEffect(info.id, info.type) {
+        reason = com.alyoushw.watchhub.data.LodyNetSourceProvider().unavailableReason(lookup.query)
+        done = true
+    }
+    if (done && reason == null) SourceWatchButton(lookup, onOpenSources, Modifier.fillMaxWidth(), label = "تشغيل لودي نت")
+    else reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
 }
