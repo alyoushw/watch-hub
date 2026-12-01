@@ -237,14 +237,14 @@ data class DetailInfo(
                 genreIds = ar.genres.map { it.id }.filter { it > 0 },
                 genrePairs = ar.genres.filter { it.id > 0 && it.name.isNotBlank() },
                 related = buildList {
-                    ar.collection?.takeIf { it.id > 0 }?.let { add("📚 ${it.name}" to ContentLink(ContentLink.COLLECTION, "${it.id}", it.name)) }
-                    ar.networks.filter { it.id > 0 && it.name.isNotBlank() }.take(2).forEach { add("📺 ${it.name}" to ContentLink(ContentLink.NETWORK, "${it.id}", it.name)) }
-                    ar.productionCompanies.filter { it.id > 0 && it.name.isNotBlank() }.take(3).forEach { add("🏢 ${it.name}" to ContentLink(ContentLink.COMPANY, "${it.id}", it.name)) }
+                    ar.collection?.takeIf { it.id > 0 }?.let { add("سلسلة: ${it.name}" to ContentLink(ContentLink.COLLECTION, "${it.id}", it.name)) }
+                    ar.networks.filter { it.id > 0 && it.name.isNotBlank() }.take(2).forEach { add("شبكة: ${it.name}" to ContentLink(ContentLink.NETWORK, "${it.id}", it.name)) }
+                    ar.productionCompanies.filter { it.id > 0 && it.name.isNotBlank() }.take(3).forEach { add("إنتاج: ${it.name}" to ContentLink(ContentLink.COMPANY, "${it.id}", it.name)) }
                     ar.originCountry.ifEmpty { ar.productionCountries.map { it.code } }.filter { it.isNotBlank() }.distinct().take(2).forEach { c ->
                         val label = countryLabel(c) ?: c
-                        add("${countryFlag(c).orEmpty()} $label".trim() to ContentLink(ContentLink.COUNTRY, c, label))
+                        add("بلد: $label" to ContentLink(ContentLink.COUNTRY, c, label))
                     }
-                    ar.year?.let { add("📅 $it" to ContentLink(ContentLink.YEAR, it, "إنتاج $it")) }
+                    ar.year?.let { add("سنة $it" to ContentLink(ContentLink.YEAR, it, "إنتاج $it")) }
                 },
                 cast = ar.aggregateCredits?.cast.orEmpty().sortedBy { it.order }.take(25)
                     .map { CastMember(it.id, it.name, it.roles.firstOrNull { r -> !r.character.isNullOrBlank() }?.character, it.profilePath) }
@@ -949,7 +949,7 @@ private fun Facts(info: DetailInfo, onOpenLink: ((ContentLink) -> Unit)? = null)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 info.genrePairs.forEach { g ->
                     AssistChip(modifier = Modifier.focusFrame(), onClick = { onOpenLink(ContentLink.genre(info.type, g.id, g.name)) },
-                        label = { Text("${Genres.forTmdb(info.type, g.id)?.emoji.orEmpty()} ${g.name}".trim(), color = Gold) })
+                        label = { Text(g.name, color = Gold) })
                 }
             }
         } else if (info.genres.isNotEmpty()) {

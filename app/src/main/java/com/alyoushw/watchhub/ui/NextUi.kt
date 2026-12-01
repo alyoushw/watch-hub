@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -120,9 +121,9 @@ import java.util.Locale
 
 private enum class NextTab(val route: String, val label: String, val icon: ImageVector) {
     HOME("n-home", "الرئيسية", Icons.Filled.Home),
-    SERIES("n-series", "مسلسلات", Icons.AutoMirrored.Filled.List),
-    MOVIES("n-movies", "أفلام", Icons.Filled.PlayArrow),
-    EPISODES("n-episodes", "الحلقات", Icons.Filled.DateRange),
+    SERIES("n-series", "مسلسلات", WhIcons.Tv),
+    MOVIES("n-movies", "أفلام", WhIcons.Movie),
+    EPISODES("n-episodes", "الحلقات", WhIcons.CalendarMonth),
     MORE("n-more", "المزيد", Icons.Filled.Menu),
 }
 
@@ -437,6 +438,7 @@ private fun PosterGrid(list: PagedList?, onOpen: (SearchResult) -> Unit, empty: 
     ) {
         header()
         if (list != null) {
+            if (list.items.isEmpty() && list.loading) items(12) { Skeleton(Modifier.aspectRatio(WhDimens.posterAspect)) }
             if (list.total > 0) item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(String.format(Locale.US, "%,d", list.total) + " عمل", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
             }
@@ -459,6 +461,8 @@ private fun PosterGrid(list: PagedList?, onOpen: (SearchResult) -> Unit, empty: 
 }
 
 // ───────────────────────────── home ─────────────────────────────
+
+private data class QuickTile(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val color: Color, val route: String)
 
 private data class HomeRowDef(val title: String, val type: MediaType, val params: Map<String, String>)
 
@@ -545,24 +549,27 @@ private fun NextHome(nav: NavHostController) {
                 }
             }
             if (vm.trending.isNotEmpty()) HeroCarousel(items = vm.trending, header = header, onOpen = { nav.openTitle(it) })
-            else Column { header(); if (vm.loading) Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+            else Column { header(); if (vm.loading) Skeleton(Modifier.fillMaxWidth().height(210.dp).padding(horizontal = WhDimens.gutter)) }
         }
         item(key = "matches") { MatchesStrip(nav) }
         item(key = "tiles") {
             val tiles = buildList {
-                add(Triple("🌸 الأنمي", Color(0xFF8E2DE2), "anime"))
-                add(Triple("⚽ المباريات", Color(0xFF11823B), "matches"))
-                add(Triple("📺 القنوات", Color(0xFFB3123A), "live"))
-                if (xtream.any { it.isComplete }) add(Triple("📡 حساباتي", Color(0xFF1F5FA8), "xtream"))
+                add(QuickTile("الأنمي", WhIcons.Anime, Color(0xFF8E2DE2), "anime"))
+                add(QuickTile("المباريات", WhIcons.Sports, Color(0xFF11823B), "matches"))
+                add(QuickTile("القنوات", WhIcons.LiveTv, Color(0xFFB3123A), "live"))
+                if (xtream.any { it.isComplete }) add(QuickTile("حساباتي", WhIcons.Account, Color(0xFF1F5FA8), "xtream"))
             }
-            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(tiles) { (label, color, route) ->
-                    Box(
-                        Modifier.width(140.dp).height(64.dp).focusFrame(RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))
-                            .background(Brush.linearGradient(listOf(color, color.copy(alpha = 0.55f))))
-                            .clickable { nav.navigate(route) },
-                        contentAlignment = Alignment.Center,
-                    ) { Text(label, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White) }
+            LazyRow(contentPadding = PaddingValues(horizontal = WhDimens.gutter), horizontalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
+                items(tiles) { t ->
+                    Row(
+                        Modifier.width(150.dp).height(64.dp).focusFrame(RoundedCornerShape(WhDimens.rTile)).clip(RoundedCornerShape(WhDimens.rTile))
+                            .background(Brush.linearGradient(listOf(t.color, t.color.copy(alpha = 0.5f))))
+                            .clickable { nav.navigate(t.route) }.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(WhDimens.sm),
+                    ) {
+                        Icon(t.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(WhDimens.iconLg))
+                        Text(t.label, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
+                    }
                 }
             }
         }
@@ -576,13 +583,13 @@ private fun NextHome(nav: NavHostController) {
             )
         }
         if (vm.trending.isNotEmpty()) item(key = "top10") {
-            TitleRow(title = "🔥 الأكثر مشاهدة هذا الأسبوع", items = vm.trending, ranked = true, onOpen = { nav.openTitle(it) })
+            TitleRow(title = "الأكثر مشاهدة هذا الأسبوع", items = vm.trending, ranked = true, onOpen = { nav.openTitle(it) })
         }
         item(key = "genres") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionTitle("تصفّح حسب النوع", Modifier.padding(horizontal = 16.dp))
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(Genres.featured) { g -> Pill("${g.emoji} ${g.label}", false) { nav.openLink(ContentLink(ContentLink.GENRE, g.key, g.label)) } }
+                SectionHeader("تصفّح حسب النوع")
+                LazyRow(contentPadding = PaddingValues(horizontal = WhDimens.gutter), horizontalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
+                    items(Genres.featured) { g -> WhChip(g.label, false) { nav.openLink(ContentLink(ContentLink.GENRE, g.key, g.label)) } }
                 }
             }
         }
@@ -595,8 +602,14 @@ private fun NextHome(nav: NavHostController) {
                 onOpen = { nav.openTitle(it) },
             )
         }
+        if (vm.loading && vm.rows.isEmpty() && vm.error == null) items(4) { i ->
+            Column(verticalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
+                Skeleton(Modifier.padding(start = WhDimens.gutter).width(160.dp).height(16.dp), RoundedCornerShape(4.dp))
+                PosterRowSkeleton()
+            }
+        }
         if (vm.error != null && vm.rows.isEmpty()) item(key = "err") {
-            MessageBox(vm.error.orEmpty(), actionLabel = "حاول مرة ثانية", onAction = { vm.load(true) })
+            StateBox(vm.error.orEmpty(), actionLabel = "حاول مرة ثانية", onAction = { vm.load(true) })
         }
     }
 }
@@ -628,8 +641,10 @@ private fun MatchesStrip(nav: NavHostController) {
                 .background(MaterialTheme.colorScheme.surfaceContainer).clickable { nav.navigate("matches") }.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("⚽  اختر دورياتك وفرقك لتظهر مبارياتها هنا", fontSize = 14.sp, modifier = Modifier.weight(1f))
-            Text("‹", color = Gold, fontSize = 18.sp)
+            Icon(WhIcons.Sports, contentDescription = null, tint = Gold, modifier = Modifier.size(WhDimens.iconMd))
+            Spacer(Modifier.width(WhDimens.sm))
+            Text("اختر دورياتك وفرقك لتظهر مبارياتها هنا", fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Icon(WhIcons.ChevronEnd, contentDescription = null, tint = Gold, modifier = Modifier.size(WhDimens.iconMd))
         }
         return
     }
@@ -673,10 +688,11 @@ private fun MatchCard(m: LiveMatch, onOpen: () -> Unit, onChannels: () -> Unit) 
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(m.league, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Text(
-                "📺 القنوات", fontSize = 11.sp, color = Gold, fontWeight = FontWeight.Bold,
-                modifier = Modifier.focusFrame(CircleShape).clip(CircleShape).clickable(onClick = onChannels).padding(horizontal = 8.dp, vertical = 4.dp),
-            )
+            Row(Modifier.focusFrame(CircleShape).clip(CircleShape).clickable(onClick = onChannels).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Icon(WhIcons.LiveTv, contentDescription = null, tint = Gold, modifier = Modifier.size(14.dp))
+                Text("القنوات", fontSize = 11.sp, color = Gold, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -726,7 +742,7 @@ private fun CatalogScreen(type: MediaType, nav: NavHostController) {
     val list = lists.discover(source)
     when (dialog) {
         "sort" -> ChoiceDialog("الترتيب", SORTS, sort, { sort = it }) { dialog = null }
-        "genre" -> ChoiceDialog("النوع", listOf("كل الأنواع") + genres.map { "${it.emoji} ${it.label}" }, genre + 1, { genre = it - 1 }) { dialog = null }
+        "genre" -> ChoiceDialog("النوع", listOf("كل الأنواع") + genres.map { it.label }, genre + 1, { genre = it - 1 }) { dialog = null }
         "year" -> ChoiceDialog("السنة", listOf("كل السنوات") + years.map { "$it" }, year + 1, { year = it - 1 }) { dialog = null }
     }
     PosterGrid(list, onOpen = { nav.openTitle(it) }) {
@@ -735,10 +751,10 @@ private fun CatalogScreen(type: MediaType, nav: NavHostController) {
                 PageTitle(if (type == MediaType.MOVIE) "الأفلام" else "المسلسلات", nav)
                 PillRow(regionList.map { it.label }, region) { region = it }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { Pill("⇅ ${SORTS[sort]}", sort != 0) { dialog = "sort" } }
-                    item { Pill("☺ " + (genres.getOrNull(genre)?.label ?: "النوع"), genre >= 0) { dialog = "genre" } }
-                    item { Pill("📅 " + (years.getOrNull(year)?.toString() ?: "السنة"), year >= 0) { dialog = "year" } }
-                    if (genre >= 0 || year >= 0 || sort != 0) item { Pill("✕ مسح", false) { genre = -1; year = -1; sort = 0 } }
+                    item { WhChip(SORTS[sort], sort != 0, icon = WhIcons.Sort) { dialog = "sort" } }
+                    item { WhChip(genres.getOrNull(genre)?.label ?: "النوع", genre >= 0, icon = WhIcons.Tune) { dialog = "genre" } }
+                    item { WhChip(years.getOrNull(year)?.toString() ?: "السنة", year >= 0, icon = WhIcons.CalendarMonth) { dialog = "year" } }
+                    if (genre >= 0 || year >= 0 || sort != 0) item { WhChip("مسح الفلاتر", false, icon = Icons.Filled.Clear) { genre = -1; year = -1; sort = 0 } }
                 }
             }
         }
@@ -778,7 +794,7 @@ private fun EpisodesScreen(nav: NavHostController) {
                 PillRow(tabs.map { it.first }, tab) { tab = it }
                 if (anime) {
                     AnimeUpdatesRow(animeUpdates, false, onOpen = { nav.navigate(it.route()) }, onOpenDetails = { t, i -> nav.openDetail(t, i) })
-                    Pill("🗓 جدول الأنمي الأسبوعي", false) { nav.navigate("schedule") }
+                    WhChip("جدول الأنمي الأسبوعي", false, icon = WhIcons.CalendarMonth) { nav.navigate("schedule") }
                 }
             }
         }
@@ -802,10 +818,6 @@ private fun LinkScreen(link: ContentLink, nav: NavHostController) {
         }
     } else tabs?.getOrNull(tab)?.let { lists.discover(LinkSources.source(it, sort)) }
     val title = when (link.kind) {
-        ContentLink.GENRE -> "${Genres.byKey(link.id)?.emoji.orEmpty()} ${link.title}".trim()
-        ContentLink.COLLECTION -> "📚 ${link.title}"
-        ContentLink.NETWORK -> "📺 ${link.title}"
-        ContentLink.COMPANY -> "🏢 ${link.title}"
         else -> link.title
     }
     Column(Modifier.fillMaxSize()) {
@@ -869,12 +881,12 @@ private fun AnimeHub(nav: NavHostController) {
     LaunchedEffect(Unit) { updates.refresh() }
     val list = rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        item { BackTitle("🌸 الأنمي") { nav.popBackStack() } }
+        item { BackTitle("الأنمي") { nav.popBackStack() } }
         item {
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { Pill("🗓 الجدول الأسبوعي", true) { nav.navigate("schedule") } }
+                item { WhChip("الجدول الأسبوعي", true, icon = WhIcons.CalendarMonth) { nav.navigate("schedule") } }
                 items(listOf("action", "adventure", "comedy", "romance", "drama", "fantasy", "scifi", "mystery", "horror").mapNotNull { Genres.byKey(it) }) { g ->
-                    Pill("${g.emoji} ${g.label}", false) { nav.openLink(ContentLink(ContentLink.GENRE, g.key, g.label, preferAnime = true)) }
+                    WhChip(g.label, false) { nav.openLink(ContentLink(ContentLink.GENRE, g.key, g.label, preferAnime = true)) }
                 }
             }
         }
@@ -929,7 +941,7 @@ private fun ScheduleScreen(nav: NavHostController) {
         SearchResponse(results = r, page = 1, totalPages = 1, totalResults = r.size)
     }
     Column(Modifier.fillMaxSize()) {
-        BackTitle("🗓 جدول الأنمي الأسبوعي") { nav.popBackStack() }
+        BackTitle("جدول الأنمي الأسبوعي") { nav.popBackStack() }
         PosterGrid(list, onOpen = { nav.openTitle(it) }, empty = "ما فيه أنمي معروض في هذا اليوم") {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.bleed(12.dp)) {
@@ -943,22 +955,24 @@ private fun ScheduleScreen(nav: NavHostController) {
 
 // ───────────────────────────── more ─────────────────────────────
 
+private data class MoreTile(val icon: androidx.compose.ui.graphics.vector.ImageVector, val label: String, val route: String)
+
 @Composable
 private fun MoreScreen(nav: NavHostController) {
     val container = appContainer()
     val xtream by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     val subscriptions by container.settings.subscriptionsTab.collectAsStateWithLifecycle()
     val tiles = buildList {
-        add(Triple("⚽", "المباريات", "matches"))
-        add(Triple("📺", "القنوات المباشرة", "live"))
-        add(Triple("🌸", "الأنمي", "anime"))
-        add(Triple("🗓", "جدول الأنمي", "schedule"))
-        if (xtream.any { it.isComplete }) add(Triple("📡", "حسابات IPTV", "xtream"))
-        add(Triple("🔍", "البحث", "search"))
-        add(Triple("♡", "المفضلة", "watchlist"))
-        add(Triple("🕘", "سجل المشاهدة", "watch-history"))
-        if (subscriptions) add(Triple("💳", "اشتراكاتي", "subscriptions"))
-        add(Triple("⚙", "الإعدادات", "settings"))
+        add(MoreTile(WhIcons.Sports, "المباريات", "matches"))
+        add(MoreTile(WhIcons.LiveTv, "القنوات المباشرة", "live"))
+        add(MoreTile(WhIcons.Anime, "الأنمي", "anime"))
+        add(MoreTile(WhIcons.CalendarMonth, "جدول الأنمي", "schedule"))
+        if (xtream.any { it.isComplete }) add(MoreTile(WhIcons.Account, "حسابات IPTV", "xtream"))
+        add(MoreTile(Icons.Filled.Search, "البحث", "search"))
+        add(MoreTile(Icons.Filled.Favorite, "المفضلة", "watchlist"))
+        add(MoreTile(WhIcons.Schedule, "سجل المشاهدة", "watch-history"))
+        if (subscriptions) add(MoreTile(WhIcons.Account, "اشتراكاتي", "subscriptions"))
+        add(MoreTile(Icons.Filled.Settings, "الإعدادات", "settings"))
     }
     val grid = rememberLazyGridState()
     LazyVerticalGrid(
@@ -971,15 +985,15 @@ private fun MoreScreen(nav: NavHostController) {
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) { Text("المزيد", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 6.dp)) }
         items(tiles.size) { i ->
-            val (icon, label, route) = tiles[i]
+            val t = tiles[i]
             Column(
-                Modifier.height(96.dp).focusFrame(RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainer).clickable { nav.navigate(route) }.padding(8.dp),
+                Modifier.height(96.dp).focusFrame(RoundedCornerShape(WhDimens.rTile)).clip(RoundedCornerShape(WhDimens.rTile))
+                    .background(MaterialTheme.colorScheme.surfaceContainer).clickable { nav.navigate(t.route) }.padding(WhDimens.sm),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(icon, fontSize = 26.sp, color = Gold)
-                Text(label, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
+                Icon(t.icon, contentDescription = null, tint = Gold, modifier = Modifier.size(WhDimens.iconLg))
+                Text(t.label, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 2, modifier = Modifier.padding(top = WhDimens.sm))
             }
         }
     }
