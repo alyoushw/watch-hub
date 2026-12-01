@@ -1,6 +1,7 @@
 package com.alyoushw.watchhub.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -194,29 +195,84 @@ private fun monthMatches(ym: java.time.YearMonth): androidx.compose.runtime.Stat
     return st
 }
 
-/** The whole month, day by day, all tournaments; step back to see earlier months (the history). */
+/** A real month calendar: days with matches are ringed with a dot, today is gold; tap a day to see its matches by tournament. */
 @Composable
 private fun CalendarTab() {
     val ov = appContainer().matchOverlays
-    var ym by rememberSaveable { mutableIntStateOf(java.time.YearMonth.now().year * 12 + java.time.YearMonth.now().monthValue - 1) }
+    val now = java.time.LocalDate.now()
+    var ym by rememberSaveable { mutableIntStateOf(now.year * 12 + now.monthValue - 1) }
     val cur = java.time.YearMonth.of(ym / 12, ym % 12 + 1)
+    var picked by rememberSaveable { mutableIntStateOf(now.dayOfMonth) }
     val matches by monthMatches(cur)
     val zone = ZoneId.systemDefault()
-    val days = matches.dedupeMatches().groupBy { Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() }.toSortedMap()
+    val byDay = matches.dedupeMatches().groupBy { Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate().dayOfMonth }
     val list = rememberLazyListState()
-    val fmt = java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", java.util.Locale("ar"))
+    val offset = (cur.atDay(1).dayOfWeek.value + 1) % 7 // week starts Saturday
+    val weekdays = listOf("س", "ح", "ن", "ث", "ر", "خ", "ج")
     LazyColumn(Modifier.fillMaxSize().tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = WhDimens.xl), verticalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
         item(key = "nav") {
             Row(Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter), horizontalArrangement = Arrangement.spacedBy(WhDimens.sm), verticalAlignment = Alignment.CenterVertically) {
-                WhChip("الشهر السابق", false) { ym -= 1 }
-                Text(cur.format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale("ar"))), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
-                WhChip("التالي", false) { ym += 1 }
+                WhChip("›", false) { ym -= 1; picked = 1 }
+                Text(cur.format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale("ar"))), fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                WhChip("‹", false) { ym += 1; picked = 1 }
             }
         }
-        if (days.isEmpty()) item(key = "empty") { StateBox("جاري تحميل مباريات الشهر…") }
-        days.forEach { (day, ms) ->
-            item(key = "d-$day") { SectionHeader(day.format(fmt)) }
-            items(ms.sortedBy { it.startMs }, key = { "${it.leagueSlug}|${it.id}" }) { m -> VideoMatchRow(m) { ov.detailMatch = m } }
+        item(key = "weekdays") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter)) {
+                weekdays.forEach { Text(it, Modifier.weight(1f), textAlign = TextAlign.Center, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
+        val cells = offset + cur.lengthOfMonth()
+        val weeks = (cells + 6) / 7
+        items(weeks, key = { "w$it" }) { w ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (c in 0 until 7) {
+                    val day = w * 7 + c - offset + 1
+                    if (day < 1 || day > cur.lengthOfMonth()) { Spacer(Modifier.weight(1f)); continue }
+                    val has = byDay.containsKey(day)
+                    val isToday = cur.atDay(day) == now
+                    val sel = day == picked
+                    val shape = RoundedCornerShape(12.dp)
+                    Column(
+                        Modifier.weight(1f).height(46.dp).focusFrame(shape).clip(shape)
+                            .background(if (isToday || sel) Gold else MaterialTheme.colorScheme.surfaceContainer)
+                            .then(if (has && !isToday && !sel) Modifier.border(1.dp, Gold.copy(alpha = 0.7f), shape) else Modifier)
+                            .clickable { picked = day },
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text("$day", fontSize = 14.sp, fontWeight = if (has || isToday) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isToday || sel) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface)
+                        if (has) Box(Modifier.padding(top = 2.dp).size(5.dp).clip(CircleShape).background(if (isToday || sel) Color(0xFF1C1206) else Gold))
+                    }
+                }
+            }
+        }
+        val dayMatches = byDay[picked].orEmpty().sortedBy { it.startMs }
+        item(key = "dayTitle") { SectionHeader(cur.atDay(picked.coerceIn(1, cur.lengthOfMonth())).format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", java.util.Locale("ar")))) }
+        if (dayMatches.isEmpty()) item(key = "none") { StateBox(if (matches.isEmpty()) "جاري تحميل مباريات الشهر…" else "ما فيه مباريات في هذا اليوم") }
+        dayMatches.groupBy { it.league }.forEach { (league, ms) ->
+            item(key = "l-$league") { Text(league, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = WhDimens.gutter)) }
+            items(ms, key = { "${it.leagueSlug}|${it.id}" }) { m -> ScoreRow(m) { ov.detailMatch = m } }
+        }
+    }
+}
+
+/** Mockup row: home (right) · score or kick-off time (centre) · away (left). */
+@Composable
+private fun ScoreRow(m: LiveMatch, onOpen: () -> Unit) {
+    val mid = if (m.state == "pre") java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale("ar")).format(Instant.ofEpochMilli(m.startMs).atZone(ZoneId.systemDefault()))
+    else "${m.homeScore} - ${m.awayScore}"
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter).focusFrame(RoundedCornerShape(WhDimens.rCard)).clip(RoundedCornerShape(WhDimens.rCard))
+            .background(MaterialTheme.colorScheme.surfaceContainer).clickable(onClick = onOpen).padding(horizontal = WhDimens.md, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TeamLogo(m.homeLogo, m.home, 26.dp); Text(m.home, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(mid, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = if (m.state == "in") Color(0xFFFF5252) else MaterialTheme.colorScheme.onSurface)
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            Text(m.away, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis); TeamLogo(m.awayLogo, m.away, 26.dp)
         }
     }
 }
