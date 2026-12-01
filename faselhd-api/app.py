@@ -2,9 +2,11 @@ import os
 import secrets
 from typing import Literal
 from fastapi import FastAPI, HTTPException, Header, Depends, Query
-from pydantic import BaseModel, HttpUrl
-from sqlalchemy import create_engine, text
+from pydantic import BaseModel, HttpUrl, Field, field_validator
+from sqlalchemy import create_engine, text, inspect
 from contextlib import asynccontextmanager
+import threading
+from catalog import ImportBatch, TMDBImport, tmdb, tmdb_batch, scheduler, lock
 
 url = os.getenv("DATABASE_URL", "sqlite:///catalog.db")
 if url.startswith("postgres://"): url = url.replace("postgres://", "postgresql+psycopg://", 1)
@@ -16,56 +18,210 @@ async def lifespan(app):
         c.execute(text("CREATE TABLE IF NOT EXISTS titles (id VARCHAR(128) PRIMARY KEY, kind VARCHAR(10) NOT NULL, title TEXT NOT NULL, year INTEGER, tmdb_id INTEGER)"))
         c.execute(text("CREATE TABLE IF NOT EXISTS episodes (id VARCHAR(128) PRIMARY KEY, series_id VARCHAR(128) NOT NULL REFERENCES titles(id), season INTEGER NOT NULL, episode INTEGER NOT NULL, title TEXT NOT NULL)"))
         c.execute(text("CREATE TABLE IF NOT EXISTS sources (id VARCHAR(128) PRIMARY KEY, item_id VARCHAR(128) NOT NULL, url TEXT NOT NULL, rights_reference TEXT NOT NULL)"))
+        columns = {column['name'] for column in inspect(c).get_columns('titles')}
+        for name in ('overview', 'poster_path', 'backdrop_path', 'original_title'):
+            if name not in columns:
+                c.execute(text(f'ALTER TABLE titles ADD COLUMN {name} TEXT'))
+        c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS titles_tmdb_unique ON titles(kind, tmdb_id)"))
+        c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS episodes_number_unique ON episodes(series_id, season, episode)"))
+        c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS sources_url_unique ON sources(item_id, url)"))
+        c.execute(text("CREATE TABLE IF NOT EXISTS sync_state (id INTEGER PRIMARY KEY, last_success TEXT, last_error TEXT)"))
+    stop = threading.Event()
+    worker = threading.Thread(target=scheduler, args=(stop, refresh_catalog), daemon=True)
+    worker.start()
     yield
-app = FastAPI(title="Independent media catalog", lifespan=lifespan)
+    stop.set()
+    worker.join(timeout=1)
+    if not worker.is_alive():
+        engine.dispose()
+app = FastAPI(title="Independent media catalog", version="0.2.0", lifespan=lifespan)
 def admin(x_api_key: str = Header(default="")):
     key = os.getenv("ADMIN_API_KEY")
     if not key or not secrets.compare_digest(key, x_api_key): raise HTTPException(401)
 class Title(BaseModel):
-    id: str
+    id: str = Field(min_length=1, max_length=128)
     kind: Literal["movie","series"]
-    title: str
+    title: str = Field(min_length=1, max_length=1000)
     year: int | None = None
-    tmdb_id: int | None = None
+    tmdb_id: int | None = Field(default=None, gt=0)
+    overview: str | None = None
+    poster_path: str | None = None
+    backdrop_path: str | None = None
+    original_title: str | None = None
 class Episode(BaseModel):
-    id: str
+    id: str = Field(min_length=1, max_length=128)
     series_id: str
-    season: int
-    episode: int
-    title: str
+    season: int = Field(ge=0)
+    episode: int = Field(ge=1)
+    title: str = Field(min_length=1, max_length=1000)
 class Source(BaseModel):
-    id: str
+    id: str = Field(min_length=1, max_length=128)
     item_id: str
     url: HttpUrl
-    rights_reference: str
+    rights_reference: str = Field(min_length=1, max_length=2000)
+    @field_validator("rights_reference")
+    @classmethod
+    def rights_not_blank(cls, value):
+        if not value.strip():
+            raise ValueError("Rights reference required")
+        return value.strip()
+    @field_validator("url")
+    @classmethod
+    def secure_url(cls, value):
+        if value.scheme != "https":
+            raise ValueError("HTTPS playback URL required")
+        return value
 def rows(sql, params=None):
     with engine.connect() as c: return [dict(r) for r in c.execute(text(sql), params or {}).mappings()]
-def save(table, data):
-    keys = list(data)
-    sql = f"INSERT INTO {table} ({','.join(keys)}) VALUES ({','.join(':'+k for k in keys)}) ON CONFLICT(id) DO UPDATE SET " + ",".join(k+"=excluded."+k for k in keys if k!="id")
-    with engine.begin() as c: c.execute(text(sql), data)
-    return {"id":data["id"]}
 @app.get("/health")
 def health():
     rows("SELECT 1")
-    return {"status":"ok"}
+    persistent = engine.dialect.name == "postgresql" or os.getenv("PERSISTENT_STORAGE") == "true"
+    return {"status":"ok", "database":engine.dialect.name, "persistent":persistent,
+            "tmdb_configured":bool(os.getenv("TMDB_ACCESS_TOKEN") or os.getenv("TMDB_API_KEY")),
+            "auto_refresh_seconds":os.getenv("SYNC_INTERVAL_SECONDS", "21600")}
 @app.get("/api/v1/titles")
 def titles(kind: Literal["movie","series"] | None = None, q: str = "", limit: int = Query(50,ge=1,le=100), offset: int = Query(0,ge=0)):
-    return rows("SELECT * FROM titles WHERE (:kind IS NULL OR kind=:kind) AND LOWER(title) LIKE LOWER(:q) ORDER BY id LIMIT :lim OFFSET :off", {"kind":kind,"q":"%"+q+"%","lim":limit,"off":offset})
+    condition = "kind=:kind AND " if kind else ""
+    return rows("SELECT * FROM titles WHERE " + condition + "LOWER(title) LIKE LOWER(:q) ORDER BY id LIMIT :lim OFFSET :off", {"kind":kind,"q":"%"+q+"%","lim":limit,"off":offset})
 @app.get("/api/v1/series/{id}/episodes")
 def episodes(id: str):
+    if title_detail(id)["kind"] != "series":
+        raise HTTPException(404, "Series not found")
     return rows("SELECT * FROM episodes WHERE series_id=:id ORDER BY season,episode",{"id":id})
 @app.get("/api/v1/playback/{id}", dependencies=[Depends(admin)])
 def playback(id: str):
     return rows("SELECT id,item_id,url FROM sources WHERE item_id=:id",{"id":id})
 @app.put("/api/v1/admin/titles", dependencies=[Depends(admin)])
-def put_title(item: Title): return save("titles",item.model_dump())
+def put_title(item: Title): return import_batch(ImportBatch(titles=[item.model_dump()]))
 @app.put("/api/v1/admin/episodes", dependencies=[Depends(admin)])
 def put_episode(item: Episode):
-    if not rows("SELECT id FROM titles WHERE id=:id AND kind='series'",{"id":item.series_id}): raise HTTPException(404,"Series not found")
-    return save("episodes",item.model_dump())
+    return import_batch(ImportBatch(episodes=[item.model_dump()]))
 @app.put("/api/v1/admin/sources", dependencies=[Depends(admin)])
 def put_source(item: Source):
-    if not item.rights_reference.strip(): raise HTTPException(400,"Rights reference required")
-    if not rows("SELECT id FROM titles WHERE id=:id UNION SELECT id FROM episodes WHERE id=:id",{"id":item.item_id}): raise HTTPException(404,"Item not found")
-    return save("sources",item.model_dump(mode="json"))
+    return import_batch(ImportBatch(sources=[item.model_dump(mode="json")]))
+
+@app.get('/api/v1/stats')
+def stats():
+    counts = {name: rows(f'SELECT COUNT(*) AS count FROM {name}')[0]['count']
+              for name in ('titles', 'episodes', 'sources')}
+    counts['movies'] = rows("SELECT COUNT(*) AS count FROM titles WHERE kind='movie'")[0]['count']
+    counts['series'] = counts['titles'] - counts['movies']
+    counts['seasons'] = rows('SELECT COUNT(*) AS count FROM (SELECT DISTINCT series_id,season FROM episodes) AS seasons')[0]['count']
+    return counts
+
+@app.get('/api/v1/titles/{id}')
+def title_detail(id: str):
+    found = rows('SELECT * FROM titles WHERE id=:id', {'id': id})
+    if not found:
+        raise HTTPException(404, 'Title not found')
+    return found[0]
+
+@app.get('/api/v1/series/{id}/seasons')
+def seasons(id: str):
+    if title_detail(id)['kind'] != 'series':
+        raise HTTPException(404, 'Series not found')
+    return rows('SELECT season, COUNT(*) AS episode_count FROM episodes WHERE series_id=:id GROUP BY season ORDER BY season', {'id': id})
+
+@app.get('/api/v1/series/{id}/seasons/{season}/episodes')
+def season_episodes(id: str, season: int):
+    seasons(id)
+    return rows('SELECT * FROM episodes WHERE series_id=:id AND season=:season ORDER BY episode', {'id': id, 'season': season})
+
+@app.get('/api/v1/admin/status', dependencies=[Depends(admin)])
+def admin_status():
+    return {'counts': stats(), 'sync': rows('SELECT * FROM sync_state WHERE id=1'),
+            'refresh_running': lock.locked()}
+
+
+def import_batch(batch: ImportBatch):
+    from pydantic import ValidationError
+    from sqlalchemy.exc import IntegrityError
+    try:
+        titles_data = [Title.model_validate(item).model_dump() for item in batch.titles]
+        episodes_data = [Episode.model_validate(item).model_dump() for item in batch.episodes]
+        sources_data = [Source.model_validate(item).model_dump(mode='json') for item in batch.sources]
+    except ValidationError:
+        raise HTTPException(422, 'Invalid import record; check title, episode and HTTPS source schemas') from None
+    counts = {'inserted': 0, 'updated': 0, 'titles': len(titles_data), 'episodes': len(episodes_data), 'sources': len(sources_data)}
+    aliases = {}
+    try:
+        with engine.begin() as c:
+            for table, items in [('titles', titles_data), ('episodes', episodes_data), ('sources', sources_data)]:
+                for data in items:
+                    original_id = data['id']
+                    if table == 'titles':
+                        if c.execute(text('SELECT id FROM episodes WHERE id=:id'), data).scalar():
+                            raise HTTPException(409, 'ID already belongs to an episode')
+                        existing = c.execute(text('SELECT id,kind,tmdb_id FROM titles WHERE id=:id'), data).mappings().first()
+                        if existing and (existing['kind'] != data['kind'] or (existing['tmdb_id'] and existing['tmdb_id'] != data['tmdb_id'])):
+                            raise HTTPException(409, 'Title ID already belongs to another content identity')
+                        natural = c.execute(text('SELECT id FROM titles WHERE kind=:kind AND tmdb_id=:tmdb_id'), data).scalar() if data['tmdb_id'] else None
+                    elif table == 'episodes':
+                        if c.execute(text('SELECT id FROM titles WHERE id=:id'), data).scalar():
+                            raise HTTPException(409, 'ID already belongs to a title')
+                        data['series_id'] = aliases.get(data['series_id'], data['series_id'])
+                        if not c.execute(text("SELECT id FROM titles WHERE id=:series_id AND kind='series'"), data).scalar():
+                            raise HTTPException(404, 'Series not found')
+                        natural = c.execute(text('SELECT id FROM episodes WHERE series_id=:series_id AND season=:season AND episode=:episode'), data).scalar()
+                    else:
+                        data['item_id'] = aliases.get(data['item_id'], data['item_id'])
+                        title_kind = c.execute(text('SELECT kind FROM titles WHERE id=:item_id'), data).scalar()
+                        episode_exists = c.execute(text('SELECT id FROM episodes WHERE id=:item_id'), data).scalar()
+                        if title_kind != 'movie' and not episode_exists:
+                            raise HTTPException(404, 'Playback requires a movie or episode')
+                        natural = c.execute(text('SELECT id FROM sources WHERE item_id=:item_id AND url=:url'), data).scalar()
+                    if natural:
+                        data['id'] = natural
+                    aliases[original_id] = data['id']
+                    exists = c.execute(text(f'SELECT id FROM {table} WHERE id=:id'), data).scalar()
+                    if exists and table == 'episodes':
+                        old = c.execute(text('SELECT series_id,season,episode FROM episodes WHERE id=:id'),data).mappings().one()
+                        if any(old[k] != data[k] for k in ('series_id','season','episode')):
+                            raise HTTPException(409, 'Episode ID already belongs to another episode')
+                    if exists and table == 'sources':
+                        old = c.execute(text('SELECT item_id FROM sources WHERE id=:id'),data).scalar()
+                        if old != data['item_id']:
+                            raise HTTPException(409, 'Source ID already belongs to another item')
+                    keys = list(data)
+                    sql = f"INSERT INTO {table} ({','.join(keys)}) VALUES ({','.join(':'+k for k in keys)}) ON CONFLICT(id) DO UPDATE SET " + ','.join(k+'=excluded.'+k for k in keys if k != 'id')
+                    c.execute(text(sql), data)
+                    counts['updated' if exists else 'inserted'] += 1
+    except IntegrityError:
+        raise HTTPException(409, 'Conflicting content identity; import rolled back') from None
+    return {**counts, 'ids': aliases}
+
+@app.post('/api/v1/admin/import', dependencies=[Depends(admin)])
+def batch_import(batch: ImportBatch):
+    return import_batch(batch)
+
+@app.get('/api/v1/admin/tmdb/search', dependencies=[Depends(admin)])
+def tmdb_search(q: str = Query(min_length=1, max_length=200), kind: Literal['movie','series'] = 'movie'):
+    return tmdb('search/' + ('movie' if kind == 'movie' else 'tv'), query=q)
+
+@app.post('/api/v1/admin/tmdb/import', dependencies=[Depends(admin)])
+def tmdb_import(item: TMDBImport):
+    return import_batch(tmdb_batch(item.kind, item.tmdb_id))
+
+
+def refresh_catalog():
+    from datetime import datetime, timezone
+    if not lock.acquire(blocking=False):
+        raise HTTPException(409, 'Refresh already running')
+    try:
+        results = []
+        for item in rows('SELECT kind,tmdb_id FROM titles WHERE tmdb_id IS NOT NULL'):
+            results.append(import_batch(tmdb_batch(item['kind'], item['tmdb_id'])))
+        with engine.begin() as c:
+            c.execute(text('INSERT INTO sync_state (id,last_success,last_error) VALUES (1,:now,NULL) ON CONFLICT(id) DO UPDATE SET last_success=excluded.last_success,last_error=NULL'), {'now': datetime.now(timezone.utc).isoformat()})
+        return {'refreshed': len(results)}
+    except Exception:
+        with engine.begin() as c:
+            c.execute(text("INSERT INTO sync_state (id,last_error) VALUES (1,'Refresh failed; inspect configuration and retry') ON CONFLICT(id) DO UPDATE SET last_error=excluded.last_error"))
+        raise
+    finally:
+        lock.release()
+
+@app.post('/api/v1/admin/sync', dependencies=[Depends(admin)])
+def sync():
+    return refresh_catalog()
