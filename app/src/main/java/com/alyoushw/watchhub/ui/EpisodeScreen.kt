@@ -273,14 +273,15 @@ fun EpisodeScreen(
             }
             val titleC: @Composable () -> Unit = {
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(entry.title, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(entry.title, fontSize = 17.sp, lineHeight = 22.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.ExtraBold)
                     val line = buildString {
                         if (isSeries && target != null) append("الموسم ${target.first} · الحلقة ${target.second}")
                         current?.name?.takeIf { it.isNotBlank() && !it.startsWith("الحلقة") }?.let { append(" · $it") }
                     }.ifBlank { entry.subtitle.orEmpty() }
                     if (line.isNotBlank()) Text(line, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    if (entry.durationMs > 0) Text(
-                        if (entry.finished) "شاهدتها كاملة" else "وصلت إلى ${com.alyoushw.watchhub.player.formatTime(entry.positionMs)} من ${com.alyoushw.watchhub.player.formatTime(entry.durationMs)}",
+                    if (entry.finished) Text("✓ تمت مشاهدتها", color = Color(0xFF3FC47A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    else if (entry.durationMs > 0 && entry.positionMs > 5_000) Text(
+                        "توقفت عند ${com.alyoushw.watchhub.player.formatTime(entry.positionMs)} من ${com.alyoushw.watchhub.player.formatTime(entry.durationMs)}",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp,
                     )
                     current?.overview?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp)) }
@@ -354,8 +355,13 @@ fun EpisodeScreen(
                     }
                 }
             } else {
-                item(key = "preview") { previewC() }
-                item(key = "title") { titleC() }
+                // Phone: a small preview with the title beside it, then the buttons (the preview no longer fills the page).
+                item(key = "head") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(0.46f)) { previewC() }
+                        Box(Modifier.weight(0.54f).padding(end = 0.dp)) { titleC() }
+                    }
+                }
                 item(key = "actions") { actionsC() }
                 item(key = "links") { linksC() }
                 if (isSeries) item(key = "source") { sourceC() }
@@ -397,8 +403,8 @@ fun EpisodeScreen(
                                     TmdbApi.image(ep.stillPath, "w300")?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                                     Text("الحلقة ${ep.episodeNumber}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                                         modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 6.dp, vertical = 1.dp))
-                                    if ((season to ep.episodeNumber) in watched) Icon(Icons.Filled.Check, contentDescription = "شوهدت", tint = Color(0xFF3FC47A),
-                                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp))
+                                    if ((season to ep.episodeNumber) in watched) Text("✓ تمت مشاهدتها", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF2E9E62)).padding(horizontal = 6.dp, vertical = 2.dp))
                                     if (isCurrent) ProgressStrip(entry, Modifier.align(Alignment.BottomCenter))
                                 }
                                 Text(if (busyEpisode == ep.episodeNumber) "نجهّز الحلقة…" else ep.name?.takeIf { it.isNotBlank() } ?: "الحلقة ${ep.episodeNumber}", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp,

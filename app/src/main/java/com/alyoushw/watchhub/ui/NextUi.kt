@@ -738,12 +738,14 @@ private fun MatchesStrip(nav: NavHostController) {
 @Composable
 private fun MatchCard(m: LiveMatch, onOpen: () -> Unit, onChannels: () -> Unit) {
     val live = m.state == "in"
+    // The whole card opens the match (only the «القنوات» button inside opens the channels).
     Column(
-        Modifier.width(214.dp).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(10.dp),
+        Modifier.width(214.dp).focusFrame(RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(onClick = onOpen).padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)).clickable(onClick = onOpen).padding(4.dp),
+            Modifier.fillMaxWidth().padding(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
