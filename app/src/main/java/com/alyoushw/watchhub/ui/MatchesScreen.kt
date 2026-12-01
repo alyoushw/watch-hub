@@ -119,7 +119,7 @@ internal data class ClubRef(val slug: String, val id: String, val name: String, 
  * clubs. Tap a match to choose which of your sources plays it; tap a club for its page.
  */
 @Composable
-fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
+fun MatchesScreen(onOpenMatchSettings: () -> Unit, initialSub: Int = 0, showStrip: Boolean = true) {
     val container = appContainer()
     val favLeagues by container.settings.matchLeagues.collectAsStateWithLifecycle()
     val favTeams by container.settings.matchTeams.collectAsStateWithLifecycle()
@@ -128,7 +128,7 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
     var all by remember { mutableStateOf(MatchesMemo.list) }
     LaunchedEffect(all) { all?.let { MatchesMemo.list = it } }
     var failed by remember { mutableStateOf(false) }
-    var sub by remember { mutableIntStateOf(0) }
+    var sub by remember { mutableIntStateOf(initialSub) }
     var dayOffset by remember { mutableIntStateOf(0) }
     var statusFilter by remember { mutableIntStateOf(0) }
     // The pages on top (a match, a club, a league) live in the app-wide state and are drawn by MatchOverlaysHost.
@@ -183,7 +183,7 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit) {
 
     val tabListState = androidx.compose.foundation.lazy.rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().tvScrollAssist(tabListState), state = tabListState, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item(key = "sub") {
+        if (showStrip) item(key = "sub") {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 listOf("المباريات", "الترتيب", "فريقي").forEachIndexed { i, t ->
                     Text(

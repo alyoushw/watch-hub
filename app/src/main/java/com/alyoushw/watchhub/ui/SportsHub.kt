@@ -1,6 +1,10 @@
 package com.alyoushw.watchhub.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,31 +54,203 @@ import com.alyoushw.watchhub.data.ScoresApi
 import java.time.Instant
 import java.time.ZoneId
 
+private val HUB_TABS = listOf("اليوم", "التقويم", "البطولات", "الترتيب", "فريقي", "الأهداف")
+
 /**
- * The reorganised sports section: one hub with clear tabs — المباريات (the tested matches board
- * with its own standings and «فريقي»), البطولات (every league & cup, each opening the full
- * tournament page: table, fixtures, scorers, transfers, videos), and الفيديوهات (recent matches,
- * each opening its goals and summary). Every tournament, team, player and match stays clickable,
- * because each tab routes into the existing, tested match/league/club/player pages.
+ * The sports section as designed: a sports banner (so it is clear you are in المباريات), the tabs in one framed bar whose
+ * gold marker slides to the chosen tab, then the tab's page. Every tournament, team, player and match stays clickable.
  */
 @Composable
 fun SportsHub(onOpenMatchSettings: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val tabs = listOf(
-        Triple("اليوم", WhIcons.Sports, 0),
-        Triple("التقويم", WhIcons.Sports, 3),
-        Triple("البطولات", WhIcons.Trophy, 1),
-        Triple("الأهداف والملخصات", WhIcons.Movie, 2),
-    )
+    val month by monthMatches(java.time.YearMonth.now())
+    val today = java.time.LocalDate.now()
+    val zone = ZoneId.systemDefault()
+    val todays = month.dedupeMatches().filter { Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() == today }
+    val live = todays.count { it.state == "in" }
     Column(Modifier.fillMaxSize()) {
-        LazyRow(contentPadding = PaddingValues(horizontal = WhDimens.gutter, vertical = WhDimens.xs), horizontalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
-            items(tabs) { (label, icon, i) -> WhChip(label, tab == i, icon = icon) { tab = i } }
-        }
+        SportsBanner(tab, todays.size, live)
+        FramedTabs(HUB_TABS, tab) { tab = it }
+        Spacer(Modifier.height(WhDimens.sm))
         when (tab) {
-            0 -> MatchesScreen(onOpenMatchSettings = onOpenMatchSettings)
-            1 -> TournamentsTab()
-            2 -> SportsVideosTab()
-            3 -> CalendarTab()
+            0 -> TodayTab(month)
+            1 -> CalendarTab()
+            2 -> TournamentsTab()
+            3 -> StandingsPickTab()
+            4 -> MatchesScreen(onOpenMatchSettings = onOpenMatchSettings, initialSub = 2, showStrip = false)
+            5 -> SportsVideosTab()
+        }
+    }
+}
+
+/** A pitch-green banner: the section's name and what is on now. */
+@Composable
+private fun SportsBanner(tab: Int, matchesToday: Int, live: Int) {
+    val shape = RoundedCornerShape(20.dp)
+    val sub = when (tab) {
+        0 -> if (matchesToday > 0) "$matchesToday مباراة اليوم" else "لا مباريات اليوم في بطولاتك"
+        1 -> "التقويم · كل أيام الشهر"
+        2 -> "كل البطولات"
+        3 -> "جداول الترتيب"
+        4 -> "فرقك المفضلة"
+        else -> "أهداف وملخصات آخر ٣٠ يوم"
+    }
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter).height(112.dp).clip(shape)
+            .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0B3D20), Color(0xFF0F6A35), Color(0xFF0B4A27)))),
+    ) {
+        // pitch markings: centre line and circle
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val line = Color.White.copy(alpha = 0.14f)
+            drawLine(line, androidx.compose.ui.geometry.Offset(size.width / 2, 0f), androidx.compose.ui.geometry.Offset(size.width / 2, size.height), strokeWidth = 3f)
+            drawCircle(line, radius = size.height * 0.3f, center = androidx.compose.ui.geometry.Offset(size.width * 0.18f, size.height / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(3f))
+        }
+        Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("المباريات", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+            Text(sub, fontSize = 13.sp, color = Color.White.copy(alpha = 0.85f))
+            if (live > 0) Row(
+                Modifier.clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.35f)).padding(horizontal = 10.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFFF4D4D)))
+                Text("$live مباشر الآن", fontSize = 12.sp, color = Color.White)
+            }
+        }
+        Icon(WhIcons.Sports, contentDescription = null, tint = Color.White.copy(alpha = 0.22f), modifier = Modifier.align(Alignment.CenterEnd).padding(end = 18.dp).size(64.dp))
+    }
+}
+
+/** Tabs in one rounded frame; a gold marker slides (animated) under the chosen one. Scrolls when there are many. */
+@Composable
+internal fun FramedTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val frame = RoundedCornerShape(22.dp)
+    val scroll = androidx.compose.foundation.rememberScrollState()
+    val offsets = remember { androidx.compose.runtime.mutableStateMapOf<Int, Pair<Int, Int>>() }
+    val target = offsets[selected]
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val x by androidx.compose.animation.core.animateIntAsState(target?.first ?: 0, androidx.compose.animation.core.tween(280), label = "tabX")
+    val w by androidx.compose.animation.core.animateIntAsState(target?.second ?: 0, androidx.compose.animation.core.tween(280), label = "tabW")
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter, vertical = WhDimens.sm).clip(frame)
+            .background(MaterialTheme.colorScheme.surfaceContainer).border(1.dp, MaterialTheme.colorScheme.outlineVariant, frame)
+            .horizontalScroll(scroll).padding(5.dp),
+    ) {
+        if (target != null) Box(
+            Modifier.offset { androidx.compose.ui.unit.IntOffset(x, 0) }.width(with(density) { w.toDp() }).height(40.dp)
+                .clip(RoundedCornerShape(17.dp)).background(Gold),
+        )
+        Row {
+            labels.forEachIndexed { i, label ->
+                val on = i == selected
+                val color by androidx.compose.animation.animateColorAsState(if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurfaceVariant, label = "tabC")
+                Box(
+                    Modifier.height(40.dp).onGloballyPositioned { c -> offsets[i] = c.positionInParent().x.toInt() to c.size.width }
+                        .focusFrame(RoundedCornerShape(17.dp)).clip(RoundedCornerShape(17.dp)).clickable { onSelect(i) }.padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text(label, fontSize = 13.sp, fontWeight = if (on) FontWeight.ExtraBold else FontWeight.SemiBold, color = color, maxLines = 1) }
+            }
+        }
+    }
+}
+
+/** اليوم: live now, then today's matches by competition, then the newest goals and summaries. */
+@Composable
+private fun TodayTab(month: List<LiveMatch>) {
+    val container = appContainer()
+    val ov = container.matchOverlays
+    val favLeagues by container.settings.matchLeagues.collectAsStateWithLifecycle()
+    val favTeams by container.settings.matchTeams.collectAsStateWithLifecycle()
+    val favIds = remember(favTeams) { favTeams.map { it.substringAfter(':') }.toSet() }
+    val zone = ZoneId.systemDefault()
+    val today = java.time.LocalDate.now()
+    val all = month.dedupeMatches()
+    val todays = all.filter { Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() == today }
+        .sortedWith(compareByDescending<LiveMatch> { it.leagueSlug in favLeagues || it.homeId in favIds || it.awayId in favIds }.thenBy { it.startMs })
+    val live = todays.filter { it.state == "in" }
+    val recent = all.filter { it.state == "post" && it.startMs > System.currentTimeMillis() - 30L * 24 * 3600_000 }.sortedByDescending { it.startMs }.take(8)
+    val list = rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = WhDimens.xl), verticalArrangement = Arrangement.spacedBy(WhDimens.md)) {
+        if (live.isNotEmpty()) {
+            item(key = "h-live") { SectionHeader("مباشر الآن") }
+            item(key = "live") {
+                LazyRow(contentPadding = PaddingValues(horizontal = WhDimens.gutter), horizontalArrangement = Arrangement.spacedBy(WhDimens.md)) {
+                    items(live, key = { "${it.leagueSlug}|${it.id}" }) { m ->
+                        Column(
+                            Modifier.width(260.dp).focusFrame(RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+                                .clickable { ov.detailMatch = m }.padding(WhDimens.md),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(m.league, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                LiveClock(m, Color(0xFFFF5252), 12.sp)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TeamLogo(m.homeLogo, m.home, 32.dp); Text(m.home, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Text("${m.homeScore} - ${m.awayScore}", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TeamLogo(m.awayLogo, m.away, 32.dp); Text(m.away, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item(key = "h-today") { SectionHeader("اليوم") }
+        if (todays.isEmpty()) item(key = "none") { StateBox("جاري تحميل مباريات اليوم… أو ما فيه مباريات اليوم") }
+        todays.groupBy { it.league }.forEach { (league, ms) ->
+            item(key = "l-$league") { Text(league, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = WhDimens.gutter)) }
+            items(ms, key = { "${it.leagueSlug}|${it.id}" }) { m -> ScoreRow(m) { ov.detailMatch = m } }
+        }
+        if (recent.isNotEmpty()) {
+            item(key = "h-vid") { SectionHeader("أحدث الأهداف والملخصات") }
+            item(key = "vid") {
+                LazyRow(contentPadding = PaddingValues(horizontal = WhDimens.gutter), horizontalArrangement = Arrangement.spacedBy(WhDimens.md)) {
+                    items(recent, key = { "${it.leagueSlug}|${it.id}" }) { m ->
+                        Column(Modifier.width(220.dp).focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)).clickable { ov.detailTab = 3; ov.detailMatch = m }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(Modifier.fillMaxWidth().height(118.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    TeamLogo(m.homeLogo, m.home, 44.dp)
+                                    Text("${m.homeScore}-${m.awayScore}", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                                    TeamLogo(m.awayLogo, m.away, 44.dp)
+                                }
+                                Box(Modifier.align(Alignment.BottomStart).padding(8.dp).size(30.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                                    Icon(WhIcons.Movie, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            Text("${m.home} × ${m.away}", fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(m.league, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** الترتيب: pick a competition; its page opens on the table (then matches, scorers, transfers). */
+@Composable
+private fun StandingsPickTab() {
+    val ov = appContainer().matchOverlays
+    val list = rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = WhDimens.xl), verticalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
+        item { SectionHeader("اختر البطولة لعرض ترتيبها") }
+        items(ScoresApi.catalog.filter { it.group == ScoresApi.Group.LEAGUES || it.group == ScoresApi.Group.CLUBS }, key = { it.slug }) { t ->
+            val logo = ScoresApi.leagueLogos[t.slug]
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter).focusFrame(RoundedCornerShape(WhDimens.rCard)).clip(RoundedCornerShape(WhDimens.rCard))
+                    .background(MaterialTheme.colorScheme.surfaceContainer).clickable { ov.leaguePage = t.slug }.padding(horizontal = WhDimens.md, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(WhDimens.md),
+            ) {
+                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                    if (logo != null) coil.compose.AsyncImage(model = logo, contentDescription = null, modifier = Modifier.fillMaxSize())
+                    else Icon(WhIcons.Trophy, contentDescription = null, tint = Gold, modifier = Modifier.size(24.dp))
+                }
+                Text(t.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Icon(WhIcons.ChevronEnd, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(WhDimens.iconSm))
+            }
         }
     }
 }
