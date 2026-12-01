@@ -106,17 +106,19 @@ private fun TournamentsTab() {
 @Composable
 private fun TournamentRow(l: ScoresApi.Tournament, fav: Boolean, onClick: () -> Unit) {
     val logo = ScoresApi.leagueLogos[l.slug]
-    Row(
-        Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(WhDimens.rCard)).clip(RoundedCornerShape(WhDimens.rCard))
-            .background(Color(l.color)).clickable(onClick = onClick).padding(WhDimens.md),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(WhDimens.md),
+    val shape = RoundedCornerShape(WhDimens.rCard)
+    // One neutral card for every tournament: logo on top, name centred below (2 lines), same height everywhere.
+    Column(
+        Modifier.fillMaxWidth().height(112.dp).focusFrame(shape).clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(onClick = onClick).padding(horizontal = WhDimens.sm, vertical = WhDimens.md),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
-        if (logo != null) coil.compose.AsyncImage(model = logo, contentDescription = null, modifier = Modifier.size(34.dp))
-        else Icon(WhIcons.Trophy, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
-        Text(l.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (fav) Box(Modifier.size(8.dp).clip(CircleShape).background(Gold))
-        Icon(WhIcons.ChevronEnd, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(WhDimens.iconSm))
+        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+            if (logo != null) coil.compose.AsyncImage(model = logo, contentDescription = null, modifier = Modifier.fillMaxSize())
+            else Icon(WhIcons.Trophy, contentDescription = null, tint = Gold, modifier = Modifier.size(32.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(l.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -149,7 +151,7 @@ private fun SportsVideosTab() {
         verticalArrangement = Arrangement.spacedBy(WhDimens.sm),
     ) {
         item { SectionHeader("آخر ٣٠ يوم — اضغط المباراة لأهدافها وملخّصها") }
-        items(recent, key = { "${it.leagueSlug}|${it.id}" }) { m -> VideoMatchRow(m) { ov.detailMatch = m } }
+        items(recent, key = { "${it.leagueSlug}|${it.id}" }) { m -> VideoMatchRow(m) { ov.detailTab = 3; ov.detailMatch = m } }
     }
 }
 

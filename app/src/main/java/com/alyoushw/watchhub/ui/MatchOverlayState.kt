@@ -12,6 +12,8 @@ import com.alyoushw.watchhub.data.LiveMatch
  */
 internal class MatchOverlayState {
     var detailMatch by mutableStateOf<LiveMatch?>(null)
+    /** The tab the match page opens on (3 = الأحداث, where the goal clips and summaries are); null = the first. */
+    var detailTab by mutableStateOf<Int?>(null)
     var openMatch by mutableStateOf<LiveMatch?>(null)
     var club by mutableStateOf<ClubRef?>(null)
     var leaguePage by mutableStateOf<String?>(null)

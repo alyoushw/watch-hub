@@ -75,7 +75,9 @@ import kotlinx.coroutines.launch
 internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (String, String, String, String?) -> Unit, onLeague: (String) -> Unit = {}, onClose: () -> Unit) {
     var d by remember { mutableStateOf<MatchDetails?>(null) }
     var loaded by remember { mutableStateOf(false) }
-    var tab by remember { mutableIntStateOf(0) }
+    val overlays = appContainer().matchOverlays
+    var tab by remember { mutableIntStateOf(overlays.detailTab ?: 0) }
+    androidx.compose.runtime.LaunchedEffect(Unit) { overlays.detailTab = null }
     // ⟳: fetches the events, the goal clips and the line-ups again right away (instead of waiting for the next check).
     var reload by remember { mutableIntStateOf(0) }
     var homeRow by remember { mutableStateOf<StandingRow?>(null) }

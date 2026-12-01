@@ -74,6 +74,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -501,7 +502,7 @@ private fun PosterGrid(list: PagedList?, onOpen: (SearchResult) -> Unit, empty: 
 
 // ───────────────────────────── home ─────────────────────────────
 
-private data class QuickTile(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val color: Color, val route: String)
+private data class QuickTile(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val color: Color, val route: String, val image: String? = null)
 
 private data class HomeRowDef(val title: String, val type: MediaType, val params: Map<String, String>)
 
@@ -582,6 +583,46 @@ private fun NextHome(nav: NavHostController) {
             val header: @Composable () -> Unit = {}
             if (vm.trending.isNotEmpty()) HeroCarousel(items = vm.trending, header = header, onOpen = { nav.openTitle(it) })
             else Column { header(); if (vm.loading) Skeleton(Modifier.fillMaxWidth().height(210.dp).padding(horizontal = WhDimens.gutter)) }
+        }
+        item(key = "continue") {
+            ContinueWatchingRow(
+                onOpenSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                kinds = setOf(WatchEntry.EPISODE, WatchEntry.MOVIE, WatchEntry.ANIME),
+                onOpenTitle = { t, i -> nav.openDetail(t, i) },
+                onOpenLive = { nav.navigate("live") },
+                onOpenAnime = { nav.navigate(it.animeLookup().route()) },
+                onOpenEpisode = { e -> nav.navigate("episode/" + Uri.encode(e.key)) },
+            )
+        }
+        item(key = "matches") { MatchesStrip(nav) }
+        item(key = "tiles") {
+            var animeBackdrop by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(Unit) {
+                animeBackdrop = runCatching {
+                    container.api.page(RowSource.Discover(MediaType.TV, mapOf("with_original_language" to "ja", "with_genres" to "16", "sort_by" to "popularity.desc"), false), 1)
+                        .results.firstOrNull { it.backdropPath != null }?.backdropPath
+                }.getOrNull()?.let { TmdbApi.image(it, "w300") }
+            }
+            val matchImage = MatchesMemo.list?.firstOrNull { it.homeLogo != null }?.homeLogo
+            val tiles = buildList {
+                add(QuickTile("الأنمي", WhIcons.Anime, Color.Unspecified, "anime", animeBackdrop))
+                add(QuickTile("المباريات", WhIcons.Sports, Color.Unspecified, "matches", matchImage))
+                add(QuickTile("القنوات", WhIcons.LiveTv, Color.Unspecified, "live", null))
+                if (xtream.any { it.isComplete }) add(QuickTile("حساباتي", WhIcons.Account, Color.Unspecified, "xtream", null))
+            }
+            LazyRow(contentPadding = PaddingValues(horizontal = WhDimens.gutter), horizontalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
+                items(tiles) { t ->
+                    val shape = RoundedCornerShape(WhDimens.rTile)
+                    Box(Modifier.width(150.dp).height(64.dp).focusFrame(shape).clip(shape).background(MaterialTheme.colorScheme.surfaceContainer).clickable { nav.navigate(t.route) }) {
+                        if (t.image != null) coil.compose.AsyncImage(model = t.image, contentDescription = null, contentScale = ContentScale.Crop, alpha = 0.55f, modifier = Modifier.fillMaxSize())
+                        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.15f), Color.Black.copy(alpha = 0.7f)))))
+                        Row(Modifier.fillMaxSize().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
+                            Icon(t.icon, contentDescription = null, tint = Gold, modifier = Modifier.size(WhDimens.iconLg))
+                            Text(t.label, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
+                        }
+                    }
+                }
+            }
         }
         item(key = "continue") {
             ContinueWatchingRow(
@@ -912,15 +953,46 @@ private fun AnimeHub(nav: NavHostController) {
     val updates: AnimeUpdatesViewModel = viewModel { AnimeUpdatesViewModel(container.animeify, container.api) }
     LaunchedEffect(Unit) { updates.refresh() }
     val list = rememberLazyListState()
+    val lists = pagedLists()
+    // A genre chip filters this page in place (no new page): the chosen genre's anime replace the sections below.
+    var genre by rememberSaveable { mutableStateOf<String?>(null) }
+    var gTab by rememberSaveable { mutableIntStateOf(0) }
+    var gTabs by remember { mutableStateOf<List<LinkTab>?>(null) }
+    LaunchedEffect(genre) {
+        gTabs = null; gTab = 0
+        genre?.let { k -> Genres.byKey(k)?.let { g -> gTabs = LinkSources.tabs(container.api, ContentLink(ContentLink.GENRE, g.key, g.label, preferAnime = true)) } }
+    }
+    val gList = gTabs?.getOrNull(gTab.coerceAtLeast(0))?.let { lists.discover(LinkSources.source(it, 0)) }
     LazyColumn(Modifier.fillMaxSize().tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item {
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { WhChip("الجدول الأسبوعي", true, icon = WhIcons.CalendarMonth) { nav.navigate("schedule") } }
+                item { WhChip("الجدول الأسبوعي", false, icon = WhIcons.CalendarMonth) { nav.navigate("schedule") } }
                 items(listOf("action", "adventure", "comedy", "romance", "drama", "fantasy", "scifi", "mystery", "horror").mapNotNull { Genres.byKey(it) }) { g ->
-                    WhChip(g.label, false) { nav.openLink(ContentLink(ContentLink.GENRE, g.key, g.label, preferAnime = true)) }
+                    WhChip(g.label, genre == g.key) { genre = if (genre == g.key) null else g.key }
                 }
             }
         }
+        if (genre != null) {
+            val t = gTabs.orEmpty()
+            if (t.size > 1) item { PillRow(t.map { it.label }, gTab.coerceIn(0, t.lastIndex)) { gTab = it } }
+            val shown = gList?.items.orEmpty()
+            val perRow = if (isTv()) 6 else 3
+            items(shown.chunked(perRow), key = { row -> row.first().let { "${it.mediaType}:${it.id}" } }) { row ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    row.forEach { item -> PosterCard(item, width = if (isTv()) 128.dp else 104.dp) { nav.openTitle(item) } }
+                }
+            }
+            item {
+                Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                    when {
+                        gList == null || gList.loading -> CircularProgressIndicator()
+                        gList.error != null -> TextButton(modifier = Modifier.focusFrame(), onClick = gList::more) { Text("${gList.error}، اضغط للمحاولة") }
+                        gList.done -> Text(if (shown.isEmpty()) "ما فيه أنمي بهذا التصنيف" else "هذا كل شي ✓", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else -> { LaunchedEffect(shown.size) { gList.more() }; CircularProgressIndicator() }
+                    }
+                }
+            }
+        } else {
         item { AnimeUpdatesRow(updates, false, onOpen = { nav.navigate(it.route()) }, onOpenDetails = { t, i -> nav.openDetail(t, i) }) }
         if (vm.studios.isNotEmpty()) item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -952,6 +1024,7 @@ private fun AnimeHub(nav: NavHostController) {
             )
         }
         item { AnimeUpdatesRow(updates, true, onOpen = { nav.navigate(it.route()) }, onOpenDetails = { t, i -> nav.openDetail(t, i) }) }
+        }
     }
 }
 
