@@ -66,14 +66,6 @@ fun SportsHub(onOpenMatchSettings: () -> Unit) {
         Triple("الأهداف والملخصات", WhIcons.Movie, 2),
     )
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = WhDimens.gutter, end = WhDimens.xs, top = WhDimens.sm, bottom = WhDimens.xs),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.width(4.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(Gold))
-            Spacer(Modifier.width(WhDimens.sm))
-            Text("الرياضة", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
-        }
         LazyRow(contentPadding = PaddingValues(horizontal = WhDimens.gutter, vertical = WhDimens.xs), horizontalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
             items(tabs) { (label, icon, i) -> WhChip(label, tab == i, icon = icon) { tab = i } }
         }

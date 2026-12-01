@@ -124,11 +124,19 @@ import java.util.Locale
 
 private enum class NextTab(val route: String, val label: String, val icon: ImageVector) {
     HOME("n-home", "الرئيسية", Icons.Filled.Home),
+    SEARCH("search", "بحث", Icons.Filled.Search),
+    LIVE("live", "القنوات", WhIcons.LiveTv),
+    FAVS("watchlist", "المفضلة", Icons.Filled.Favorite),
+    MORE("n-more", "المزيد", Icons.Filled.Menu),
+    // not in the bottom bar: reached from the top tabs
     SERIES("n-series", "مسلسلات", WhIcons.Tv),
     MOVIES("n-movies", "أفلام", WhIcons.Movie),
     EPISODES("n-episodes", "الحلقات", WhIcons.CalendarMonth),
-    MORE("n-more", "المزيد", Icons.Filled.Menu),
 }
+
+/** The top tabs of the home area: لك · مسلسلات · أفلام · أنمي · مباريات. */
+private val TOP_TABS = listOf("n-home" to "لك", "n-series" to "مسلسلات", "n-movies" to "أفلام", "anime" to "أنمي", "matches" to "مباريات")
+private val BOTTOM_TABS get() = NextTab.entries.take(5)
 
 private fun NavHostController.goTab(route: String) = navigate(route) {
     popUpTo(graph.findStartDestination().id)
@@ -172,7 +180,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
         bottomBar = {
             if (!rail && !full) {
                 NavigationBar {
-                    NextTab.entries.forEach { tab ->
+                    BOTTOM_TABS.forEach { tab ->
                         NavigationBarItem(
                             selected = current == tab.route,
                             onClick = { nav.goTab(tab.route) },
@@ -196,7 +204,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
             if (rail) {
                 // TV / car: the tabs in a side rail, plus search, always one press away.
                 NavigationRail(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    (NextTab.entries.map { Triple(it.route, it.label, it.icon) } + Triple("search", "البحث", Icons.Filled.Search)).forEach { (route, label, icon) ->
+                    BOTTOM_TABS.map { Triple(it.route, it.label, it.icon) }.forEach { (route, label, icon) ->
                         NavigationRailItem(
                             modifier = Modifier.focusFrame(),
                             selected = current == route,
@@ -206,6 +214,16 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                             colors = NavigationRailItemDefaults.colors(selectedIconColor = Gold, selectedTextColor = Gold, indicatorColor = Gold.copy(alpha = 0.18f)),
                         )
                     }
+                }
+            }
+            Column(Modifier.weight(1f).fillMaxSize()) {
+            if (current != null && TOP_TABS.any { it.first == current }) {
+                Row(Modifier.fillMaxWidth().then(if (tv) Modifier else Modifier.statusBarsPadding()).padding(start = 16.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Watch ", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("Hub", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Gold)
+                }
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(TOP_TABS, key = { it.first }) { (route, label) -> WhChip(label, current == route) { nav.goTab(route) } }
                 }
             }
             NavHost(navController = nav, startDestination = NextTab.HOME.route, modifier = Modifier.weight(1f).fillMaxSize()) {
@@ -309,6 +327,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -560,14 +579,7 @@ private fun NextHome(nav: NavHostController) {
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         item(key = "hero") {
-            val header: @Composable () -> Unit = {
-                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 6.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Watch ", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                    Text("Hub", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Gold)
-                    Spacer(Modifier.weight(1f))
-                    IconButton(modifier = Modifier.focusFrame(), onClick = { nav.navigate("search") }) { Icon(Icons.Filled.Search, contentDescription = "بحث", tint = Color.White) }
-                }
-            }
+            val header: @Composable () -> Unit = {}
             if (vm.trending.isNotEmpty()) HeroCarousel(items = vm.trending, header = header, onOpen = { nav.openTitle(it) })
             else Column { header(); if (vm.loading) Skeleton(Modifier.fillMaxWidth().height(210.dp).padding(horizontal = WhDimens.gutter)) }
         }
@@ -769,7 +781,6 @@ private fun CatalogScreen(type: MediaType, nav: NavHostController) {
     PosterGrid(list, onOpen = { nav.openTitle(it) }) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.bleed(12.dp)) {
-                PageTitle(if (type == MediaType.MOVIE) "الأفلام" else "المسلسلات", nav)
                 PillRow(regionList.map { it.label }, region) { region = it }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { WhChip(SORTS[sort], sort != 0, icon = WhIcons.Sort) { dialog = "sort" } }
@@ -902,7 +913,6 @@ private fun AnimeHub(nav: NavHostController) {
     LaunchedEffect(Unit) { updates.refresh() }
     val list = rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        item { BackTitle("الأنمي") { nav.popBackStack() } }
         item {
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item { WhChip("الجدول الأسبوعي", true, icon = WhIcons.CalendarMonth) { nav.navigate("schedule") } }
