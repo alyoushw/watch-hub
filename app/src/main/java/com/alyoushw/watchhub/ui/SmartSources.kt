@@ -43,7 +43,8 @@ fun decodeSourceLookup(value: String): SourceLookup = sourceNavigationJson.decod
 fun DetailInfo.sourceLookup(): SourceLookup {
     val season = seasonDetails.firstOrNull { it.number > 0 }?.number ?: seasonDetails.firstOrNull()?.number ?: 1
     return SourceLookup(SourceQuery(type, id, originalTitle.ifBlank { searchTitle }, year?.toIntOrNull() ?: 0,
-        season.takeIf { type == MediaType.TV }, 1.takeIf { type == MediaType.TV }, imdbId, searchTitle), title, overview, overviewIsEnglish,
+        season.takeIf { type == MediaType.TV }, 1.takeIf { type == MediaType.TV }, imdbId, searchTitle,
+        country = countries.firstOrNull(), language = originalLanguage), title, overview, overviewIsEnglish,
         posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }, backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },
         seasonDetails.map { SourceSeason(it.number, it.episodes, it.year?.toIntOrNull()) })
 }
