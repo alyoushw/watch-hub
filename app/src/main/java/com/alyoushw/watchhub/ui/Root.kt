@@ -289,8 +289,9 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                 if (type == MediaType.ANIME) {
                     // An anime's page is its TMDB page (never MyAnimeList): find it by name, and open the MAL page only if TMDB has none.
                     var fallback by androidx.compose.runtime.remember(id) { androidx.compose.runtime.mutableStateOf(false) }
+                    val animeContainer = appContainer()
                     androidx.compose.runtime.LaunchedEffect(id) {
-                        val container = appContainer()
+                        val container = animeContainer
                         val anime = runCatching { container.jikan.anime(id) }.getOrNull()
                         val hit = anime?.let { a ->
                             findAnimeOnTmdb(container.api, a.titleEnglish ?: a.title, movie = a.type == "Movie")
