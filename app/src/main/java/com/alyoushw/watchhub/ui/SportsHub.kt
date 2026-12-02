@@ -57,7 +57,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import java.time.ZoneId
 
-private val HUB_TABS = listOf("اليوم", "التقويم", "البطولات", "الترتيب", "فريقي", "الأهداف")
+private val HUB_TABS = listOf("اليوم", "التقويم", "فريقي", "الترتيب", "البطولات", "الأهداف")
 
 /**
  * The sports section as designed: a sports banner (so it is clear you are in المباريات), the tabs in one framed bar whose
@@ -78,9 +78,9 @@ fun SportsHub(onOpenMatchSettings: () -> Unit) {
         when (tab) {
             0 -> TodayTab(month)
             1 -> CalendarTab()
-            2 -> TournamentsTab()
+            2 -> MatchesScreen(onOpenMatchSettings = onOpenMatchSettings, initialSub = 2, showStrip = false)
             3 -> StandingsPickTab()
-            4 -> MatchesScreen(onOpenMatchSettings = onOpenMatchSettings, initialSub = 2, showStrip = false)
+            4 -> TournamentsTab()
             5 -> SportsVideosTab()
         }
     }
@@ -93,9 +93,9 @@ private fun SportsBanner(tab: Int, matchesToday: Int, live: Int, onEdit: () -> U
     val sub = when (tab) {
         0 -> if (matchesToday > 0) "$matchesToday مباراة اليوم" else "لا مباريات اليوم في بطولاتك"
         1 -> "التقويم · كل أيام الشهر"
-        2 -> "كل البطولات"
-        3 -> "جداول الترتيب"
-        4 -> "فرقك المفضلة"
+        2 -> "فرقك المفضلة"
+        3 -> "ترتيب بطولاتك المفضلة"
+        4 -> "كل البطولات"
         else -> "أهداف وملخصات آخر ٣٠ يوم"
     }
     Box(
@@ -271,11 +271,18 @@ private fun TodayTab(month: List<LiveMatch>) {
 /** الترتيب: pick a competition; its page opens on the table (then matches, scorers, transfers). */
 @Composable
 private fun StandingsPickTab() {
-    val ov = appContainer().matchOverlays
+    val container = appContainer()
+    val ov = container.matchOverlays
+    val favLeagues by container.settings.matchLeagues.collectAsStateWithLifecycle()
+    val favTeams by container.settings.matchTeams.collectAsStateWithLifecycle()
+    // Only your competitions (chosen ones and your clubs' leagues); every competition stays in «البطولات».
+    val mine = remember(favLeagues, favTeams) { favLeagues + favTeams.map { it.substringBefore(':') } }
+    val shown = ScoresApi.catalog.filter { it.slug in mine }
     val list = rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = WhDimens.xl), verticalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
-        item { SectionHeader("اختر البطولة لعرض ترتيبها") }
-        items(ScoresApi.catalog.filter { it.group == ScoresApi.Group.LEAGUES || it.group == ScoresApi.Group.CLUBS }, key = { it.slug }) { t ->
+        item { SectionHeader("بطولاتك المفضلة") }
+        if (shown.isEmpty()) item { StateBox("ما اخترت بطولات مفضلة بعد. اضغط «تعديل المفضلة» فوق، أو شوف كل البطولات في تبويب «البطولات».") }
+        items(shown, key = { it.slug }) { t ->
             val logo = ScoresApi.leagueLogos[t.slug]
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = WhDimens.gutter).focusFrame(RoundedCornerShape(WhDimens.rCard)).clip(RoundedCornerShape(WhDimens.rCard))
