@@ -2,6 +2,7 @@ package com.alyoushw.watchhub.ui
 
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
@@ -461,7 +462,7 @@ private fun pagedLists(): PagedListsViewModel {
 
 /** A grid of posters that loads more as it nears the end; [header] goes above it (tabs, filters). */
 @Composable
-private fun PosterGrid(list: PagedList?, onOpen: (SearchResult) -> Unit, empty: String = "ما فيه أعمال هنا", header: LazyGridScope.() -> Unit) {
+private fun PosterGrid(list: PagedList?, onOpen: (SearchResult) -> Unit, empty: String = "ما فيه أعمال هنا", small: Boolean = false, header: LazyGridScope.() -> Unit) {
     val grid = rememberLazyGridState()
     val tv = isTv()
     LaunchedEffect(grid, list) {
@@ -469,7 +470,7 @@ private fun PosterGrid(list: PagedList?, onOpen: (SearchResult) -> Unit, empty: 
             .collect { last -> if (list != null && last >= list.items.size - 12) list.more() }
     }
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(if (tv) 132.dp else 108.dp),
+        columns = GridCells.Adaptive(if (small) (if (tv) 112.dp else 86.dp) else if (tv) 132.dp else 108.dp),
         modifier = Modifier.fillMaxSize().tvScrollAssist(grid),
         state = grid,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
@@ -483,7 +484,7 @@ private fun PosterGrid(list: PagedList?, onOpen: (SearchResult) -> Unit, empty: 
                 Text(String.format(Locale.US, "%,d", list.total) + " عمل", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
             }
             itemsIndexed(list.items, key = { _, it -> "${it.mediaType}:${it.id}" }) { _, item ->
-                PosterCard(item, width = if (tv) 128.dp else 104.dp) { onOpen(item) }
+                PosterCard(item, width = if (small) (if (tv) 108.dp else 82.dp) else if (tv) 128.dp else 104.dp) { onOpen(item) }
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
@@ -929,87 +930,154 @@ class AnimeHubViewModel(private val container: AppContainer) : ViewModel() {
     }
 }
 
+private val ANIME_SORTS = listOf("الأشهر", "يُعرض الآن", "الأحدث", "الأعلى تقييماً")
+private val ANIME_STATUS = listOf("الكل", "مستمر", "منتهي")
+private val ANIME_SEASONS = listOf("كل المواسم", "شتاء", "ربيع", "صيف", "خريف")
+private val ANIME_GENRE_KEYS = listOf("action", "adventure", "comedy", "drama", "romance", "fantasy", "scifi", "mystery", "horror", "crime")
+
+/**
+ * The anime tab as designed: a banner with a well-known anime and «مسلسلات | أفلام» in it, then filter pills
+ * («مختار لك» first, then sort, status, genre, year, season). A pill filters this same grid in place; nothing opens a new page.
+ */
 @Composable
 private fun AnimeHub(nav: NavHostController) {
     val container = appContainer()
-    val vm: AnimeHubViewModel = viewModel { AnimeHubViewModel(container) }
-    LaunchedEffect(Unit) { vm.load() }
-    val updates: AnimeUpdatesViewModel = viewModel { AnimeUpdatesViewModel(container.animeify, container.api) }
-    LaunchedEffect(Unit) { updates.refresh() }
-    val list = rememberLazyListState()
     val lists = pagedLists()
-    // A genre chip filters this page in place (no new page): the chosen genre's anime replace the sections below.
+    var movies by rememberSaveable { mutableStateOf(false) }
+    var sort by rememberSaveable { mutableIntStateOf(0) }
+    var status by rememberSaveable { mutableIntStateOf(0) }
     var genre by rememberSaveable { mutableStateOf<String?>(null) }
-    var gTab by rememberSaveable { mutableIntStateOf(0) }
-    var gTabs by remember { mutableStateOf<List<LinkTab>?>(null) }
-    LaunchedEffect(genre) {
-        gTabs = null; gTab = 0
-        genre?.let { k -> Genres.byKey(k)?.let { g -> gTabs = LinkSources.tabs(container.api, ContentLink(ContentLink.GENRE, g.key, g.label, preferAnime = true)) } }
+    var year by rememberSaveable { mutableStateOf<Int?>(null) }
+    var season by rememberSaveable { mutableIntStateOf(0) }
+    var forYou by rememberSaveable { mutableStateOf(true) }
+    var dialog by remember { mutableStateOf<String?>(null) }
+    var hero by remember { mutableStateOf<SearchResult?>(null) }
+    val type = if (movies) MediaType.MOVIE else MediaType.TV
+    LaunchedEffect(Unit) {
+        hero = runCatching {
+            container.api.page(RowSource.Discover(MediaType.TV, mapOf("with_original_language" to "ja", "with_genres" to "16", "sort_by" to "popularity.desc", "vote_count.gte" to "500"), false), 1)
+                .results.firstOrNull { it.backdropPath != null }
+        }.getOrNull()
     }
-    val tvGrid = isTv()
-    val gList = gTabs?.getOrNull(gTab.coerceAtLeast(0))?.let { lists.discover(LinkSources.source(it, 0)) }
-    LazyColumn(Modifier.fillMaxSize().tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        item {
-            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { WhChip("الجدول الأسبوعي", false, icon = WhIcons.CalendarMonth) { nav.navigate("schedule") } }
-                items(listOf("action", "adventure", "comedy", "romance", "drama", "fantasy", "scifi", "mystery", "horror").mapNotNull { Genres.byKey(it) }) { g ->
-                    WhChip(g.label, genre == g.key) { genre = if (genre == g.key) null else g.key }
+    val filtered = sort != 0 || status != 0 || genre != null || year != null || season != 0
+    val showForYou = forYou && !filtered
+    val today = LocalDate.now()
+    val params = buildMap {
+        put("with_original_language", "ja")
+        val g = genre?.let { Genres.byKey(it) }?.let { if (movies) it.movie else it.tv }
+        put("with_genres", listOfNotNull("16", g?.toString()).joinToString(","))
+        put("sort_by", when (sort) {
+            2 -> if (movies) "primary_release_date.desc" else "first_air_date.desc"
+            3 -> "vote_average.desc"
+            else -> "popularity.desc"
+        })
+        if (sort == 3) put("vote_count.gte", "200")
+        if (sort == 2) put(if (movies) "primary_release_date.lte" else "first_air_date.lte", today.toString())
+        if (sort == 1) {
+            if (movies) { put("primary_release_date.gte", today.minusDays(45).toString()); put("primary_release_date.lte", today.toString()) }
+            else { put("air_date.gte", today.minusDays(10).toString()); put("air_date.lte", today.toString()) }
+        }
+        if (!movies && status != 0) put("with_status", if (status == 1) "0" else "3")
+        val y = year ?: if (season != 0) today.year else null
+        if (season != 0 && y != null) {
+            val from = java.time.LocalDate.of(y, (season - 1) * 3 + 1, 1)
+            val to = from.plusMonths(3).minusDays(1)
+            put(if (movies) "primary_release_date.gte" else "first_air_date.gte", from.toString())
+            put(if (movies) "primary_release_date.lte" else "first_air_date.lte", to.toString())
+        } else if (y != null) put(if (movies) "primary_release_year" else "first_air_date_year", y.toString())
+    }
+    val list = if (showForYou) lists.custom("anime-foryou-$movies") { page ->
+        // «مختار لك»: the anime your taste suggests (from what you watched), then more anime in your favourite anime genre.
+        if (container.recommender.picks.value == null) runCatching { container.recommender.refresh() }
+        val picks = container.recommender.picks.value.orEmpty().map { it.item }.filter { r ->
+            16 in r.genreIds && r.originalLanguage == "ja" && (if (movies) r.title != null || r.mediaType == "movie" else r.name != null || r.mediaType == "tv")
+        }
+        val top = picks.flatMap { it.genreIds }.filter { it != 16 }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+        val more = container.api.page(RowSource.Discover(type, mapOf("with_original_language" to "ja", "with_genres" to listOfNotNull("16", top?.toString()).joinToString(","), "sort_by" to "popularity.desc"), false), page)
+        SearchResponse(results = (if (page == 1) picks else emptyList()) + more.results, page = page, totalPages = more.totalPages, totalResults = more.totalResults + if (page == 1) picks.size else 0)
+    } else lists.discover(RowSource.Discover(type, params, false))
+
+    fun clearFilters() { sort = 0; status = 0; genre = null; year = null; season = 0 }
+    val genreDefs = ANIME_GENRE_KEYS.mapNotNull { Genres.byKey(it) }.filter { (if (movies) it.movie else it.tv) != null }
+    val years = (today.year downTo 1980).toList()
+    when (dialog) {
+        "sort" -> ChoiceDialog("الترتيب", ANIME_SORTS, sort, { sort = it; forYou = false }) { dialog = null }
+        "status" -> ChoiceDialog("الحالة", ANIME_STATUS, status, { status = it; forYou = false }) { dialog = null }
+        "genre" -> ChoiceDialog("النوع", listOf("الكل") + genreDefs.map { it.label }, genreDefs.indexOfFirst { it.key == genre } + 1,
+            { i -> genre = if (i == 0) null else genreDefs[i - 1].key; forYou = false }) { dialog = null }
+        "year" -> ChoiceDialog("السنة", listOf("كل السنوات") + years.map { "$it" }, year?.let { years.indexOf(it) + 1 } ?: 0,
+            { i -> year = if (i == 0) null else years[i - 1]; forYou = false }) { dialog = null }
+        "season" -> ChoiceDialog("الموسم", ANIME_SEASONS, season, { season = it; forYou = false }) { dialog = null }
+    }
+    PosterGrid(list, onOpen = { nav.openTitle(it) }, empty = "ما فيه أنمي بهذي الفلاتر", small = true) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(Modifier.bleed(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                AnimeBanner(hero, movies) { movies = it }
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item { FilterPill("مختار لك", null, showForYou, accent = true) { forYou = true; clearFilters() } }
+                    item { FilterPill("الترتيب", ANIME_SORTS[sort].takeIf { sort != 0 }, false) { dialog = "sort" } }
+                    if (!movies) item { FilterPill("الحالة", ANIME_STATUS[status].takeIf { status != 0 }, false) { dialog = "status" } }
+                    item { FilterPill("النوع", genre?.let { Genres.byKey(it)?.label }, false) { dialog = "genre" } }
+                    item { FilterPill("السنة", year?.toString(), false) { dialog = "year" } }
+                    item { FilterPill("الموسم", ANIME_SEASONS[season].takeIf { season != 0 }, false) { dialog = "season" } }
+                    item { FilterPill("الجدول الأسبوعي", null, false, arrow = false) { nav.navigate("schedule") } }
                 }
+                Text(
+                    if (showForYou) "مختار لك حسب ذوقك" else listOfNotNull(
+                        ANIME_SORTS[sort], genre?.let { Genres.byKey(it)?.label }, ANIME_STATUS[status].takeIf { status != 0 },
+                        ANIME_SEASONS[season].takeIf { season != 0 }, year?.toString(),
+                    ).joinToString(" · "),
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp),
+                )
             }
         }
-        if (genre != null) {
-            val t = gTabs.orEmpty()
-            if (t.size > 1) item { PillRow(t.map { it.label }, gTab.coerceIn(0, t.lastIndex)) { gTab = it } }
-            val shown = gList?.items.orEmpty()
-            val perRow = if (tvGrid) 6 else 3
-            items(shown.chunked(perRow), key = { row -> row.first().let { "${it.mediaType}:${it.id}" } }) { row ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    row.forEach { item -> PosterCard(item, width = if (tvGrid) 128.dp else 104.dp) { nav.openTitle(item) } }
-                }
-            }
-            item {
-                Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-                    when {
-                        gList == null || gList.loading -> CircularProgressIndicator()
-                        gList.error != null -> TextButton(modifier = Modifier.focusFrame(), onClick = gList::more) { Text("${gList.error}، اضغط للمحاولة") }
-                        gList.done -> Text(if (shown.isEmpty()) "ما فيه أنمي بهذا التصنيف" else "هذا كل شي ✓", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        else -> { LaunchedEffect(shown.size) { gList.more() }; CircularProgressIndicator() }
-                    }
-                }
-            }
-        } else {
-        item { AnimeUpdatesRow(updates, false, onOpen = { nav.navigate(it.route()) }, onOpenDetails = { t, i -> nav.openDetail(t, i) }) }
-        if (vm.studios.isNotEmpty()) item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionTitle("الاستوديوهات", Modifier.padding(horizontal = 16.dp))
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(vm.studios, key = { it.id }) { s ->
-                        Column(
-                            Modifier.width(84.dp).focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
-                                .clickable { nav.openLink(ContentLink(ContentLink.COMPANY, "${s.id}", s.name)) }.padding(4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Box(Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.92f)).padding(8.dp), contentAlignment = Alignment.Center) {
-                                val logo = TmdbApi.image(s.logoPath, "w185")
-                                if (logo != null) coil.compose.AsyncImage(model = logo, contentDescription = s.name, modifier = Modifier.fillMaxSize())
-                                else Text(s.name.take(3), color = Color.Black, fontWeight = FontWeight.Bold)
-                            }
-                            Text(s.name, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                        }
-                    }
-                }
+    }
+}
+
+/** The anime banner: a well-known anime's picture, the section's name, and «مسلسلات | أفلام» at its bottom centre. */
+@Composable
+private fun AnimeBanner(hero: SearchResult?, movies: Boolean, onMovies: (Boolean) -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(if (isTv()) 210.dp else 180.dp).clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)) {
+        TmdbApi.image(hero?.backdropPath, "w780")?.let { coil.compose.AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.15f), Color.Black.copy(alpha = 0.55f), Color(0xF00E0D0B)))))
+        Column(Modifier.align(Alignment.TopStart).padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("الأنمي", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+            hero?.let { Text("${it.displayTitle} · الأكثر مشاهدة", fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
+        Row(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp).clip(RoundedCornerShape(22.dp))
+                .background(Color(0xCC14120F)).border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp)).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            listOf(false to "مسلسلات", true to "أفلام").forEach { (m, label) ->
+                val on = m == movies
+                val bg by androidx.compose.animation.animateColorAsState(if (on) Gold else Color.Transparent, label = "segBg")
+                Box(
+                    Modifier.height(38.dp).focusFrame(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(bg)
+                        .clickable { onMovies(m) }.padding(horizontal = 26.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text(label, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (on) Color(0xFF1C1206) else Color.White) }
             }
         }
-        items(vm.rows, key = { it.first }) { (title, data) ->
-            val (source, items) = data
-            TitleRow(
-                title = title, items = items,
-                onSeeAll = source?.let { s -> { container.browse = BrowseRequest(title, s, false); nav.navigate("browse") } },
-                onOpen = { nav.openTitle(it) },
-            )
-        }
-        item { AnimeUpdatesRow(updates, true, onOpen = { nav.navigate(it.route()) }, onOpenDetails = { t, i -> nav.openDetail(t, i) }) }
-        }
+    }
+}
+
+/** A filter pill: «النوع ▾», or its chosen value in gold («أكشن ▾»); [accent] marks «مختار لك» when it is on. */
+@Composable
+private fun FilterPill(label: String, value: String?, selected: Boolean, accent: Boolean = false, arrow: Boolean = true, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(22.dp)
+    val on = selected || value != null
+    Row(
+        Modifier.height(40.dp).focusFrame(shape).clip(shape)
+            .background(if (selected && accent) Gold else MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.5.dp, if (value != null) Gold else if (selected && accent) Gold else MaterialTheme.colorScheme.outlineVariant, shape)
+            .clickable(onClick = onClick).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(value ?: label, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+            color = when { selected && accent -> Color(0xFF1C1206); value != null -> Gold; else -> MaterialTheme.colorScheme.onSurface })
+        if (arrow) Text("▾", fontSize = 11.sp, color = if (selected && accent) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
