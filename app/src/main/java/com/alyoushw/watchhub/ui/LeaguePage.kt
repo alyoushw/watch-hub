@@ -81,9 +81,17 @@ internal fun LeaguePage(
         standings = TifoApi.file("comp/$comp/standings.json")
         fixtures = TifoApi.file("comp/$comp/fixtures.json", 2 * 60_000L)
     }
+    // The league's matches, read again every minute while one is on (live scores move the table below in real time), and the
+    // table itself every few minutes (the final standings after a match).
     LaunchedEffect(slug) {
         val l = ScoresApi.league(slug)
-        if (l != null) runCatching { ScoresApi.fetchMonths(7, listOf(l)) }.getOrNull()?.let { list -> board = list.filter { it.leagueSlug == slug } }
+        while (true) {
+            if (l != null) runCatching { ScoresApi.fetchMonths(7, listOf(l)) }.getOrNull()?.let { list -> board = list.filter { it.leagueSlug == slug } }
+            val now = System.currentTimeMillis()
+            val busy = board.any { it.state == "in" || (it.state == "pre" && it.startMs - now < 15 * 60_000L && it.startMs > now - 3 * 3600_000L) }
+            kotlinx.coroutines.delay(if (busy) 45_000L else 5 * 60_000L)
+            if (!busy) standings = TifoApi.file("comp/$comp/standings.json", 5 * 60_000L) ?: standings
+        }
     }
     LaunchedEffect(comp, tab) {
         when (tab) {
@@ -156,7 +164,7 @@ internal fun LeaguePage(
                     FramedTabs(listOf("جدول الترتيب", "المباريات", "إحصائيات اللاعبين", "الانتقالات", "فريق الجولة", "إحصائيات الفرق"), tab) { tab = it }
                 }
                 when (tab) {
-                    0 -> item(key = "table") { TablePane(standings, teams, marks) { openClub(it) } }
+                    0 -> item(key = "table") { TablePane(standings, teams, marks, board.filter { it.state == "in" }) { openClub(it) } }
                     1 -> item(key = "fixtures") { FixturesPane(fixtures, teams, { openMatch(it) }) }
                     2 -> item(key = "players") { PlayersPane(players, teams, slug) }
                     3 -> item(key = "transfers") { TransfersPane(transfers) }
@@ -199,7 +207,7 @@ private fun Loading(data: Any?) {
 private fun colorOf(hex: String?): Color? = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrNull()
 
 @Composable
-private fun TablePane(standings: JSONObject?, teams: Map<Int, LTeam>, marks: Set<String>, onClub: (LTeam) -> Unit) {
+private fun TablePane(standings: JSONObject?, teams: Map<Int, LTeam>, marks: Set<String>, live: List<LiveMatch> = emptyList(), onClub: (LTeam) -> Unit) {
     val groups = standings?.optJSONArray("groups").objs()
     if (groups.isEmpty()) { Loading(standings); return }
     // Opened from a match: its two clubs are marked, with a short pulse to catch the eye.
@@ -221,36 +229,56 @@ private fun TablePane(standings: JSONObject?, teams: Map<Int, LTeam>, marks: Set
         Chips(listOf("مختصر", "كامل", "النتائج"), mode) { mode = it }
         Chips(listOf("الإجمالي", "على أرضه", "خارج أرضه"), where) { where = it }
         groups.forEach { g ->
-            val rows = g.optJSONArray(listOf("rows", "home_rows", "away_rows")[where]).objs().ifEmpty { g.optJSONArray("rows").objs() }
+            val rawRows = g.optJSONArray(listOf("rows", "home_rows", "away_rows")[where]).objs().ifEmpty { g.optJSONArray("rows").objs() }
+            // Live table: a club playing now counts its match as it stands (points, goals, played), and the table is ordered again.
+            val rows = rawRows.mapNotNull { r ->
+                val t = r.optJSONObject("team")?.team() ?: return@mapNotNull null
+                var played = r.optInt("played"); var won = r.optInt("won"); var drawn = r.optInt("drawn"); var lost = r.optInt("lost")
+                var gf = r.optInt("gf"); var ga = r.optInt("ga"); var pts = r.optInt("pts")
+                val m = live.firstOrNull { sameTeam(it.homeEn, t.name) || sameTeam(it.awayEn, t.name) }
+                val home = m != null && sameTeam(m.homeEn, t.name)
+                val counts = m != null && (where == 0 || (where == 1 && home) || (where == 2 && !home))
+                if (m != null && counts) {
+                    val mine = (if (home) m.homeScore else m.awayScore).toIntOrNull() ?: 0
+                    val theirs = (if (home) m.awayScore else m.homeScore).toIntOrNull() ?: 0
+                    played++; gf += mine; ga += theirs
+                    when { mine > theirs -> { won++; pts += 3 }; mine == theirs -> { drawn++; pts += 1 }; else -> lost++ }
+                }
+                TableRow(r, t, played, won, drawn, lost, gf, ga, pts, if (counts) m else null)
+            }.let { list -> if (live.isEmpty()) list else list.sortedWith(compareByDescending<TableRow> { it.pts }.thenByDescending { it.gf - it.ga }.thenByDescending { it.gf }) }
             Box2 {
                 g.optString("name").takeIf { it.isNotBlank() && it != "null" }?.let { Text(it, Modifier.padding(horizontal = 14.dp, vertical = 6.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) }
+                if (rows.any { it.live != null }) Text("● الترتيب مباشر: يتغيّر مع نتائج المباريات الجارية", Modifier.padding(horizontal = 14.dp), fontSize = 11.sp, color = Color(0xFFFF5252))
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("#", Modifier.width(28.dp), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("فريق", Modifier.weight(1f), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val cols = when (mode) { 0 -> listOf("م", "فارق", "ن"); 1 -> listOf("م", "ف", "ت", "خ", "+/-", "فارق", "ن"); else -> listOf("آخر 5") }
                     cols.forEach { Text(it, Modifier.width(if (mode == 2) 130.dp else if (it == "+/-") 48.dp else 30.dp), fontSize = 12.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                rows.forEach { r ->
-                    val t = r.optJSONObject("team")?.team() ?: return@forEach
+                rows.forEachIndexed { index, row ->
+                    val r = row.r; val t = row.t
                     val zone = colorOf(r.optJSONObject("zone")?.optString("color"))
                     val marked = marks.any { sameTeam(it, t.name) }
+                    val liveColor = Color(0xFFFF5252)
                     Row(
                         Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))
-                            .background(if (marked) markColor.copy(alpha = 0.12f + 0.25f * pulse.value) else Color.Transparent)
+                            .background(if (marked) markColor.copy(alpha = 0.12f + 0.25f * pulse.value) else if (row.live != null) liveColor.copy(alpha = 0.08f) else Color.Transparent)
                             .clickable { onClub(teams[t.id] ?: t) }.padding(horizontal = 8.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.width(4.dp).height(28.dp).clip(RoundedCornerShape(2.dp)).background(if (where == 0 && zone != null) zone else Color.Transparent))
-                        Text(r.optInt("rank").toString(), Modifier.width(28.dp), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold)
+                        Text((if (live.isEmpty()) r.optInt("rank") else index + 1).toString(), Modifier.width(28.dp), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold)
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TeamLogo(t.logo, t.nameAr, 24.dp)
-                            Text(t.nameAr, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = if (marked) FontWeight.Bold else FontWeight.Normal)
-                            if (marked) Text("● المباراة", fontSize = 10.sp, color = markColor)
+                            Text(t.nameAr, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = if (marked || row.live != null) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f, fill = false))
+                            row.live?.let { m -> Text("● ${m.homeScore}-${m.awayScore}", fontSize = 11.sp, color = liveColor, fontWeight = FontWeight.Bold, maxLines = 1) }
+                            if (marked && row.live == null) Text("● المباراة", fontSize = 10.sp, color = markColor)
                         }
-                        val gd = r.optInt("gd").let { if (it > 0) "+$it" else "$it" }
+                        val gdv = row.gf - row.ga
+                        val gd = if (r.has("gd") && row.live == null) r.optInt("gd").let { if (it > 0) "+$it" else "$it" } else if (gdv > 0) "+$gdv" else "$gdv"
                         val vals = when (mode) {
-                            0 -> listOf("${r.optInt("played")}", gd, "${r.optInt("pts")}")
-                            1 -> listOf("${r.optInt("played")}", "${r.optInt("won")}", "${r.optInt("drawn")}", "${r.optInt("lost")}", "${r.optInt("gf")}-${r.optInt("ga")}", gd, "${r.optInt("pts")}")
+                            0 -> listOf("${row.played}", gd, "${row.pts}")
+                            1 -> listOf("${row.played}", "${row.won}", "${row.drawn}", "${row.lost}", "${row.gf}-${row.ga}", gd, "${row.pts}")
                             else -> emptyList()
                         }
                         if (mode == 2) Row(Modifier.width(130.dp), horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)) {
@@ -262,7 +290,9 @@ private fun TablePane(standings: JSONObject?, teams: Map<Int, LTeam>, marks: Set
                             }
                         }
                         vals.forEachIndexed { i, v ->
-                            Text(v, Modifier.width(if (mode == 1 && i == 4) 48.dp else 30.dp), textAlign = TextAlign.Center, fontSize = 14.sp, fontWeight = if (i == vals.lastIndex) FontWeight.Bold else FontWeight.Normal)
+                            Text(v, Modifier.width(if (mode == 1 && i == 4) 48.dp else 30.dp), textAlign = TextAlign.Center, fontSize = 14.sp,
+                                fontWeight = if (i == vals.lastIndex) FontWeight.Bold else FontWeight.Normal,
+                                color = if (row.live != null && i == vals.lastIndex) liveColor else Color.Unspecified)
                         }
                     }
                 }
@@ -607,3 +637,7 @@ internal fun LeagueBanner(slug: String, name: String, sub: String, followed: Boo
         }
     }
 }
+
+/** One table line, with a club's match in progress counted in (when it is playing now). */
+private data class TableRow(val r: JSONObject, val t: LTeam, val played: Int, val won: Int, val drawn: Int, val lost: Int,
+    val gf: Int, val ga: Int, val pts: Int, val live: LiveMatch?)
