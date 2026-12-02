@@ -309,6 +309,7 @@ fun TitleRow(
     ranked: Boolean = false,
     wide: Boolean = false,
     onSeeAll: (() -> Unit)? = null,
+    cardWidth: Dp? = null,
     onOpen: (SearchResult) -> Unit,
 ) {
     // TV: «عرض الكل» sits at the end of the row instead of the heading, so it can only be reached sideways
@@ -339,7 +340,8 @@ fun TitleRow(
                 if (wide) {
                     BackdropCard(item) { onOpen(item) }
                 } else {
-                    PosterCard(item, rank = if (ranked) index + 1 else null) { onOpen(item) }
+                    if (cardWidth != null) PosterCard(item, rank = if (ranked) index + 1 else null, width = cardWidth) { onOpen(item) }
+                    else PosterCard(item, rank = if (ranked) index + 1 else null) { onOpen(item) }
                 }
             }
             if (onSeeAll != null && seeAllInRow) {

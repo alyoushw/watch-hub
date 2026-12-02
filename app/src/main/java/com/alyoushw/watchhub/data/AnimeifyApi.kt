@@ -98,6 +98,41 @@ class AnimeifyApi(
         )))).distinctBy { it.id }.sortedWith(compareBy({ it.type != "SERIES" }, { it.season }, { it.title }))
     }
 
+    /**
+     * Animeify's own «الأكثر مشاهدة» (its explore page, the same lists its app shows: top watched anime / movies / episodes). The answer's
+     * exact shape is not documented, so every anime object in it is read, keeping the list whose name says movies or series.
+     */
+    suspend fun mostWatched(movies: Boolean): List<AnimeifyTitle> {
+        val found = LinkedHashMap<String, MutableList<AnimeifyTitle>>()
+        fun walk(name: String, e: JsonElement?) {
+            when (e) {
+                is JsonArray -> {
+                    val direct = titles(e)
+                    val nested = titles(JsonArray(e.mapNotNull { (it as? JsonObject)?.get("Anime") }))
+                    (direct + nested).takeIf { it.isNotEmpty() }?.let { found.getOrPut(name) { mutableListOf() }.addAll(it) }
+                    if (direct.isEmpty() && nested.isEmpty()) e.forEach { walk(name, it) }
+                }
+                is JsonObject -> e.forEach { (k, v) -> walk(k, v) }
+                else -> Unit
+            }
+        }
+        val common = mapOf("UserId" to "0", "Language" to "ar", "From" to "0")
+        runCatching { walk("explore", postAny("explore/loade_explore.php", common)) }
+        if (!movies) runCatching { walk("episodes", postAny("explore/load_mw_episodes.php", common)) }
+        val byName = found.entries.firstOrNull { (k, v) -> v.isNotEmpty() && (if (movies) k.contains("movie", true) else (k.contains("anime", true) || k.contains("series", true) || k == "episodes")) }?.value
+        val all = byName ?: found.values.flatten()
+        return all.filter { if (movies) it.type == "MOVIE" else it.type != "MOVIE" }.distinctBy { it.id }
+    }
+
+    /** Like [post], for answers whose shape is not fixed (an object or an array). */
+    private suspend fun postAny(path: String, fields: Map<String, String>): JsonElement {
+        if (token.isBlank()) throw AnimeifyException("مصدر Animeify غير مهيأ في هذه النسخة")
+        val form = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) }; add("Token", token) }.build()
+        val text = request(Request.Builder().url(base + path).post(form).build())
+        return try { json.parseToJsonElement(text.trimStart('\uFEFF', ' ', '\r', '\n')) }
+        catch (_: IllegalArgumentException) { throw AnimeifyException("ردّ مصدر Animeify ببيانات غير صالحة") }
+    }
+
     suspend fun episodes(id: String): List<AnimeifyEpisode> = parseEpisodes(post(
         "episodes/load_episodes.php", mapOf("AnimeID" to id),
     ))

@@ -111,6 +111,11 @@ import com.alyoushw.watchhub.data.TmdbApi
 import com.alyoushw.watchhub.data.WatchEntry
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.withPermit
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -147,6 +152,11 @@ private fun NavHostController.goTab(route: String) = navigate(route) {
 }
 
 private fun NavHostController.openLink(link: ContentLink) = navigate(link.route())
+
+/** A genre from an anime's page filters the anime tab; any other link opens its own page. */
+private fun NavHostController.openLinkFrom(container: AppContainer, link: ContentLink) {
+    if (link.kind == ContentLink.GENRE && link.preferAnime) { container.animeGenreRequest.value = link.id; goTab("anime") } else openLink(link)
+}
 
 private fun NavHostController.openTitle(item: SearchResult) {
     item.type?.let { openDetail(it, item.id) }
@@ -328,7 +338,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                             onOpenPerson = { p -> nav.navigate("person/$p") },
                             onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
                             onOpenAnime = { l -> nav.navigate(l.route()) },
-                            onOpenLink = { nav.openLink(it) },
+                            onOpenLink = { nav.openLinkFrom(container, it) },
                         )
                     }
                 }
@@ -892,176 +902,321 @@ private val ANIME_STUDIOS = listOf(
     "A-1 Pictures", "Sunrise", "Production I.G", "CloverWorks", "Studio Ghibli", "Studio Pierrot", "TMS Entertainment",
 )
 
-class AnimeHubViewModel(private val container: AppContainer) : ViewModel() {
-    var studios by mutableStateOf<List<com.alyoushw.watchhub.data.CompanyDto>>(emptyList())
-        private set
-    var rows by mutableStateOf<List<Pair<String, Pair<RowSource?, List<SearchResult>>>>>(emptyList())
-        private set
-    private var started = false
+/** An anime genre for the «النوع» filter: TMDB genre ids (series / films) and keyword concepts (each concept must match). */
+private data class AnimeGenre(val key: String, val label: String, val tv: List<Int> = emptyList(), val movie: List<Int> = emptyList(), val kw: List<String> = emptyList())
 
-    private val parts = java.util.concurrent.ConcurrentHashMap<Int, Pair<String, Pair<RowSource?, List<SearchResult>>>>()
-    private val studioParts = java.util.concurrent.ConcurrentHashMap<Int, com.alyoushw.watchhub.data.CompanyDto>()
-
-    /** Everything is asked at the same time and each row / studio appears the moment it arrives (nothing waits for the slowest one). */
-    fun load() {
-        if (started) return
-        started = true
-        val anime = mapOf("with_original_language" to "ja", "with_genres" to "16")
-        val defs = listOf(
-            "أنمي رائج" to RowSource.Discover(MediaType.TV, anime + ("sort_by" to "popularity.desc"), false),
-            "أفلام أنمي" to RowSource.Discover(MediaType.MOVIE, anime + ("sort_by" to "popularity.desc"), false),
-            "الأعلى تقييماً" to RowSource.Discover(MediaType.TV, anime + mapOf("sort_by" to "vote_average.desc", "vote_count.gte" to "300"), false),
-        )
-        fun publish() { rows = parts.entries.sortedBy { it.key }.map { it.value }.filter { it.second.second.isNotEmpty() } }
-        viewModelScope.launch {
-            launch {
-                val r = runCatching { container.jikan.seasonNow().map { it.toSearchResult() } }.getOrDefault(emptyList())
-                parts[0] = "موسم الأنمي الحالي" to (null as RowSource? to r); publish()
-            }
-            defs.forEachIndexed { i, (t, src) ->
-                launch {
-                    val r = runCatching { container.api.page(src, 1).results.filter { it.posterPath != null } }.getOrDefault(emptyList())
-                    parts[i + 1] = t to (src as RowSource? to r); publish()
-                }
-            }
-            ANIME_STUDIOS.forEachIndexed { i, n ->
-                launch {
-                    runCatching { container.api.findCompany(n) }.getOrNull()?.let { studioParts[i] = it; studios = studioParts.entries.sortedBy { e -> e.key }.map { e -> e.value } }
-                }
-            }
-        }
-    }
+private val ANIME_GENRES: List<AnimeGenre> = run {
+    val action = AnimeGenre("action", "أكشن", listOf(10759), listOf(28))
+    val adventure = AnimeGenre("adventure", "مغامرة", listOf(10759), listOf(12))
+    val comedy = AnimeGenre("comedy", "كوميدي", listOf(35), listOf(35))
+    val romance = AnimeGenre("romance", "رومانسي", movie = listOf(10749), kw = listOf("romance"))
+    val drama = AnimeGenre("drama", "دراما", listOf(18), listOf(18))
+    val fantasy = AnimeGenre("fantasy", "فانتازيا", listOf(10765), listOf(14))
+    val scifi = AnimeGenre("scifi", "خيال علمي", kw = listOf("science fiction"), movie = listOf(878))
+    val mystery = AnimeGenre("mystery", "غموض", listOf(9648), listOf(9648))
+    val thriller = AnimeGenre("thriller", "إثارة", movie = listOf(53), kw = listOf("thriller"))
+    val horror = AnimeGenre("horror", "رعب", movie = listOf(27), kw = listOf("horror"))
+    val psycho = AnimeGenre("psychological", "نفسي", kw = listOf("psychological"))
+    val supernatural = AnimeGenre("supernatural", "خارق للطبيعة", kw = listOf("supernatural"))
+    val isekai = AnimeGenre("isekai", "إيسيكاي", kw = listOf("isekai"))
+    val sports = AnimeGenre("sports", "رياضي", kw = listOf("sports"))
+    val school = AnimeGenre("school", "مدرسي", kw = listOf("school"))
+    val mecha = AnimeGenre("mecha", "ميكا", kw = listOf("mecha"))
+    val history = AnimeGenre("history", "تاريخي", movie = listOf(36), kw = listOf("historical"))
+    val samurai = AnimeGenre("samurai", "ساموراي", kw = listOf("samurai"))
+    val music = AnimeGenre("music", "موسيقي", movie = listOf(10402), kw = listOf("music"))
+    val slice = AnimeGenre("slice", "شريحة من الحياة", kw = listOf("slice of life"))
+    val shounen = AnimeGenre("shounen", "شونين", kw = listOf("shounen"))
+    val seinen = AnimeGenre("seinen", "سينين", kw = listOf("seinen"))
+    val shoujo = AnimeGenre("shoujo", "شوجو", kw = listOf("shoujo"))
+    val crime = AnimeGenre("crime", "جريمة", listOf(80), listOf(80))
+    val war = AnimeGenre("war", "عسكري", listOf(10768), listOf(10752))
+    val cooking = AnimeGenre("cooking", "طبخ", kw = listOf("cooking"))
+    fun mix(a: AnimeGenre, b: AnimeGenre) = AnimeGenre("${a.key}+${b.key}", "${a.label} + ${b.label}", (a.tv + b.tv).distinct(), (a.movie + b.movie).distinct(), (a.kw + b.kw).distinct())
+    listOf(action, adventure, comedy, romance, drama, fantasy, scifi, mystery, thriller, horror, psycho, supernatural, isekai, sports, school,
+        mecha, history, samurai, music, slice, shounen, seinen, shoujo, crime, war, cooking,
+        mix(action, fantasy), mix(action, scifi), mix(isekai, fantasy), mix(romance, school), mix(romance, comedy), mix(mystery, psycho),
+        mix(horror, supernatural), mix(scifi, mecha), mix(sports, school), mix(history, samurai), mix(comedy, slice), mix(crime, thriller))
 }
 
 private val ANIME_SORTS = listOf("الأشهر", "يُعرض الآن", "الأحدث", "الأعلى تقييماً")
 private val ANIME_STATUS = listOf("الكل", "مستمر", "منتهي")
 private val ANIME_SEASONS = listOf("كل المواسم", "شتاء", "ربيع", "صيف", "خريف")
-private val ANIME_GENRE_KEYS = listOf("action", "adventure", "comedy", "drama", "romance", "fantasy", "scifi", "mystery", "horror", "crime")
+private val ANIME_BASE = mapOf("with_original_language" to "ja", "with_genres" to "16")
+
+/** One curated row of the anime page: its title, a short line saying what it gathers, its titles, and its «الكل» list when it has one. */
+data class AnimeRow(val id: String, val title: String, val sub: String, val items: List<SearchResult>, val source: RowSource? = null, val ranked: Boolean = false)
 
 /**
- * The anime tab as designed: a banner with a well-known anime and «مسلسلات | أفلام» in it, then filter pills
- * («مختار لك» first, then sort, status, genre, year, season). A pill filters this same grid in place; nothing opens a new page.
+ * The anime page's rows, for series or films, all asked at the same time; each appears as it arrives, in the agreed order:
+ * اخترنا لك → (آخر الحلقات) → الأكثر مشاهدة على أنمي فاي → the special lists → الأكثر مشاهدة في السعودية (only when Netflix's Saudi
+ * top 10 has an anime this week).
  */
-@Composable
-private fun AnimeHub(nav: NavHostController) {
-    val container = appContainer()
-    val lists = pagedLists()
-    var movies by rememberSaveable { mutableStateOf(false) }
-    var sort by rememberSaveable { mutableIntStateOf(0) }
-    var status by rememberSaveable { mutableIntStateOf(0) }
-    var genre by rememberSaveable { mutableStateOf<String?>(null) }
-    var year by rememberSaveable { mutableStateOf<Int?>(null) }
-    var season by rememberSaveable { mutableIntStateOf(0) }
-    var forYou by rememberSaveable { mutableStateOf(true) }
-    var dialog by remember { mutableStateOf<String?>(null) }
-    var hero by remember { mutableStateOf<SearchResult?>(null) }
-    val type = if (movies) MediaType.MOVIE else MediaType.TV
-    LaunchedEffect(Unit) {
-        hero = runCatching {
-            container.api.page(RowSource.Discover(MediaType.TV, mapOf("with_original_language" to "ja", "with_genres" to "16", "sort_by" to "popularity.desc", "vote_count.gte" to "500"), false), 1)
-                .results.firstOrNull { it.backdropPath != null }
-        }.getOrNull()
-    }
-    val filtered = sort != 0 || status != 0 || genre != null || year != null || season != 0
-    val showForYou = forYou && !filtered
-    val today = LocalDate.now()
-    val params = buildMap {
-        put("with_original_language", "ja")
-        val g = genre?.let { Genres.byKey(it) }?.let { if (movies) it.movie else it.tv }
-        put("with_genres", listOfNotNull("16", g?.toString()).joinToString(","))
-        put("sort_by", when (sort) {
-            2 -> if (movies) "primary_release_date.desc" else "first_air_date.desc"
-            3 -> "vote_average.desc"
-            else -> "popularity.desc"
-        })
-        if (sort == 3) put("vote_count.gte", "200")
-        if (sort == 2) put(if (movies) "primary_release_date.lte" else "first_air_date.lte", today.toString())
-        if (sort == 1) {
-            if (movies) { put("primary_release_date.gte", today.minusDays(45).toString()); put("primary_release_date.lte", today.toString()) }
-            else { put("air_date.gte", today.minusDays(10).toString()); put("air_date.lte", today.toString()) }
-        }
-        if (!movies && status != 0) put("with_status", if (status == 1) "0" else "3")
-        val y = year ?: if (season != 0) today.year else null
-        if (season != 0 && y != null) {
-            val from = java.time.LocalDate.of(y, (season - 1) * 3 + 1, 1)
-            val to = from.plusMonths(3).minusDays(1)
-            put(if (movies) "primary_release_date.gte" else "first_air_date.gte", from.toString())
-            put(if (movies) "primary_release_date.lte" else "first_air_date.lte", to.toString())
-        } else if (y != null) put(if (movies) "primary_release_year" else "first_air_date_year", y.toString())
-    }
-    val list = if (showForYou) lists.custom("anime-foryou-$movies") { page ->
-        // «مختار لك»: the anime your taste suggests (from what you watched), then more anime in your favourite anime genre.
-        if (container.recommender.picks.value == null) runCatching { container.recommender.refresh() }
-        val picks = container.recommender.picks.value.orEmpty().map { it.item }.filter { r ->
-            16 in r.genreIds && r.originalLanguage == "ja" && (if (movies) r.title != null || r.mediaType == "movie" else r.name != null || r.mediaType == "tv")
-        }
-        val top = picks.flatMap { it.genreIds }.filter { it != 16 }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
-        val more = container.api.page(RowSource.Discover(type, mapOf("with_original_language" to "ja", "with_genres" to listOfNotNull("16", top?.toString()).joinToString(","), "sort_by" to "popularity.desc"), false), page)
-        SearchResponse(results = (if (page == 1) picks else emptyList()) + more.results, page = page, totalPages = more.totalPages, totalResults = more.totalResults + if (page == 1) picks.size else 0)
-    } else lists.discover(RowSource.Discover(type, params, false))
+class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
+    var rows by mutableStateOf<Map<Boolean, List<AnimeRow>>>(emptyMap())
+        private set
+    var reason by mutableStateOf<String?>(null)
+        private set
+    private val started = HashSet<Boolean>()
+    private val parts = java.util.concurrent.ConcurrentHashMap<String, AnimeRow>()
 
-    fun clearFilters() { sort = 0; status = 0; genre = null; year = null; season = 0 }
-    val genreDefs = ANIME_GENRE_KEYS.mapNotNull { Genres.byKey(it) }.filter { (if (movies) it.movie else it.tv) != null }
-    val years = (today.year downTo 1980).toList()
-    // As in the approved design: the pill opens a small sheet from the bottom with the options as chips.
-    when (dialog) {
-        "sort" -> FilterSheet("الترتيب", ANIME_SORTS, sort, { sort = it; forYou = false }) { dialog = null }
-        "status" -> FilterSheet("الحالة", ANIME_STATUS, status, { status = it; forYou = false }) { dialog = null }
-        "genre" -> FilterSheet("النوع", listOf("الكل") + genreDefs.map { it.label }, genreDefs.indexOfFirst { it.key == genre } + 1,
-            { i -> genre = if (i == 0) null else genreDefs[i - 1].key; forYou = false }) { dialog = null }
-        "year" -> FilterSheet("السنة", listOf("كل السنوات") + years.map { "$it" }, year?.let { years.indexOf(it) + 1 } ?: 0,
-            { i -> year = if (i == 0) null else years[i - 1]; forYou = false }) { dialog = null }
-        "season" -> FilterSheet("الموسم", ANIME_SEASONS, season, { season = it; forYou = false }) { dialog = null }
-    }
-    PosterGrid(list, onOpen = { nav.openTitle(it) }, empty = "ما فيه أنمي بهذي الفلاتر", small = true) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(Modifier.bleed(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                AnimeBanner(hero, movies) { movies = it }
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { FilterPill("مختار لك", null, showForYou, accent = true) { forYou = true; clearFilters() } }
-                    item { FilterPill("الترتيب", ANIME_SORTS[sort].takeIf { sort != 0 }, false) { dialog = "sort" } }
-                    if (!movies) item { FilterPill("الحالة", ANIME_STATUS[status].takeIf { status != 0 }, false) { dialog = "status" } }
-                    item { FilterPill("النوع", genre?.let { Genres.byKey(it)?.label }, false) { dialog = "genre" } }
-                    item { FilterPill("السنة", year?.toString(), false) { dialog = "year" } }
-                    item { FilterPill("الموسم", ANIME_SEASONS[season].takeIf { season != 0 }, false) { dialog = "season" } }
-                    item { FilterPill("الجدول الأسبوعي", null, false, arrow = false) { nav.navigate("schedule") } }
+    fun load(movies: Boolean) {
+        if (!started.add(movies)) return
+        val type = if (movies) MediaType.MOVIE else MediaType.TV
+        val today = LocalDate.now()
+        val order = if (movies) listOf("foryou", "mw", "new", "night", "gems", "legends", "world", "cry", "fights", "sa")
+        else listOf("foryou", "mw", "start", "back", "today", "done", "gems", "legends", "world", "night", "cry", "fights", "sa")
+        fun publish() { rows = rows + (movies to order.mapNotNull { parts["$movies:$it"] }.filter { it.items.isNotEmpty() }) }
+        fun put(row: AnimeRow) { parts["$movies:${row.id}"] = row; publish() }
+        fun discover(extra: Map<String, String>, t: MediaType = type) = RowSource.Discover(t, ANIME_BASE + extra, false)
+        suspend fun page(src: RowSource): List<SearchResult> = runCatching { container.api.page(src, 1).results.filter { it.posterPath != null } }.getOrDefault(emptyList())
+        suspend fun row(id: String, title: String, sub: String, src: RowSource, ranked: Boolean = false) = put(AnimeRow(id, title, sub, page(src), src, ranked))
+        // Names (Animeify, Netflix) → the same anime on TMDB, so every card opens the normal title page.
+        suspend fun onTmdb(names: List<String>, limit: Int): List<SearchResult> = kotlinx.coroutines.coroutineScope {
+            val gate = kotlinx.coroutines.sync.Semaphore(4)
+            names.take(limit).map { n -> async { gate.withPermit { runCatching { findAnimeOnTmdb(container.api, n, movies) }.getOrNull() } } }
+                .awaitAll().filterNotNull().distinctBy { it.id }
+        }
+        viewModelScope.launch {
+            launch {
+                if (container.recommender.picks.value == null) runCatching { container.recommender.refresh() }
+                val picks = container.recommender.picks.value.orEmpty().filter { p ->
+                    val r = p.item
+                    16 in r.genreIds && r.originalLanguage == "ja" && (if (movies) r.title != null else r.name != null)
                 }
-                Text(
-                    if (showForYou) "مختار لك حسب ذوقك" else listOfNotNull(
-                        ANIME_SORTS[sort], genre?.let { Genres.byKey(it)?.label }, ANIME_STATUS[status].takeIf { status != 0 },
-                        ANIME_SEASONS[season].takeIf { season != 0 }, year?.toString(),
-                    ).joinToString(" · "),
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp),
-                )
+                if (!movies) reason = picks.firstOrNull()?.reason
+                val items = picks.map { it.item }.ifEmpty {
+                    page(discover(mapOf("sort_by" to "popularity.desc", "vote_count.gte" to "300")))
+                }
+                put(AnimeRow("foryou", "اخترنا لك", picks.firstOrNull()?.reason ?: "حسب ما تشاهد", items))
+            }
+            launch {
+                val names = runCatching { container.animeify.mostWatched(movies) }.getOrDefault(emptyList()).map { it.title }
+                put(AnimeRow("mw", "🔥 الأكثر مشاهدة على أنمي فاي", "اللي يتابعه الناس الحين", onTmdb(names, 15), ranked = true))
+            }
+            if (!movies) {
+                launch { row("start", "🆕 ابدأ فيه الحين", "أنميات جديدة هذا الموسم ولسه بأول حلقاتها",
+                    discover(mapOf("first_air_date.gte" to today.minusDays(60).toString(), "first_air_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
+                launch { row("back", "🔁 رجع بموسم جديد", "أعمال مشهورة نزل لها موسم جديد الحين",
+                    discover(mapOf("air_date.gte" to today.minusDays(21).toString(), "air_date.lte" to today.plusDays(3).toString(),
+                        "first_air_date.lte" to today.minusDays(300).toString(), "sort_by" to "popularity.desc"))) }
+                launch {
+                    val day = today.dayOfWeek.name.lowercase(Locale.US)
+                    val r = runCatching { container.jikan.schedule(day).map { it.toSearchResult() } }.getOrDefault(emptyList())
+                    put(AnimeRow("today", "📅 حلقات اليوم", "الأنمي اللي تنزل حلقته اليوم", r))
+                }
+                launch {
+                    // Finished, short (26 episodes or fewer) and well rated: the episode count is read from each title.
+                    val cands = page(discover(mapOf("with_status" to "3", "vote_average.gte" to "7.8", "vote_count.gte" to "150", "sort_by" to "vote_count.desc")))
+                    val gate = kotlinx.coroutines.sync.Semaphore(5)
+                    val short = kotlinx.coroutines.coroutineScope {
+                        cands.take(30).map { r -> async { gate.withPermit {
+                            val n = runCatching { container.api.details(MediaType.TV, r.id).numberOfEpisodes }.getOrNull()
+                            r.takeIf { n != null && n in 1..26 }
+                        } } }.awaitAll().filterNotNull()
+                    }
+                    put(AnimeRow("done", "✅ مكتمل وتخلصه بأسبوع", "منتهي، قصير (26 حلقة أو أقل)، وتقييمه عالي", short))
+                }
+            } else {
+                launch { row("new", "🆕 أحدث أفلام الأنمي", "نزلت خلال السنة",
+                    discover(mapOf("primary_release_date.gte" to today.minusDays(365).toString(), "primary_release_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
+            }
+            launch { row("gems", "💎 جواهر ما يعرفها أحد", "تقييم عالي لكن مو مشهور",
+                discover(mapOf("vote_average.gte" to "8", "vote_count.gte" to "60", "vote_count.lte" to "600", "sort_by" to "vote_average.desc"))) }
+            launch { row("legends", "🏆 أساطير لازم تشوفها", "الأعلى تقييماً في التاريخ",
+                discover(mapOf("vote_count.gte" to if (movies) "800" else "1500", "sort_by" to "vote_average.desc")), ranked = true) }
+            launch {
+                if (!movies) {
+                    val r = runCatching { container.jikan.top("bypopularity").map { it.toSearchResult() } }.getOrDefault(emptyList())
+                    put(AnimeRow("world", "🌍 الأكثر متابعة في العالم", "حسب MyAnimeList", r))
+                } else row("world", "🌍 الأكثر متابعة في العالم", "الأكثر تقييماً من الجمهور", discover(mapOf("sort_by" to "vote_count.desc")))
+            }
+            launch { row("night", "🎬 فيلم أنمي لليلة", "أقل من ساعتين وتقييمه عالي",
+                discover(mapOf("with_runtime.lte" to "120", "with_runtime.gte" to "60", "vote_average.gte" to "7.5", "vote_count.gte" to "200", "sort_by" to "popularity.desc"), MediaType.MOVIE)) }
+            launch { row("cry", "😭 قصص تبكيك", "دراما بتقييم عالي",
+                discover(mapOf("with_genres" to "16,18", "vote_average.gte" to "7.8", "vote_count.gte" to "200", "sort_by" to "popularity.desc"))) }
+            launch { row("fights", "⚔️ قتالات أسطورية", "أكشن بتقييم عالي وشعبية كبيرة",
+                discover(mapOf("with_genres" to if (movies) "16,28" else "16,10759", "vote_average.gte" to "7.6", "vote_count.gte" to "400", "sort_by" to "popularity.desc"))) }
+            launch {
+                val names = runCatching { com.alyoushw.watchhub.data.NetflixTop10.saudi(films = movies) }.getOrDefault(emptyList())
+                val hits = kotlinx.coroutines.coroutineScope {
+                    names.map { n -> async { runCatching { container.api.search(n) }.getOrDefault(emptyList()).firstOrNull { r ->
+                        16 in r.genreIds && r.originalLanguage == "ja" && (if (movies) r.title != null else r.name != null)
+                    } } }.awaitAll().filterNotNull().distinctBy { it.id }
+                }
+                put(AnimeRow("sa", "🇸🇦 الأكثر مشاهدة في السعودية", "توب نتفلكس السعودية هذا الأسبوع", hits, ranked = true))
             }
         }
     }
 }
 
-/** The anime banner: a well-known anime's picture, the section's name, and «مسلسلات | أفلام» at its bottom centre. */
+/**
+ * The anime tab as approved: a banner of the episodes just added to Animeify (tap → its page) with «مسلسلات | أفلام» inside it,
+ * then the filter pills (sort, status, genre — single and combined —, year, season, studio). With no filter: the curated rows;
+ * with a filter: the filtered titles in the same page. Nothing here opens a page of other kinds of titles.
+ */
 @Composable
-private fun AnimeBanner(hero: SearchResult?, movies: Boolean, onMovies: (Boolean) -> Unit) {
+private fun AnimeHub(nav: NavHostController) {
+    val container = appContainer()
+    val lists = pagedLists()
+    val rowsVm: AnimeRowsViewModel = viewModel { AnimeRowsViewModel(container) }
+    val updates: AnimeUpdatesViewModel = viewModel { AnimeUpdatesViewModel(container.animeify, container.api) }
+    LaunchedEffect(Unit) { updates.refresh() }
+    var movies by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(movies) { rowsVm.load(movies) }
+    var sort by rememberSaveable { mutableIntStateOf(0) }
+    var status by rememberSaveable { mutableIntStateOf(0) }
+    var genre by rememberSaveable { mutableStateOf<String?>(null) }
+    var year by rememberSaveable { mutableStateOf<Int?>(null) }
+    var season by rememberSaveable { mutableIntStateOf(0) }
+    var studio by rememberSaveable { mutableStateOf<String?>(null) }
+    var dialog by remember { mutableStateOf<String?>(null) }
+    // A genre tapped on an anime's page arrives here as a filter.
+    val asked by container.animeGenreRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(asked) {
+        asked?.let { k ->
+            container.animeGenreRequest.value = null
+            val key = when (k) { "tv:10759" -> "action"; "tv:10765" -> "fantasy"; else -> k }
+            ANIME_GENRES.firstOrNull { it.key == key }?.let { genre = it.key }
+        }
+    }
+    val type = if (movies) MediaType.MOVIE else MediaType.TV
+    val filtered = sort != 0 || status != 0 || genre != null || year != null || season != 0 || studio != null
+    val today = LocalDate.now()
+    val g = ANIME_GENRES.firstOrNull { it.key == genre }
+    val filterKey = listOf(movies, sort, status, genre, year, season, studio).joinToString("|")
+    val list = if (filtered) lists.custom("anime-filter:$filterKey") { page ->
+        val params = buildMap {
+            putAll(ANIME_BASE)
+            put("with_genres", (listOf(16) + (g?.let { if (movies) it.movie else it.tv }.orEmpty())).distinct().joinToString(","))
+            g?.kw?.takeIf { it.isNotEmpty() }?.let { concepts ->
+                val ids = concepts.map { c -> runCatching { container.api.keywordIds(c) }.getOrDefault(emptyList()) }.filter { it.isNotEmpty() }
+                if (ids.isNotEmpty()) put("with_keywords", ids.joinToString(",") { it.joinToString("|") })
+            }
+            put("sort_by", when (sort) { 2 -> if (movies) "primary_release_date.desc" else "first_air_date.desc"; 3 -> "vote_average.desc"; else -> "popularity.desc" })
+            if (sort == 3) put("vote_count.gte", "200")
+            if (sort == 2) put(if (movies) "primary_release_date.lte" else "first_air_date.lte", today.toString())
+            if (sort == 1) {
+                if (movies) { put("primary_release_date.gte", today.minusDays(45).toString()); put("primary_release_date.lte", today.toString()) }
+                else { put("air_date.gte", today.minusDays(10).toString()); put("air_date.lte", today.toString()) }
+            }
+            if (!movies && status != 0) put("with_status", if (status == 1) "0" else "3")
+            val y = year ?: if (season != 0) today.year else null
+            if (season != 0 && y != null) {
+                val from = LocalDate.of(y, (season - 1) * 3 + 1, 1)
+                put(if (movies) "primary_release_date.gte" else "first_air_date.gte", from.toString())
+                put(if (movies) "primary_release_date.lte" else "first_air_date.lte", from.plusMonths(3).minusDays(1).toString())
+            } else if (y != null) put(if (movies) "primary_release_year" else "first_air_date_year", y.toString())
+            studio?.let { n -> runCatching { container.api.findCompany(n) }.getOrNull()?.let { put("with_companies", it.id.toString()) } }
+        }
+        container.api.page(RowSource.Discover(type, params, false), page)
+    } else null
+
+    fun clearFilters() { sort = 0; status = 0; genre = null; year = null; season = 0; studio = null }
+    val genres = ANIME_GENRES.filter { it.kw.isNotEmpty() || (if (movies) it.movie else it.tv).isNotEmpty() }
+    val years = (today.year downTo 1980).toList()
+    when (dialog) {
+        "sort" -> FilterSheet("الترتيب", ANIME_SORTS, sort, { sort = it }) { dialog = null }
+        "status" -> FilterSheet("الحالة", ANIME_STATUS, status, { status = it }) { dialog = null }
+        "genre" -> FilterSheet("النوع", listOf("الكل") + genres.map { it.label }, genres.indexOfFirst { it.key == genre } + 1,
+            { i -> genre = if (i == 0) null else genres[i - 1].key }) { dialog = null }
+        "year" -> FilterSheet("السنة", listOf("كل السنوات") + years.map { "$it" }, year?.let { years.indexOf(it) + 1 } ?: 0,
+            { i -> year = if (i == 0) null else years[i - 1] }) { dialog = null }
+        "season" -> FilterSheet("الموسم", ANIME_SEASONS, season, { season = it }) { dialog = null }
+        "studio" -> FilterSheet("الاستوديو", listOf("كل الاستوديوهات") + ANIME_STUDIOS, ANIME_STUDIOS.indexOf(studio) + 1,
+            { i -> studio = if (i == 0) null else ANIME_STUDIOS[i - 1] }) { dialog = null }
+    }
+    val header: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            AnimeEpisodesBanner(updates.latest.take(8), movies, onMovies = { movies = it; clearFilters() }) { u ->
+                // Its page: the TMDB one when the match is sure, else its Animeify page.
+                nav.navigate(AnimeLookup(u.title.title, u.title.title, u.title.type == "MOVIE", u.title.poster, MediaType.ANIME, u.title.malId ?: 0, u.title.malId,
+                    sourceTitle = u.title).route())
+            }
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { FilterPill("الترتيب", ANIME_SORTS[sort].takeIf { sort != 0 }) { dialog = "sort" } }
+                if (!movies) item { FilterPill("الحالة", ANIME_STATUS[status].takeIf { status != 0 }) { dialog = "status" } }
+                item { FilterPill("النوع", g?.label) { dialog = "genre" } }
+                item { FilterPill("السنة", year?.toString()) { dialog = "year" } }
+                item { FilterPill("الموسم", ANIME_SEASONS[season].takeIf { season != 0 }) { dialog = "season" } }
+                item { FilterPill("الاستوديو", studio) { dialog = "studio" } }
+                if (filtered) item { FilterPill("✕ مسح الفلاتر", null, arrow = false) { clearFilters() } }
+            }
+        }
+    }
+    if (filtered) {
+        PosterGrid(list, onOpen = { nav.openTitle(it) }, empty = "ما فيه أنمي بهذي الفلاتر", small = true) {
+            item(span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.bleed(12.dp)) { header() } }
+        }
+        return
+    }
+    val rows = rowsVm.rows[movies].orEmpty()
+    val state = rememberLazyListState()
+    val cardW = if (isTv()) 112.dp else 92.dp
+    LazyColumn(Modifier.fillMaxSize().tvScrollAssist(state), state = state, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        item(key = "head") { header() }
+        rows.forEachIndexed { i, r ->
+            item(key = "row-${r.id}") {
+                TitleRow(title = r.title, items = r.items, subtitle = r.sub, ranked = r.ranked, cardWidth = cardW,
+                    onSeeAll = r.source?.let { s -> { container.browse = BrowseRequest(r.title.dropWhile { !it.isLetter() }.trim(), s, r.ranked); nav.navigate("browse") } },
+                    onOpen = { nav.openTitle(it) })
+            }
+            // «آخر الحلقات المضافة» right under «اخترنا لك» (series).
+            if (i == 0 && r.id == "foryou" && !movies) item(key = "latest") {
+                AnimeUpdatesRow(updates, false, onOpen = { nav.navigate(it.route()) }, onOpenDetails = { t, id -> nav.openDetail(t, id) }, compact = true, heading = "آخر الحلقات المضافة")
+            }
+        }
+        if (rows.isEmpty()) items(4) {
+            Column(verticalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
+                Skeleton(Modifier.padding(start = WhDimens.gutter).width(160.dp).height(16.dp), RoundedCornerShape(4.dp))
+                PosterRowSkeleton()
+            }
+        }
+    }
+}
+
+/** The banner: the episodes just added to Animeify, one after another (swipe, or ◀ ▶ on the remote); a tap opens its page. «مسلسلات | أفلام» sits inside it. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun AnimeEpisodesBanner(items: List<com.alyoushw.watchhub.data.AnimeifyUpdate>, movies: Boolean, onMovies: (Boolean) -> Unit, onOpen: (com.alyoushw.watchhub.data.AnimeifyUpdate) -> Unit) {
     val shape = RoundedCornerShape(20.dp)
-    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(if (isTv()) 210.dp else 180.dp).clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)) {
-        TmdbApi.image(hero?.backdropPath, "w780")?.let { coil.compose.AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.15f), Color.Black.copy(alpha = 0.55f), Color(0xF00E0D0B)))))
-        Column(Modifier.align(Alignment.TopStart).padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("الأنمي", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-            hero?.let { Text("${it.displayTitle} · الأكثر مشاهدة", fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    val pager = androidx.compose.foundation.pager.rememberPagerState { items.size.coerceAtLeast(1) }
+    val scope = rememberCoroutineScope()
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(if (isTv()) 230.dp else 196.dp).clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)) {
+        if (items.isNotEmpty()) androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.fillMaxSize()) { i ->
+            val u = items[i]
+            Box(Modifier.fillMaxSize().focusFrame(shape).clickable { onOpen(u) }
+                .onPreviewKeyEvent { e ->
+                    if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (e.key) {
+                        androidx.compose.ui.input.key.Key.DirectionLeft -> { if (i < items.lastIndex) { scope.launch { pager.animateScrollToPage(i + 1) }; true } else false }
+                        androidx.compose.ui.input.key.Key.DirectionRight -> { if (i > 0) { scope.launch { pager.animateScrollToPage(i - 1) }; true } else false }
+                        else -> false
+                    }
+                }) {
+                coil.compose.AsyncImage(model = u.title.poster, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.1f), Color.Black.copy(alpha = 0.55f), Color(0xF00E0D0B)))))
+                Text("حلقة جديدة · أنمي فاي", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF2E9E62)).padding(horizontal = 10.dp, vertical = 3.dp))
+                Column(Modifier.align(Alignment.BottomStart).padding(start = 16.dp, end = 16.dp, bottom = 62.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(u.title.title, fontSize = 19.sp, lineHeight = 23.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("الحلقة ${u.episode.number} · اضغط لفتح صفحته", fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1)
+                }
+            }
+        }
+        if (items.size > 1) Row(Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 70.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            items.indices.forEach { i -> Box(Modifier.height(5.dp).width(if (i == pager.currentPage) 16.dp else 5.dp).clip(CircleShape).background(if (i == pager.currentPage) Gold else Color.White.copy(alpha = 0.45f))) }
         }
         Row(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp).clip(RoundedCornerShape(22.dp))
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(RoundedCornerShape(22.dp))
                 .background(Color(0xCC14120F)).border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp)).padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             listOf(false to "مسلسلات", true to "أفلام").forEach { (m, label) ->
                 val on = m == movies
                 val bg by androidx.compose.animation.animateColorAsState(if (on) Gold else Color.Transparent, label = "segBg")
-                Box(
-                    Modifier.height(38.dp).focusFrame(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(bg)
-                        .clickable { onMovies(m) }.padding(horizontal = 26.dp),
-                    contentAlignment = Alignment.Center,
-                ) { Text(label, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (on) Color(0xFF1C1206) else Color.White) }
+                Box(Modifier.height(38.dp).focusFrame(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(bg).clickable { onMovies(m) }.padding(horizontal = 26.dp),
+                    contentAlignment = Alignment.Center) { Text(label, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, color = if (on) Color(0xFF1C1206) else Color.White) }
             }
         }
     }
@@ -1075,13 +1230,13 @@ private fun FilterSheet(title: String, options: List<String>, selected: Int, onP
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             androidx.compose.foundation.layout.FlowRow(
-                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 options.forEachIndexed { i, o ->
                     val on = i == selected
                     val shape = RoundedCornerShape(18.dp)
-                    Text(o, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, color = if (on) Gold else MaterialTheme.colorScheme.onSurface,
+                    Text(o, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, color = if (on) Gold else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.focusFrame(shape).clip(shape).background(Color(0xFF221F1B))
                             .border(1.dp, if (on) Gold else Color(0xFF2C2823), shape).clickable { onPick(i); onClose() }
                             .padding(horizontal = 14.dp, vertical = 8.dp))
@@ -1091,21 +1246,19 @@ private fun FilterSheet(title: String, options: List<String>, selected: Int, onP
     }
 }
 
-/** A filter pill: «النوع ▾», or its chosen value in gold («أكشن ▾»); [accent] marks «مختار لك» when it is on. */
+/** A filter pill: «النوع ▾», or its chosen value in gold («أكشن ▾»). */
 @Composable
-private fun FilterPill(label: String, value: String?, selected: Boolean, accent: Boolean = false, arrow: Boolean = true, onClick: () -> Unit) {
+private fun FilterPill(label: String, value: String?, arrow: Boolean = true, onClick: () -> Unit) {
     val shape = RoundedCornerShape(22.dp)
-    val on = selected || value != null
     Row(
-        Modifier.height(40.dp).focusFrame(shape).clip(shape)
-            .background(if (selected && accent) Gold else MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.5.dp, if (value != null) Gold else if (selected && accent) Gold else MaterialTheme.colorScheme.outlineVariant, shape)
+        Modifier.height(40.dp).focusFrame(shape).clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.5.dp, if (value != null) Gold else MaterialTheme.colorScheme.outlineVariant, shape)
             .clickable(onClick = onClick).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(value ?: label, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-            color = when { selected && accent -> Color(0xFF1C1206); value != null -> Gold; else -> MaterialTheme.colorScheme.onSurface })
-        if (arrow) Text("▾", fontSize = 11.sp, color = if (selected && accent) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value ?: label, fontSize = 13.sp, fontWeight = if (value != null) FontWeight.Bold else FontWeight.Medium, maxLines = 1,
+            color = if (value != null) Gold else MaterialTheme.colorScheme.onSurface)
+        if (arrow) Text("▾", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

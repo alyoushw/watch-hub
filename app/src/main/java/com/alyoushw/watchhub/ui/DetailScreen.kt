@@ -943,7 +943,7 @@ private fun Facts(info: DetailInfo, onOpenLink: ((ContentLink) -> Unit)? = null)
             // Each genre opens every film, series and anime of that genre.
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 info.genrePairs.forEach { g ->
-                    AssistChip(modifier = Modifier.focusFrame(), onClick = { onOpenLink(ContentLink.genre(info.type, g.id, g.name)) },
+                    AssistChip(modifier = Modifier.focusFrame(), onClick = { onOpenLink(ContentLink.genre(info.type, g.id, g.name).let { l -> if (16 in info.genreIds && (info.originalLanguage == "ja" || "JP" in info.countries)) l.copy(preferAnime = true) else l }) },
                         label = { Text(g.name, color = Gold) })
                 }
             }

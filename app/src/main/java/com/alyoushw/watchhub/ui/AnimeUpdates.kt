@@ -145,8 +145,8 @@ class AnimeUpdatesViewModel(private val api: AnimeifyApi, private val tmdb: Tmdb
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AnimeUpdatesRow(vm: AnimeUpdatesViewModel, currentlyAiring: Boolean, onOpen: (AnimeLookup) -> Unit,
-    onOpenDetails: (MediaType, Int) -> Unit) {
-    val title = if (currentlyAiring) "أنميات تُعرض الآن" else "آخر الحلقات"
+    onOpenDetails: (MediaType, Int) -> Unit, compact: Boolean = false, heading: String? = null) {
+    val title = heading ?: if (currentlyAiring) "أنميات تُعرض الآن" else "آخر الحلقات"
     val data = if (currentlyAiring) vm.airing else vm.latest
     val loading = if (currentlyAiring) vm.airingLoading else vm.latestLoading
     val error = if (currentlyAiring) vm.airingError else vm.latestError
@@ -175,7 +175,7 @@ fun AnimeUpdatesRow(vm: AnimeUpdatesViewModel, currentlyAiring: Boolean, onOpen:
         if (!loading && error == null && data.isEmpty()) Text("لا توجد حلقات متاحة في النتائج الحالية", Modifier.padding(horizontal = 16.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(data.take(20), key = { "${it.title.id}:${it.episode.number}" }) { update ->
-                AnimeUpdateCard(update, currentlyAiring, Modifier.width(if (isTv()) 176.dp else 148.dp),
+                AnimeUpdateCard(update, currentlyAiring, Modifier.width(if (compact) (if (isTv()) 140.dp else 108.dp) else if (isTv()) 176.dp else 148.dp),
                     onClick = { choose(update, false) }, onLongClick = { choose(update, true) })
             }
             if (tvRow && data.isNotEmpty()) item(key = "see-all") {
