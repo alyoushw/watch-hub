@@ -57,6 +57,13 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import java.time.ZoneId
 
+/**
+ * The «football day»: it ends at 6 in the morning, not at midnight, so a match that started in the evening (and one still being played
+ * after midnight) stays in «اليوم» until the night is over. A match being played now is always today's.
+ */
+internal fun footballDay(ms: Long): java.time.LocalDate = Instant.ofEpochMilli(ms - 6 * 3600_000L).atZone(ZoneId.systemDefault()).toLocalDate()
+internal fun isToday(m: LiveMatch): Boolean = m.state == "in" || footballDay(m.startMs) == footballDay(System.currentTimeMillis())
+
 private val HUB_TABS = listOf("اليوم", "التقويم", "فريقي", "الترتيب", "البطولات", "الأهداف")
 
 /**
@@ -66,10 +73,13 @@ private val HUB_TABS = listOf("اليوم", "التقويم", "فريقي", "ا�
 @Composable
 fun SportsHub(onOpenMatchSettings: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val month by monthMatches(java.time.YearMonth.now())
-    val today = java.time.LocalDate.now()
+    val dayNow = footballDay(System.currentTimeMillis())
+    val monthNow by monthMatches(java.time.YearMonth.from(dayNow))
+    // Just after midnight on the 1st, the football day is still last month's last day: its matches are read too.
+    val monthToday by monthMatches(java.time.YearMonth.now())
+    val month = (monthNow + if (java.time.YearMonth.now() != java.time.YearMonth.from(dayNow)) monthToday else emptyList()).distinctBy { "${it.leagueSlug}|${it.id}" }
     val zone = ZoneId.systemDefault()
-    val todays = month.dedupeMatches().filter { Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() == today }
+    val todays = month.dedupeMatches().filter(::isToday)
     val live = todays.count { it.state == "in" }
     // Today's matches (your clubs and competitions first) are read ahead in the background: events and goals, channels
     // and commentators, the open feed's match file. Opening a match then shows them at once instead of fetching them then.
@@ -218,9 +228,8 @@ private fun TodayTab(month: List<LiveMatch>) {
     val favTeams by container.settings.matchTeams.collectAsStateWithLifecycle()
     val favIds = remember(favTeams) { favTeams.map { it.substringAfter(':') }.toSet() }
     val zone = ZoneId.systemDefault()
-    val today = java.time.LocalDate.now()
     val all = month.dedupeMatches()
-    val todays = all.filter { Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() == today }
+    val todays = all.filter(::isToday)
         .sortedWith(compareByDescending<LiveMatch> { it.leagueSlug in favLeagues || it.homeId in favIds || it.awayId in favIds }.thenBy { it.startMs })
     val live = todays.filter { it.state == "in" }
     val recent = matchesWithClips(all.filter { it.startMs > System.currentTimeMillis() - 30L * 24 * 3600_000 }, 8)

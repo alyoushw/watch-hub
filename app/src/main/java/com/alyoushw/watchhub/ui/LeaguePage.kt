@@ -89,11 +89,11 @@ internal fun LeaguePage(
         val l = ScoresApi.league(slug)
         while (true) {
             if (l != null) runCatching { ScoresApi.fetchMonths(7, listOf(l)) }.getOrNull()?.let { list -> board = list.filter { it.leagueSlug == slug } }
-            liveEvents = board.filter { it.state == "in" }.flatMap { m ->
-                runCatching { ScoresApi.details(m.leagueSlug, m.id, m.homeId, false)?.events.orEmpty() }.getOrDefault(emptyList())
+            liveEvents = board.filter(::countsLive).flatMap { m ->
+                runCatching { ScoresApi.details(m.leagueSlug, m.id, m.homeId, m.state == "post")?.events.orEmpty() }.getOrDefault(emptyList())
             }
             val now = System.currentTimeMillis()
-            val busy = board.any { it.state == "in" || (it.state == "pre" && it.startMs - now < 15 * 60_000L && it.startMs > now - 3 * 3600_000L) }
+            val busy = board.any { countsLive(it) || (it.state == "pre" && it.startMs - now < 15 * 60_000L && it.startMs > now - 3 * 3600_000L) }
             kotlinx.coroutines.delay(if (busy) 45_000L else 5 * 60_000L)
             if (!busy) standings = TifoApi.file("comp/$comp/standings.json", 5 * 60_000L) ?: standings
             if (!busy && players != null) players = TifoApi.file("comp/$comp/players.json", 10 * 60_000L) ?: players
@@ -170,7 +170,7 @@ internal fun LeaguePage(
                     FramedTabs(listOf("جدول الترتيب", "المباريات", "إحصائيات اللاعبين", "الانتقالات", "فريق الجولة", "إحصائيات الفرق"), tab) { tab = it }
                 }
                 when (tab) {
-                    0 -> item(key = "table") { TablePane(standings, teams, marks, board.filter { it.state == "in" }) { openClub(it) } }
+                    0 -> item(key = "table") { TablePane(standings, teams, marks, board.filter(::countsLive)) { openClub(it) } }
                     1 -> item(key = "fixtures") { FixturesPane(fixtures, teams, { openMatch(it) }) }
                     2 -> item(key = "players") { PlayersPane(players, teams, slug, liveEvents) }
                     3 -> item(key = "transfers") { TransfersPane(transfers) }
@@ -277,7 +277,7 @@ private fun TablePane(standings: JSONObject?, teams: Map<Int, LTeam>, marks: Set
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TeamLogo(t.logo, t.nameAr, 24.dp)
                             Text(t.nameAr, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = if (marked || row.live != null) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f, fill = false))
-                            row.live?.let { m -> Text("● ${m.homeScore}-${m.awayScore}", fontSize = 11.sp, color = liveColor, fontWeight = FontWeight.Bold, maxLines = 1) }
+                            row.live?.let { m -> Text((if (m.state == "post") "انتهت " else "● ") + "${m.homeScore}-${m.awayScore}", fontSize = 11.sp, color = liveColor, fontWeight = FontWeight.Bold, maxLines = 1) }
                             if (marked && row.live == null) Text("● المباراة", fontSize = 10.sp, color = markColor)
                         }
                         val gdv = row.gf - row.ga
@@ -493,7 +493,7 @@ private fun PlayersPane(players: JSONObject?, teams: Map<Int, LTeam>, slug: Stri
                         Column(Modifier.weight(1f)) {
                             Text(playerName(p.optString("name")), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
                             t?.let { Text(it.nameAr, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                            if (liveAdd > 0) Text("● +$liveAdd في المباراة الجارية", fontSize = 11.sp, color = Color(0xFFFF5252), fontWeight = FontWeight.Bold)
+                            if (liveAdd > 0) Text("● +$liveAdd في مباراة اليوم", fontSize = 11.sp, color = Color(0xFFFF5252), fontWeight = FontWeight.Bold)
                         }
                         Text(
                             if (v % 1.0 == 0.0) v.toInt().toString() else String.format(Locale.ENGLISH, "%.1f", v), fontWeight = FontWeight.Bold,
@@ -667,3 +667,9 @@ internal fun LeagueBanner(slug: String, name: String, sub: String, followed: Boo
 /** One table line, with a club's match in progress counted in (when it is playing now). */
 private data class TableRow(val r: JSONObject, val t: LTeam, val played: Int, val won: Int, val drawn: Int, val lost: Int,
     val gf: Int, val ga: Int, val pts: Int, val live: LiveMatch?)
+
+/**
+ * A match counted into the table and the scorers as it stands: while it is played, and for an hour after it ends (about three hours
+ * after kick-off), so the numbers do not jump back before the official table catches up.
+ */
+private fun countsLive(m: LiveMatch): Boolean = m.state == "in" || (m.state == "post" && System.currentTimeMillis() - m.startMs < 3 * 3600_000L)
