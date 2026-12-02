@@ -76,6 +76,8 @@ internal fun LeaguePage(
     var transfers by remember(comp) { mutableStateOf<JSONObject?>(null) }
     var tor by remember(comp) { mutableStateOf<JSONObject?>(null) }
     var board by remember(slug) { mutableStateOf(matches.filter { it.leagueSlug == slug }) }
+    // The events of the matches on now (goals and their assists), so the scorers' lists move with the games.
+    var liveEvents by remember(slug) { mutableStateOf<List<com.alyoushw.watchhub.data.TimelineEvent>>(emptyList()) }
     var tab by remember { mutableIntStateOf(0) }
     LaunchedEffect(comp) {
         standings = TifoApi.file("comp/$comp/standings.json")
@@ -87,10 +89,14 @@ internal fun LeaguePage(
         val l = ScoresApi.league(slug)
         while (true) {
             if (l != null) runCatching { ScoresApi.fetchMonths(7, listOf(l)) }.getOrNull()?.let { list -> board = list.filter { it.leagueSlug == slug } }
+            liveEvents = board.filter { it.state == "in" }.flatMap { m ->
+                runCatching { ScoresApi.details(m.leagueSlug, m.id, m.homeId, false)?.events.orEmpty() }.getOrDefault(emptyList())
+            }
             val now = System.currentTimeMillis()
             val busy = board.any { it.state == "in" || (it.state == "pre" && it.startMs - now < 15 * 60_000L && it.startMs > now - 3 * 3600_000L) }
             kotlinx.coroutines.delay(if (busy) 45_000L else 5 * 60_000L)
             if (!busy) standings = TifoApi.file("comp/$comp/standings.json", 5 * 60_000L) ?: standings
+            if (!busy && players != null) players = TifoApi.file("comp/$comp/players.json", 10 * 60_000L) ?: players
         }
     }
     LaunchedEffect(comp, tab) {
@@ -166,7 +172,7 @@ internal fun LeaguePage(
                 when (tab) {
                     0 -> item(key = "table") { TablePane(standings, teams, marks, board.filter { it.state == "in" }) { openClub(it) } }
                     1 -> item(key = "fixtures") { FixturesPane(fixtures, teams, { openMatch(it) }) }
-                    2 -> item(key = "players") { PlayersPane(players, teams, slug) }
+                    2 -> item(key = "players") { PlayersPane(players, teams, slug, liveEvents) }
                     3 -> item(key = "transfers") { TransfersPane(transfers) }
                     4 -> item(key = "tor") { TeamOfRoundPane(tor, teams, slug) }
                     else -> item(key = "teamstats") { TeamStatsPane(standings, teams) { openClub(it) } }
@@ -429,18 +435,36 @@ private fun FixtureRow(x: JSONObject, ko: Long?, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PlayersPane(players: JSONObject?, teams: Map<Int, LTeam>, slug: String) {
+private fun PlayersPane(players: JSONObject?, teams: Map<Int, LTeam>, slug: String, liveEvents: List<com.alyoushw.watchhub.data.TimelineEvent> = emptyList()) {
     val list = players?.optJSONObject("players")
     if (list == null || list.length() == 0) { Loading(players); return }
     val all = remember(list) { list.keys().asSequence().mapNotNull { k -> list.optJSONObject(k)?.also { o -> k.toLongOrNull()?.let { o.put("_id", it) } } }.toList() }
+    // Goals and assists in the matches on now, added to the season's numbers (an own goal counts for nobody).
+    fun pkey(n: String) = java.text.Normalizer.normalize(n, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase().replace(Regex("[^a-z ]"), "").trim()
+    fun samePlayer(a: String, b: String): Boolean {
+        val x = pkey(a); val y = pkey(b)
+        if (x.isEmpty() || y.isEmpty()) return false
+        if (x == y) return true
+        val xl = x.substringAfterLast(' '); val yl = y.substringAfterLast(' ')
+        return xl.length >= 3 && xl == yl && x.first() == y.first()
+    }
+    val goalKinds = setOf("هدف", "ركلة جزاء (هدف)", "هدف برأسية", "هدف من ركلة حرة")
+    val liveGoals = liveEvents.filter { it.kind in goalKinds }.map { it.player }
+    val liveAssists = liveEvents.filter { it.kind in goalKinds && it.kind != "ركلة جزاء (هدف)" }.mapNotNull { it.other }
+    fun extra(p: JSONObject, key: String): Int {
+        val n = p.optString("name")
+        val g = liveGoals.count { samePlayer(it, n) }; val a = liveAssists.count { samePlayer(it, n) }
+        return when (key) { "goals" -> g; "goal_assist" -> a; "_goals_and_goal_assist" -> g + a; else -> 0 }
+    }
     var open by remember { mutableStateOf<String?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         listOf(
             "goals" to "الأهداف", "goal_assist" to "صناعة الأهداف", "_goals_and_goal_assist" to "المساهمات التهديفية",
             "rating" to "أعلى تقييم", "expected_goals" to "الأهداف المتوقعة (xG)",
         ).forEach { (key, title) ->
-            val ranked = all.filter { it.optJSONObject("stats")?.optJSONObject(key)?.has("value") == true }
-                .sortedByDescending { it.optJSONObject("stats")!!.optJSONObject(key)!!.optDouble("value") }
+            fun value(p: JSONObject) = (p.optJSONObject("stats")?.optJSONObject(key)?.optDouble("value") ?: 0.0) + extra(p, key)
+            val ranked = all.filter { it.optJSONObject("stats")?.optJSONObject(key)?.has("value") == true || extra(it, key) > 0 }
+                .sortedByDescending { value(it) }
             if (ranked.isEmpty()) return@forEach
             val expanded = open == key
             Box2 {
@@ -453,7 +477,8 @@ private fun PlayersPane(players: JSONObject?, teams: Map<Int, LTeam>, slug: Stri
                 }
                 ranked.take(if (expanded) 20 else 3).forEachIndexed { i, p ->
                     val t = teams[p.optInt("team")]
-                    val v = p.optJSONObject("stats")!!.optJSONObject(key)!!.optDouble("value")
+                    val v = value(p)
+                    val liveAdd = extra(p, key)
                     val pid = p.optLong("_id").takeIf { it > 0 }
                     Row(
                         Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(10.dp)).clickable { com.alyoushw.watchhub.data.PlayerInfo.show(com.alyoushw.watchhub.data.PlayerInfo.Ref(p.optString("name"), pid, null, slug)) }
@@ -468,6 +493,7 @@ private fun PlayersPane(players: JSONObject?, teams: Map<Int, LTeam>, slug: Stri
                         Column(Modifier.weight(1f)) {
                             Text(playerName(p.optString("name")), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
                             t?.let { Text(it.nameAr, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            if (liveAdd > 0) Text("● +$liveAdd في المباراة الجارية", fontSize = 11.sp, color = Color(0xFFFF5252), fontWeight = FontWeight.Bold)
                         }
                         Text(
                             if (v % 1.0 == 0.0) v.toInt().toString() else String.format(Locale.ENGLISH, "%.1f", v), fontWeight = FontWeight.Bold,
