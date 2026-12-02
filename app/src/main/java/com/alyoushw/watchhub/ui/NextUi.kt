@@ -951,7 +951,8 @@ private val ANIME_BASE = mapOf("with_original_language" to "ja", "with_genres" t
 data class AnimeRow(val id: String, val title: String, val sub: String, val items: List<SearchResult>, val source: RowSource? = null,
     val ranked: Boolean = false, val icon: androidx.compose.ui.graphics.vector.ImageVector? = null)
 
-private val ForeignScript = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsHangul}]")
+// Plain character ranges (Japanese kana, CJK ideographs, Korean): script names like p{IsHiragana} crash on Android 9 (Sony TV).
+private val ForeignScript = Regex("[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]")
 
 /** Titles TMDB has no Arabic name for come in Japanese / Korean script: those take their English name instead. */
 internal suspend fun readableNames(api: com.alyoushw.watchhub.data.TmdbApi, items: List<SearchResult>, fallback: MediaType): List<SearchResult> = kotlinx.coroutines.coroutineScope {
