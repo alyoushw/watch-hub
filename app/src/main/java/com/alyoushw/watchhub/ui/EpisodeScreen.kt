@@ -134,6 +134,23 @@ fun EpisodeScreen(
         work?.let { (type, id) -> details = runCatching { container.api.details(type, id) }.getOrNull() }
         loading = false
     }
+    // Seasons as people count them: a TMDB season that aired as separate runs (a long break between them) becomes separate seasons.
+    var runs by remember(entry.key) { mutableStateOf<List<Pair<Int, List<AiredEpisodeDto>>>>(emptyList()) }
+    var runSel by remember(entry.key) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(work, details) {
+        val (type, id) = work ?: return@LaunchedEffect
+        if (type != MediaType.TV) return@LaunchedEffect
+        val ss = details?.seasons?.filter { it.seasonNumber > 0 }.orEmpty().take(12)
+        if (ss.none { it.episodeCount >= 14 }) return@LaunchedEffect
+        val all = ss.flatMap { sd ->
+            val eps = container.api.seasonEpisodes(id, sd.seasonNumber)
+            container.api.splitRuns(eps).filter { it.isNotEmpty() }.map { sd.seasonNumber to it }
+        }
+        if (all.size > ss.size) {
+            runs = all
+            runSel = all.indexOfFirst { (sn, eps) -> sn == target?.first && eps.any { it.episodeNumber == target.second } }.takeIf { it >= 0 } ?: 0
+        }
+    }
     LaunchedEffect(work, season) {
         val (type, id) = work ?: return@LaunchedEffect
         if (type == MediaType.TV) episodes = container.api.seasonEpisodes(id, season)
@@ -186,7 +203,11 @@ fun EpisodeScreen(
                 val item = container.xtream.findMatches(com.alyoushw.watchhub.data.XtreamKind.SERIES, tmdb,
                     listOfNotNull(details?.name, details?.originalName, entry.title), details?.year, account).firstOrNull() ?: return null
                 val series = container.xtream.series(item.id, account)
-                val xe = series.episodes.firstOrNull { it.season == season && it.number == ep.episodeNumber } ?: return null
+                val runIndex = runs.indexOfFirst { (sn, eps) -> sn == season && eps.any { it.episodeNumber == ep.episodeNumber } }
+                val inRun = runs.getOrNull(runIndex)?.second?.indexOfFirst { it.episodeNumber == ep.episodeNumber }?.plus(1)
+                val xe = series.episodes.firstOrNull { it.season == season && it.number == ep.episodeNumber }
+                    ?: (if (runIndex >= 0 && inRun != null) series.episodes.firstOrNull { it.season == runIndex + 1 && it.number == inRun } else null)
+                    ?: return null
                 WatchEntry.episode(account, item.id, series.name, series.cover, xe).copy(tmdbId = tmdb) to container.xtream.playUrls(xe, account)
             }
             src == "anime:animeify" -> {
@@ -392,35 +413,38 @@ fun EpisodeScreen(
                 }
             }
             // Seasons: three or fewer as equal tabs in one frame; more as a strip that scrolls (the current one chosen).
-            val seasons = details?.seasons?.filter { it.seasonNumber > 0 }.orEmpty()
-            if (seasons.size in 2..3) item(key = "seasons") {
+            data class SeasonTab(val label: String, val on: Boolean, val pick: () -> Unit)
+            val tmdbSeasons = details?.seasons?.filter { it.seasonNumber > 0 }.orEmpty()
+            val tabs = if (runs.isNotEmpty()) runs.mapIndexed { i, (sn, _) -> SeasonTab("الموسم ${i + 1}", i == runSel) { runSel = i; season = sn } }
+            else tmdbSeasons.map { sd -> SeasonTab(sd.name?.takeIf { it.isNotBlank() && !it.startsWith("Season") && !it.startsWith("الموسم") } ?: "الموسم ${sd.seasonNumber}", sd.seasonNumber == season) { season = sd.seasonNumber } }
+            if (tabs.size in 2..3) item(key = "seasons") {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    seasons.forEach { s ->
-                        val on = s.seasonNumber == season
-                        val bg by androidx.compose.animation.animateColorAsState(if (on) Gold else Color.Transparent, label = "season")
-                        Box(Modifier.weight(1f).height(38.dp).focusFrame(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(bg).clickable { season = s.seasonNumber },
+                    tabs.forEach { t ->
+                        val bg by androidx.compose.animation.animateColorAsState(if (t.on) Gold else Color.Transparent, label = "season")
+                        Box(Modifier.weight(1f).height(38.dp).focusFrame(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(bg).clickable { t.pick() },
                             contentAlignment = Alignment.Center) {
-                            Text("الموسم ${s.seasonNumber}", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface)
+                            Text(t.label, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (t.on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
-            } else if (seasons.size > 3) item(key = "seasons") {
-                val strip = rememberLazyListState(initialFirstVisibleItemIndex = seasons.indexOfFirst { it.seasonNumber == season }.coerceAtLeast(0))
+            } else if (tabs.size > 3) item(key = "seasons") {
+                val strip = rememberLazyListState(initialFirstVisibleItemIndex = tabs.indexOfFirst { it.on }.coerceAtLeast(0))
                 LazyRow(state = strip, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(seasons, key = { it.seasonNumber }) { s ->
-                        val on = s.seasonNumber == season
-                        Text(s.name?.takeIf { it.isNotBlank() && !it.startsWith("Season") } ?: "الموسم ${s.seasonNumber}", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-                            color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface,
+                    items(tabs.size) { i ->
+                        val t = tabs[i]
+                        Text(t.label, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                            color = if (t.on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.focusFrame(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
-                                .background(if (on) Gold else MaterialTheme.colorScheme.surfaceContainer).clickable { season = s.seasonNumber }.padding(horizontal = 14.dp, vertical = 8.dp))
+                                .background(if (t.on) Gold else MaterialTheme.colorScheme.surfaceContainer).clickable { t.pick() }.padding(horizontal = 14.dp, vertical = 8.dp))
                     }
                 }
             }
             item(key = "episodes") {
-                val strip = rememberLazyListState(initialFirstVisibleItemIndex = (if (season == target?.first) episodes.indexOfFirst { it.episodeNumber == target.second } else 0).coerceAtLeast(0))
+                val shownEps = runs.getOrNull(runSel ?: -1)?.second ?: episodes
+                val strip = rememberLazyListState(initialFirstVisibleItemIndex = (if (season == target?.first) shownEps.indexOfFirst { it.episodeNumber == target.second } else 0).coerceAtLeast(0))
                 LazyRow(state = strip, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(episodes, key = { it.episodeNumber }) { ep ->
+                    items(shownEps, key = { it.episodeNumber }) { ep ->
                         val isCurrent = season == target?.first && ep.episodeNumber == target.second
                         val seen = (season to ep.episodeNumber) in watchedSet
                         val shape = RoundedCornerShape(12.dp)

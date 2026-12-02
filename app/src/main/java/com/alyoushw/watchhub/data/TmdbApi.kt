@@ -440,10 +440,35 @@ class TmdbApi(private val settings: SettingsStore) {
         )
 
     /** Each episode of one season with its air date (empty if the season cannot be read). */
-    suspend fun seasonEpisodes(id: Int, seasonNumber: Int): List<AiredEpisodeDto> =
-        runCatching {
+    suspend fun seasonEpisodes(id: Int, seasonNumber: Int): List<AiredEpisodeDto> {
+        val ar = runCatching {
             get("tv/$id/season/$seasonNumber", mapOf("language" to "ar"), SeasonEpisodesDto.serializer()).episodes
         }.getOrDefault(emptyList())
+        // An episode with no Arabic name (TMDB then says «الحلقة 9») takes its real English name.
+        val generic = Regex("^\\s*(الحلقة|Episode)\\s*\\d+\\s*$", RegexOption.IGNORE_CASE)
+        if (ar.none { it.name.isNullOrBlank() || generic.matches(it.name) }) return ar
+        val en = runCatching {
+            get("tv/$id/season/$seasonNumber", mapOf("language" to "en-US"), SeasonEpisodesDto.serializer()).episodes
+        }.getOrDefault(emptyList()).associateBy { it.episodeNumber }
+        return ar.map { e ->
+            val enName = en[e.episodeNumber]?.name?.takeIf { it.isNotBlank() && !generic.matches(it) }
+            if ((e.name.isNullOrBlank() || generic.matches(e.name)) && enName != null) e.copy(name = enName) else e
+        }
+    }
+
+    /** A season TMDB keeps as one but that aired as separate runs (a break of two months or more): each run on its own. */
+    fun splitRuns(episodes: List<AiredEpisodeDto>): List<List<AiredEpisodeDto>> {
+        if (episodes.size < 14) return listOf(episodes)
+        val out = mutableListOf(mutableListOf<AiredEpisodeDto>())
+        var last: java.time.LocalDate? = null
+        for (e in episodes.sortedBy { it.episodeNumber }) {
+            val d = e.airDate?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+            if (d != null && last != null && java.time.temporal.ChronoUnit.DAYS.between(last, d) > 60 && out.last().size >= 6) out += mutableListOf<AiredEpisodeDto>()
+            out.last() += e
+            if (d != null) last = d
+        }
+        return if (out.last().size < 3 && out.size > 1) out.dropLast(1).also { it.last().addAll(out.last()) } else out
+    }
 
     /** A complete digital/parts order can split a broadcast season into multiple released parts. */
     suspend fun episodeParts(id: Int, seasons: List<SeasonInfo>): EpisodeParts? {

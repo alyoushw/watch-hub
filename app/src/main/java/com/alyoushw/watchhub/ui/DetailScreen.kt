@@ -645,7 +645,7 @@ private fun DetailContent(
 
         if (info.type == MediaType.TV && info.seasonDetails.isNotEmpty()) {
             item { SectionTitle("المواسم", Modifier.padding(horizontal = 16.dp)) }
-            items(info.seasonDetails, key = { "season-${it.number}" }) { SeasonCard(info.id, it) }
+            item(key = "seasons") { SeasonsList(info.id, info.seasonDetails) }
         }
 
         if (info.cast.isNotEmpty()) {
@@ -963,12 +963,39 @@ private fun Facts(info: DetailInfo, onOpenLink: ((ContentLink) -> Unit)? = null)
     }
 }
 
+/**
+ * The seasons, each on its own: a season TMDB keeps as one but that aired as separate runs (a long series' second run listed
+ * as episodes 26–37 of «season 1») is shown as its own season, with its own episodes.
+ */
 @Composable
-private fun SeasonCard(seriesId: Int, season: SeasonDetail) {
+private fun SeasonsList(seriesId: Int, seasons: List<SeasonDetail>) {
+    val api = appContainer().api
+    var shown by remember(seriesId) { mutableStateOf(seasons.map { it to (null as List<com.alyoushw.watchhub.data.AiredEpisodeDto>?) }) }
+    LaunchedEffect(seriesId) {
+        if (seasons.none { it.episodes >= 14 }) return@LaunchedEffect
+        val parts = seasons.flatMap { s ->
+            if (s.episodes < 14) listOf(s to null)
+            else {
+                val eps = api.seasonEpisodes(seriesId, s.number)
+                val runs = api.splitRuns(eps)
+                if (runs.size <= 1) listOf(s to eps.takeIf { it.isNotEmpty() })
+                else runs.map { run -> s.copy(episodes = run.size, year = run.firstOrNull()?.airDate?.take(4) ?: s.year) to run }
+            }
+        }
+        // Numbered one after another, as people count them.
+        shown = parts.mapIndexed { i, (s, eps) -> s.copy(name = if (parts.size != seasons.size) "الموسم ${i + 1}" else s.name) to eps }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        shown.forEach { (s, eps) -> SeasonCard(seriesId, s, eps) }
+    }
+}
+
+@Composable
+private fun SeasonCard(seriesId: Int, season: SeasonDetail, preloaded: List<com.alyoushw.watchhub.data.AiredEpisodeDto>? = null) {
     val api = appContainer().api
     var open by remember { mutableStateOf(false) }
     // Episodes with their air dates, loaded the first time the season is opened.
-    var episodes by remember(seriesId, season.number) { mutableStateOf<List<com.alyoushw.watchhub.data.AiredEpisodeDto>?>(null) }
+    var episodes by remember(seriesId, season.number, season.name, preloaded) { mutableStateOf(preloaded) }
     var loadingEpisodes by remember(seriesId, season.number) { mutableStateOf(false) }
     LaunchedEffect(open) {
         if (open && episodes == null && !loadingEpisodes) {
