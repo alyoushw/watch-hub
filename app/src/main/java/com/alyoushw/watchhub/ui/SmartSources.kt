@@ -73,7 +73,7 @@ fun SourceWatchScreen(
     if (tuktuk && lookup.query.type != MediaType.TV) {
         // TukTuk sits behind Cloudflare: a hidden in-app browser finds the film's servers.
         androidx.activity.compose.BackHandler(onBack = onBack)
-        TukTukFinderScreen(lookup, TUKTUK_HOME, onBack)
+        TukTukFinderScreen(lookup, TUKTUK_HOME, onBack = onBack)
         return
     }
     // A TukTuk series shows its seasons and episodes first; the chosen episode is then looked up.
