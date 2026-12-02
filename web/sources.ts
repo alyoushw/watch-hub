@@ -328,6 +328,12 @@ export async function handleSources(req: Request, url: URL, proxy: Proxy): Promi
       if (op === "related") return json(animeTitles(await anime("anime/load_related_anime.php", { ...common, RelationId: p.get("relation") || "", RelatedId: p.get("id") || "" })));
       if (op === "episodes") return json((await anime("episodes/load_episodes.php", { AnimeID: p.get("id") || "" })).filter((r: any) => Number.isFinite(Number(r.Episode)) && Number(r.Episode) >= 0).map((r: any) => ({ number: String(r.Episode), extra: r.ExtraEpisodes || "" })).sort((a: any, b: any) => Number(a.number) - Number(b.number)));
       if (op === "servers") return json((await animeServers(Object.fromEntries(p))).map(({ key, label }) => ({ key, label })));
+      // Animeify's own «الأكثر مشاهدة» lists (explore / most-watched episodes / trending), passed through as they come.
+      if (op === "explore") {
+        const which = p.get("list") || "explore";
+        const path = which === "mw" ? "explore/load_mw_episodes.php" : which === "trending" ? "home/load_trending.php" : "explore/loade_explore.php";
+        return json(await anime(path, { ...common, From: from }));
+      }
       if (op === "latest") {
         const rows = await anime("episodes/load_latest_episodes.php", { ...common, From: from });
         return json({ items: rows.flatMap((r: any) => { const title = animeTitles([r.Anime || {}])[0]; return title && r.Episode && (!r.Episode.AnimeID || String(r.Episode.AnimeID) === title.id) ? [{ title, episode: { number: String(r.Episode.Episode), extra: r.Episode.ExtraEpisodes || "" } }] : []; }), nextFrom: Number(from) + rows.length, hasMore: rows.length > 0 });
