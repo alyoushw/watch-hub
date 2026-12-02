@@ -458,7 +458,11 @@ fun EpisodeScreen(
             onWatched = { markWatched(ep, true) }, onUnwatched = { markWatched(ep, false) },
             onRestart = {
                 entries.filter { sameEpisode(it, season, ep.episodeNumber) }.forEach { e -> container.history.save(e.copy(positionMs = 0, durationMs = e.durationMs.coerceAtLeast(1))) }
-                if (season == target?.first && ep.episodeNumber == target.second) PlayerActivity.start(context, if (entry.animeRef != null || entry.sourceRef != null || entry.fourURef != null) emptyList() else container.xtream.playUrls(entry), entry.copy(positionMs = 0))
+                if (season == target?.first && ep.episodeNumber == target.second) {
+                    val fresh = entry.copy(positionMs = 0)
+                    if (entry.animeRef != null || entry.sourceRef != null || entry.fourURef != null) PlayerActivity.start(context, listOf(QueueItem(emptyList(), fresh)), 0)
+                    else PlayerActivity.start(context, container.xtream.playUrls(entry), fresh)
+                }
                 else playEpisode(ep)
             },
             onDownload = { withEpisode(ep, true) }, onPlay = { playEpisode(ep) })
