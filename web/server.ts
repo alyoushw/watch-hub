@@ -248,13 +248,18 @@ async function tvDay(url: URL): Promise<Response> {
 
 
 // ---- Goal clips and match summaries (korascore.net's video list: beIN's own clips on X, official YouTube summaries) ----
-import { ClipItem, loadFile, loadRemote, mergeClips, note as storeNote, prune, remoteEnabled, saveFile, saveRemote, storeLog } from "./lib/clipstore.ts";
+import { ClipItem, loadDoc, loadFile, loadRemote, mergeClips, note as storeNote, prune, remoteEnabled, saveDoc, saveFile, saveRemote, storeLog } from "./lib/clipstore.ts";
+import { allStats, disabledNames, sfetch, fixtures, goalise, highlightly, hot, probe, runSource, scorebat, setEnabled, stat, tieClips, youtubeChannel, YT_CHANNELS } from "./lib/clipsources.ts";
+import type { Fixture } from "./lib/goals.ts";
+// The keyed sources: off until their key is set on the server (Render → Environment).
+stat("btolat:mbc", "MBC Action (X)"); stat("btolat:adsports", "AD Sports (X)"); stat("highlightly", "Highlightly", "HIGHLIGHTLY_KEY"); stat("goalise", "GOALISE", "GOALISE_TOKEN"); stat("scorebat", "ScoreBat", "SCOREBAT_TOKEN");
 // Everything found so far, kept as last-known-good (see lib/clipstore.ts): a source that answers empty or fails removes nothing.
 const clipStore = new Map<string, ClipItem>();
 const clipSources: Record<string, { ok: boolean; at: number; count: number; error?: string; lastGood?: number }> = {};
 function sourceStatus(name: string, ok: boolean, count: number, error?: string) {
   const prev = clipSources[name];
   clipSources[name] = { ok, at: Date.now(), count, ...(error ? { error } : {}), lastGood: ok ? Date.now() : prev?.lastGood };
+  const st = stat(name); st.status = ok ? "ok" : "error"; if (ok) { st.lastOk = Date.now(); st.lastError = null; } else st.lastError = error ?? "no data";
   if (!ok) storeNote(`source ${name} unavailable (${error ?? "no data"}); stored items kept`);
 }
 let storeReady: Promise<void> | null = null;
@@ -264,6 +269,8 @@ function ensureStore(): Promise<void> {
     const f = await loadFile(clipStore);
     const r = await loadRemote(clipStore);
     storeNote(`store loaded: ${f} from file, ${r} from firestore (${remoteEnabled ? "on" : "off"}); ${clipStore.size} total`);
+    const off = await loadDoc("clipSwitches").catch(() => null) as string[] | null;
+    for (const n of off ?? (Deno.env.get("CLIPS_DISABLED") ?? "").split(",").filter(Boolean)) setEnabled(n, false);
   })();
 }
 function saveStore() {
@@ -400,42 +407,49 @@ async function ytSummaryItems(): Promise<ClipItem[]> {
 const BT_LEAGUES: { list: string; espn: string }[] = [
   { list: "1204/premier-league", espn: "eng.1" }, { list: "1399/primera", espn: "esp.1" }, { list: "1269/serie-a", espn: "ita.1" },
   { list: "1005/champleague", espn: "uefa.champions" }, { list: "1007/europaleague", espn: "uefa.europa" },
+  { list: "1229/playoffs12", espn: "ger.1" }, { list: "1221/ligue-1", espn: "fra.1" }, { list: "1198/fa-cup", espn: "eng.fa" },
+  { list: "1199/carling-cup", espn: "eng.league_cup" }, { list: "1397/cup", espn: "esp.copa_del_rey" }, { list: "1264/cup", espn: "ita.coppa_italia" },
+  { list: "1226/cup", espn: "ger.dfb_pokal" }, { list: "1218/cup", espn: "fra.coupe_de_france" }, { list: "1022/afc-champions-league", espn: "afc.champions" },
 ];
 const btPage = new Map<string, { tweet: string | null; teams: { en: string; ar: string }[]; thumb: string | null } | null>();
-const espnDay = new Map<string, { at: number; games: { home: string; away: string }[] }>();
+const espnDay = new Map<string, { at: number; games: { id: string; home: string; away: string }[] }>();
 const enKey = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
-async function espnGames(league: string, day: string): Promise<{ home: string; away: string }[]> {
+async function espnGames(league: string, day: string): Promise<{ id: string; home: string; away: string }[]> {
   const k = league + day; const c = espnDay.get(k);
   if (c && Date.now() - c.at < 10 * 60_000) return c.games;
   const j = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${league}/scoreboard?dates=${day.replace(/-/g, "")}`, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 10 min)" } }).then((r) => r.ok ? r.json() : null).catch(() => null);
   const games = (j?.events || []).map((e: any) => {
     const cs = e?.competitions?.[0]?.competitors || [];
     const n = (side: string) => enKey(cs.find((x: any) => x.homeAway === side)?.team?.displayName || "");
-    return { home: n("home"), away: n("away") };
+    return { id: String(e.id), home: n("home"), away: n("away") };
   });
   if (j) espnDay.set(k, { at: Date.now(), games });
   return games;
 }
 const sameEn = (a: string, b: string) => a.length >= 3 && b.length >= 3 && (a === b || a.includes(b) || b.includes(a));
 let btCache: { at: number; items: ClipItem[] } | null = null;
+const BT_PAGES = Math.max(1, Math.min(8, Number(Deno.env.get("BTOLAT_PAGES") ?? "1")));
 async function btolatBeinItems(): Promise<ClipItem[]> {
   if (btCache && Date.now() - btCache.at < 60_000) return btCache.items;
   const items: ClipItem[] = [];
   for (const lg of BT_LEAGUES) {
-    const list = await fetch("https://www.btolat.com/league/videos/" + lg.list, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    // The first page (15 newest) every time; older pages only when asked (BTOLAT_PAGES, for a catch-up).
+    let list = "";
+    for (let pg = 1; pg <= BT_PAGES; pg++) list += await sfetch("btolat:bein", "https://www.btolat.com/league/videos/" + lg.list + (pg > 1 ? `?p=${pg}` : ""), { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
     const cards = [...list.matchAll(/<a href='\/video\/(\d+)'>[\s\S]*?data-original="([^"]*)"[\s\S]*?<h3>([^<]*)<\/h3>/g)].map((m) => ({ id: m[1], thumb: m[2], title: m[3].trim() }));
     let fetched = 0;
     for (const c of cards) {
-      if (!btPage.has(c.id) && fetched < 10) {
+      if (!btPage.has(c.id) && fetched < 10 * BT_PAGES) {
         fetched++;
-        const page = await fetch("https://www.btolat.com/video/" + c.id, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+        const page = await sfetch("btolat:bein", "https://www.btolat.com/video/" + c.id, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
         if (!page) continue;
         const teams = [...page.matchAll(/<a href="\/team\/\d+\/([a-z0-9-]+)" itemprop="item"><span itemprop="name">([^<]*)<\/span>/g)].map((t) => ({ en: enKey(t[1]), ar: t[2].trim() }));
         btPage.set(c.id, { tweet: (page.match(/Tweet\.html\?id=(\d+)/) || [])[1] || null, teams, thumb: c.thumb || null });
       }
       const p = btPage.get(c.id); if (!p?.tweet || p.teams.length < 2) continue;
       const tw = await xPost(p.tweet);
-      if (!tw || !/^(beinsports|thmanyahsports)$/i.test(tw.user) || !tw.video.length) continue;
+      // Only the rights holders' own accounts in the region: beIN, Thmanyah (Saudi league), MBC Action (Bundesliga), AD Sports (Serie A).
+      if (!tw || !/^(beinsports|thmanyahsports|mbcaction|adsportstv)$/i.test(tw.user) || !tw.video.length) continue;
       // Home first, as ESPN has the fixture (the page lists the two clubs in no fixed order).
       const day = new Date(tw.at + 3 * 3600_000).toISOString().slice(0, 10);
       const prev = new Date(tw.at + 3 * 3600_000 - 86400_000).toISOString().slice(0, 10);
@@ -450,12 +464,90 @@ async function btolatBeinItems(): Promise<ClipItem[]> {
       const conc = (arn(c.title).match(/(?:مرمي|شباك)\s+(.+?)(?:\s+ب|\s+في|\s*\(|$)/) || [])[1] || "";
       const team = kind !== "goal" ? "" : conc && clubKey(h.ar).startsWith(clubKey(conc).split(" ")[0]) ? "away" : conc && clubKey(a.ar).startsWith(clubKey(conc).split(" ")[0]) ? "home" : scorerSide(tw.text, h.ar, a.ar);
       items.push({ id: p.tweet, platform: "x", kind, title: tw.text.split("\n")[0].replace(/https:\/\/t\.co\/\S+/g, "").trim() || c.title, thumb: p.thumb, slug: `${h.en}-vs-${a.en}`,
-        home: h.ar, away: a.ar, at: tw.at, date: day, source: tw.user.toLowerCase() === "thmanyahsports" ? "thmanyah" : "bein", team, video: tw.video, nth: kind === "goal" ? goalNumber(plain) : 0 });
+        home: h.ar, away: a.ar, at: tw.at, date: day, source: tw.user.toLowerCase() === "thmanyahsports" ? "thmanyah" : tw.user.toLowerCase() === "mbcaction" ? "btolat:mbc" : tw.user.toLowerCase() === "adsportstv" ? "btolat:adsports" : "btolat:bein", team, video: tw.video, nth: kind === "goal" ? goalNumber(plain) : 0,
+        matchId: g.id, league: lg.espn });
     }
   }
   btCache = { at: Date.now(), items };
   return items;
 }
+
+/** Checks a few direct video links per refresh (newest first): a dead X link is renewed from its post; else marked bad (kept). */
+async function checkLinks(recent: ClipItem[]): Promise<number> {
+  let n = 0, budget = 8;
+  for (const c of recent.filter((c) => c.video?.length && (!c.checkedAt || Date.now() - c.checkedAt > 6 * 3600_000)).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))) {
+    if (budget-- <= 0) break;
+    const ok = await probe(c.source || "korascore", c.video![0]);
+    c.checkedAt = Date.now();
+    if (ok) { c.linkState = "ok"; continue; }
+    if (c.platform === "x") {
+      thmTweet.delete(c.id);
+      const p = await xPost(c.id);
+      if (p?.video.length && p.video[0] !== c.video![0] && await probe(c.source || "korascore", p.video[0])) { c.video = p.video; c.linkState = "renewed"; n++; continue; }
+    }
+    c.linkState = "bad"; n++;
+  }
+  return n;
+}
+
+// ---- Source panel (owner only: needs CLIPS_ADMIN_KEY; not linked from the app) ----
+function adminOk(url: URL) { const k = Deno.env.get("CLIPS_ADMIN_KEY") ?? ""; return k.length >= 8 && url.searchParams.get("key") === k; }
+async function clipsAdmin(req: Request, url: URL): Promise<Response> {
+  if (!adminOk(url)) return new Response("not found", { status: 404 });
+  await ensureStore();
+  if (req.method === "POST") {
+    const name = url.searchParams.get("src") ?? ""; const on = url.searchParams.get("on") === "1";
+    if (name) { setEnabled(name, on); await saveDoc("clipSwitches", disabledNames()); storeNote(`source ${name} ${on ? "on" : "off"}`); }
+    return Response.redirect(`${url.origin}/clips/admin?key=${encodeURIComponent(url.searchParams.get("key")!)}`, 303);
+  }
+  // What each source has in the store (all it ever found, kept), not just its last answer.
+  const have: Record<string, { g: number; s: number; tied: number }> = {};
+  for (const c of clipStore.values()) {
+    const h = have[c.source || "korascore"] ??= { g: 0, s: 0, tied: 0 };
+    if (c.kind === "goal") h.g++; else if (c.kind.startsWith("summary")) h.s++;
+    if (c.goalIdx != null) h.tied++;
+  }
+  const rows = allStats().filter((s) => s.name !== "check").map((s) => {
+    const h = have[s.name] ?? { g: 0, s: 0, tied: 0 };
+    const avg = s.delayN ? Math.round(s.delaySum / s.delayN / 60_000) + " د" : "—";
+    const play = s.probed ? Math.round(100 * s.probeOk / s.probed) + "% (" + s.probed + ")" : "—";
+    const status = !s.enabled ? "معطّل" : s.status === "no-key" ? "يحتاج مفتاح " + s.needsKey : s.status === "ok" ? "يعمل" : s.status === "backoff" ? "متوقف مؤقتاً" : s.status === "error" ? "خطأ" : s.status;
+    const t = (ms: number | null) => ms ? new Date(ms + 3 * 3600_000).toISOString().slice(5, 16).replace("T", " ") : "—";
+    const k = encodeURIComponent(url.searchParams.get("key")!);
+    return `<tr><td>${s.label}</td><td>${status}</td><td>${h.g}</td><td>${h.s}</td><td>${h.tied}</td><td>${play}</td><td>${avg}</td><td>${s.badLinks}</td><td>${s.requests}</td><td>${s.skippedRegion}</td><td>${t(s.lastOk)}</td><td title="${(s.lastError ?? "").replace(/"/g, "'")}">${s.lastError ? "⚠" : ""}</td>
+      <td><form method="post" action="/clips/admin?key=${k}&src=${encodeURIComponent(s.name)}&on=${s.enabled ? 0 : 1}"><button>${s.enabled ? "تعطيل" : "تفعيل"}</button></form></td></tr>`;
+  }).join("");
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>مصادر الأهداف</title>
+<style>body{font-family:system-ui;background:#111;color:#eee;margin:16px}table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid #333;padding:6px;text-align:center}th{background:#222}button{padding:4px 10px}</style>
+<h2 dir="rtl">مصادر الأهداف والملخصات</h2><p dir="rtl">المخزّن: ${clipStore.size} · الحفظ الدائم: ${remoteEnabled ? "Firestore" : "ملف فقط"}</p>
+<div style="overflow-x:auto"><table dir="rtl"><tr><th>المصدر</th><th>الحالة</th><th>أهداف</th><th>ملخصات</th><th>أهداف مربوطة بهدفها</th><th>روابط تعمل</th><th>متوسط التأخر</th><th>روابط معطلة</th><th>طلبات</th><th>محجوب في السعودية</th><th>آخر نجاح</th><th></th><th></th></tr>${rows}</table></div>
+<pre dir="ltr" style="font-size:11px;color:#999">${storeLog.slice(0, 40).join("\n")}</pre>`;
+  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+}
+
+/** Per-match view: every goal of the match (from ESPN) with the clips tied to it, and the summaries, with a state each. */
+async function clipsForMatch(url: URL): Promise<Response> {
+  await ensureStore();
+  const id = url.searchParams.get("id") ?? "";
+  const list = [...clipStore.values()].filter((c) => c.matchId === id);
+  const goals = new Map<number, ClipItem[]>();
+  for (const c of list) if (c.kind === "goal" && c.goalIdx != null) (goals.get(c.goalIdx) ?? goals.set(c.goalIdx, []).get(c.goalIdx)!).push(c);
+  return new Response(JSON.stringify({ id, goals: Object.fromEntries(goals), summaries: list.filter((c) => c.kind.startsWith("summary")), untied: list.filter((c) => c.kind === "goal" && c.goalIdx == null) }),
+    { headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" } });
+}
+
+// Background search: every minute while a followed match is on or just over (so a goal's clip is found without anyone
+// asking), every 10 minutes otherwise. One search on the server for every device.
+let lastBg = 0;
+setInterval(async () => {
+  try {
+    const fx = await fixtures(0).catch(() => [] as Fixture[]);
+    const every = hot(fx).length ? 60_000 : 10 * 60_000;
+    if (Date.now() - lastBg < every - 5_000) return;
+    lastBg = Date.now(); clipsCache = null;
+    await clipsList();
+  } catch (_e) { /* the next tick tries again */ }
+}, 60_000);
 
 async function clipsList(): Promise<Response> {
   const hdr = { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" };
@@ -465,14 +557,15 @@ async function clipsList(): Promise<Response> {
   if (clipsBusy) return clipsBusy.then(() => clipsList());
   let release!: () => void; clipsBusy = new Promise<void>((r) => release = r);
   try {
-    const get = (p: string) => fetch("https://korascore.net/videos/" + p, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 90 s)", "accept-language": "ar" } }).then((r) => r.ok ? r.text() : "").catch(() => "");
-    const fresh = await Promise.all(["", "page/2/", "page/3/"].map(get));
-    sourceStatus("korascore", fresh.some((h) => h), 0, fresh.some((h) => h) ? undefined : "no page answered");
-    if (!clipsOld || Date.now() - clipsOld.at > 30 * 60_000) {
+    const get = (p: string) => sfetch("korascore", "https://korascore.net/videos/" + p, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 90 s)", "accept-language": "ar" } }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    const koraOn = stat("korascore").enabled;
+    const fresh = koraOn ? await Promise.all(["", "page/2/", "page/3/"].map(get)) : [];
+    if (koraOn) sourceStatus("korascore", fresh.some((h) => h), 0, fresh.some((h) => h) ? undefined : "no page answered");
+    if (koraOn && (!clipsOld || Date.now() - clipsOld.at > 30 * 60_000)) {
       const old = await Promise.all([4, 5, 6, 7, 8, 9].map((n) => get(`page/${n}/`)));
       if (old.some((h) => h)) clipsOld = { at: Date.now(), pages: old };
     }
-    const pages = [...fresh, ...(clipsOld?.pages ?? [])];
+    const pages = koraOn ? [...fresh, ...(clipsOld?.pages ?? [])] : [];
     const seen = new Set<string>(); const items: ClipItem[] = [];
     for (const html of pages) {
       for (const m of html.matchAll(/<a class="ksl-vc" href="https:\/\/korascore\.net\/video\/([^"\/]+)\/">([\s\S]*?)<\/a>/g)) {
@@ -503,7 +596,7 @@ async function clipsList(): Promise<Response> {
             date = new Date(Date.now() - ms + 3 * 3600_000).toISOString().slice(0, 10);
           }
         }
-        items.push({ id, platform: x ? "x" : "yt", kind, title, thumb, slug: slug.replace(/-(goal|highlights|full-match)$/, ""), home: alts[0] || "", away: alts[1] || "", at, date });
+        items.push({ id, platform: x ? "x" : "yt", kind, title, thumb, slug: slug.replace(/-(goal|highlights|full-match)$/, ""), home: alts[0] || "", away: alts[1] || "", at, date, source: "korascore" });
       }
     }
     // beIN's goal posts: the same official video files, read a few posts at a time (kept once read).
@@ -511,11 +604,24 @@ async function clipsList(): Promise<Response> {
     for (let i = 0; i < need.length; i += 6) await Promise.all(need.slice(i, i + 6).map((c) => xPost(c.id)));
     for (const c of items) if (c.platform === "x") { const p = thmTweet.get(c.id); if (p?.video.length) c.video = p.video; }
     if (clipSources.korascore) clipSources.korascore.count = items.length;
-    const thm = await thmanyahItems().then((x) => { sourceStatus("thmanyah", true, x.length); return x; }).catch((e) => { sourceStatus("thmanyah", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
-    const yts = await ytSummaryItems().catch((e) => { sourceStatus("youtube", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
-    const bts = await btolatBeinItems().then((x) => { sourceStatus("btolat:bein", true, x.length); return x; }).catch((e) => { sourceStatus("btolat:bein", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
-    const r = mergeClips(clipStore, [...items, ...thm, ...yts, ...bts]);
-    if (r.added || r.updated) { storeNote(`merged: +${r.added} new, ${r.updated} updated, ${clipStore.size} stored`); saveStore(); }
+    const thm = !stat("thmanyah").enabled ? [] : await thmanyahItems().then((x) => { sourceStatus("thmanyah", true, x.length); return x; }).catch((e) => { sourceStatus("thmanyah", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    const yts = !stat("youtube:beIN SPORTS").enabled ? [] : await ytSummaryItems().catch((e) => { sourceStatus("youtube", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    const bts = !stat("btolat:bein").enabled ? [] : await btolatBeinItems().then((x) => { sourceStatus("btolat:bein", true, x.length); return x; }).catch((e) => { sourceStatus("btolat:bein", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    // The new sources: official YouTube channels and the keyed APIs, more often while a match is on or just over.
+    const fx = await fixtures(2).catch(() => [] as Fixture[]);
+    const busy = hot(fx).length > 0;
+    const extra: ClipItem[] = [];
+    for (const ch of YT_CHANNELS) extra.push(...await runSource("yt:" + ch.name, busy ? 2 * 60_000 : 8 * 60_000, () => youtubeChannel(ch, fx)));
+    extra.push(...await runSource("highlightly", busy ? 15 * 60_000 : 60 * 60_000, () => highlightly(fx)));
+    extra.push(...await runSource("goalise", busy ? 5 * 60_000 : 30 * 60_000, () => goalise(fx)));
+    extra.push(...await runSource("scorebat", busy ? 10 * 60_000 : 30 * 60_000, () => scorebat(fx)));
+    const r = mergeClips(clipStore, [...items, ...thm, ...yts, ...bts, ...extra]);
+    // Every recent clip tied to its ESPN match and, for a goal clip, to its very goal (never re-tied once tied).
+    const recent = [...clipStore.values()].filter((c) => (c.at ?? (c.date ? Date.parse(c.date) : 0)) > Date.now() - 3 * 86400_000);
+    const tied = fx.length ? await tieClips(recent, fx).catch((e) => { storeNote("tie failed: " + String(e).slice(0, 60)); return 0; }) : 0;
+    // Direct links checked (a real video answer); a dead one is renewed from its official post, else marked, never dropped.
+    const relinked = await checkLinks(recent);
+    if (r.added || r.updated || tied || relinked) { storeNote(`merged: +${r.added} new, ${r.updated} updated, ${tied} tied, ${relinked} relinked, ${clipStore.size} stored`); saveStore(); }
   } catch (e) {
     // Whatever went wrong, the stored clips are still answered.
     storeNote("refresh failed: " + String(e).slice(0, 80));
@@ -1011,6 +1117,8 @@ Deno.serve({ port }, (req) => {
   if (url.pathname === "/tv/day") return tvDay(url);
   if (url.pathname === "/clips") return clipsList();
   if (url.pathname === "/clips/diag") return clipsDiag();
+  if (url.pathname === "/clips/admin") return clipsAdmin(req, url);
+  if (url.pathname === "/clips/match") return clipsForMatch(url);
   if (url.pathname.startsWith("/fouru/")) return fourU(req, url);
   if (url.pathname === "/proxy") return proxy(req, url);
   if (url.pathname.startsWith("/remux/")) return fail(410, "تحويل الفيديو على السيرفر متوقف. افتحه في VLC.");

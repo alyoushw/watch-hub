@@ -134,7 +134,7 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
         if (v.urls.isEmpty()) playClip(context, v) else scope.launch {
             val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 com.alyoushw.watchhub.data.MatchVideoStore.resolve(v, onRestoring = {
-                    scope.launch { android.widget.Toast.makeText(context, "جاري استعادة رابط الفيديو…", android.widget.Toast.LENGTH_SHORT).show() }
+                    scope.launch { android.widget.Toast.makeText(context, "جاري تحديث رابط الفيديو…", android.widget.Toast.LENGTH_SHORT).show() }
                 }) {
                     ScoresApi.forgetDetails(m.leagueSlug, m.id)
                     ScoresApi.details(m.leagueSlug, m.id, m.homeId, m.state == "post")?.videos.orEmpty()
@@ -142,7 +142,7 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
             }
             when (r) {
                 is com.alyoushw.watchhub.data.MatchVideoStore.Resolved.Ok -> playClip(context, r.video)
-                else -> android.widget.Toast.makeText(context, "المقطع غير متاح للمشاهدة", android.widget.Toast.LENGTH_LONG).show()
+                else -> android.widget.Toast.makeText(context, "الفيديو غير متاح حالياً", android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -156,7 +156,8 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
             // A finished match keeps being looked at for 36 hours (clips and summaries come after the final whistle), then once is enough.
             val sinceStart = System.currentTimeMillis() - m.startMs
             if (m.state == "post" && sinceStart > 36 * 3600_000L && webClips.isNotEmpty()) break
-            delay(if (m.state == "post") 2 * 60_000L else 60_000L)
+            // Every minute while it is on and for the first hours after it (that is when the clips come), then every 2 minutes.
+            delay(if (m.state == "post" && sinceStart > 5 * 3600_000L) 2 * 60_000L else 60_000L)
         }
     }
     LaunchedEffect(m.id, reload) {
@@ -747,6 +748,11 @@ internal fun assignClips(events: List<GoalRef>, videos: List<com.alyoushw.watchh
     val timed = videos.filter { it.kind == "goal" && it.at != null }.sortedBy { it.at }
     val used = HashSet<com.alyoushw.watchhub.data.MatchVideo>()
     val pre = HashMap<Int, com.alyoushw.watchhub.data.MatchVideo>()
+    // 0) tied by the server to the goal itself (same minute, same club): first, and never moved to another goal.
+    videos.filter { it.kind == "goal" && it.goalMinute.isNotBlank() }.forEach { c ->
+        val i = events.indices.firstOrNull { it !in pre && events[it].isGoal && events[it].minute == c.goalMinute && (c.team.isBlank() || events[it].side == c.team) } ?: return@forEach
+        pre[i] = c; used += c
+    }
     // 1) «the club's n-th goal»: the n-th goal event of that side.
     val count = HashMap<String, Int>()
     val nthOf = events.map { g -> if (g.isGoal && g.side.isNotBlank()) count.merge(g.side, 1, Int::plus)!! else 0 }
@@ -785,8 +791,8 @@ internal fun assignClips(events: List<GoalRef>, videos: List<com.alyoushw.watchh
 private fun playClip(context: android.content.Context, v: com.alyoushw.watchhub.data.MatchVideo) {
     // YouTube (the official summaries): in the YouTube app itself, TV app first.
     v.embed?.takeIf { it.startsWith("yt:") && v.urls.isEmpty() }?.let { openYouTube(context, it.substringAfter(':')); return }
-    // An X post with no video file found: its official embed.
-    if (v.urls.isEmpty()) { v.embed?.let { com.alyoushw.watchhub.player.EmbedPlayerActivity.start(context, it); return }; return }
+    // No playable file (an X post whose video could not be read): an X page is never opened in its place.
+    if (v.urls.isEmpty()) { android.widget.Toast.makeText(context, "الفيديو غير متاح حالياً", android.widget.Toast.LENGTH_LONG).show(); return }
     val item = com.alyoushw.watchhub.player.QueueItem(
         v.urls,
         com.alyoushw.watchhub.data.WatchEntry(key = "clip:" + v.urls.first().hashCode(), kind = com.alyoushw.watchhub.data.WatchEntry.MOVIE, itemId = "clip", title = v.title),
@@ -821,11 +827,9 @@ private class ClipEnv(val play: (com.alyoushw.watchhub.data.MatchVideo) -> Unit,
  */
 private fun clipNote(g: GoalRef, videos: List<com.alyoushw.watchhub.data.MatchVideo>, assigned: List<com.alyoushw.watchhub.data.MatchVideo?>, startMs: Long, env: ClipEnv): String? {
     val t = goalTime(g.minute, startMs) ?: return null
-    if (!env.loaded) return "جاري البحث عن المقطع"
-    if (!env.sourcesOk) return "المصدر غير متاح مؤقتاً"
-    if (System.currentTimeMillis() < t + 12 * 60_000L) return "جاري البحث عن المقطع"
-    val loose = videos.any { v -> v.kind == "goal" && v.at != null && v !in assigned && (v.team.isBlank() || v.team == g.side) && v.at in (t - 5 * 60_000L)..(t + 3 * 3600_000L) }
-    return if (loose) "مقطع غير مؤكد لهذا الهدف" else "لم يتم العثور على المقطع بعد"
+    // The server keeps looking for a day and a half after the goal (every minute while the match is on or just over).
+    return if (!env.loaded || System.currentTimeMillis() < t + 36 * 3600_000L) "جاري البحث عن الفيديو"
+    else "لم يتم العثور على فيديو في المصادر المتاحة"
 }
 
 /**
@@ -839,8 +843,8 @@ private fun SummaryButton(videos: List<com.alyoushw.watchhub.data.MatchVideo>, e
         .sortedBy { if (it.embed == null) 0 else 1 }   // the app's own player first
     if (found.isEmpty()) {
         // Finished a while ago and none found yet: say it is being looked for (for 24 hours), not that there is none.
-        if (m.state == "post" && System.currentTimeMillis() - m.startMs < 24 * 3600_000L) {
-            Text(if (env.sourcesOk) "جاري البحث عن ملخص المباراة…" else "ملخص المباراة: المصدر غير متاح مؤقتاً",
+        if (m.state == "post") {
+            Text(if (System.currentTimeMillis() - m.startMs < 40 * 3600_000L) "جاري البحث عن ملخص المباراة…" else "لم يتم العثور على ملخص في المصادر المتاحة",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 18.dp))
         }
         return

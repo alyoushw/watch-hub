@@ -7,6 +7,12 @@ export type ClipItem = {
   id: string; platform: "x" | "yt"; kind: string; title: string; thumb: string | null; slug: string; home: string; away: string;
   at: number | null; date: string | null; source?: string; team?: string; commentator?: string | null; video?: string[]; nth?: number;
   firstSeen?: number; lastSeen?: number; verified?: number;
+  /** ESPN's match id and league, once tied; the goal it shows (its order in the match, minute, scorer). */
+  matchId?: string; league?: string; goalIdx?: number; goalMinute?: string; player?: string;
+  /** The clubs as the source wrote them (APIs in English). */
+  enHome?: string; enAway?: string;
+  /** Direct link check: "ok", "renewed" or "bad" (kept either way), and when. */
+  linkState?: string; checkedAt?: number;
 };
 
 export const clipKey = (c: { platform: string; id: string }) => `${c.platform}:${c.id}`;
@@ -25,12 +31,14 @@ export function mergeClips(store: Map<string, ClipItem>, fresh: ClipItem[], now 
     if (!o) { store.set(k, { ...f, firstSeen: now, lastSeen: now, verified: now }); added++; continue; }
     const m: ClipItem = { ...o, lastSeen: now, verified: now };
     let changed = false;
-    for (const field of ["kind", "title", "thumb", "slug", "home", "away", "at", "date", "source", "team", "commentator"] as const) {
+    for (const field of ["kind", "title", "thumb", "slug", "home", "away", "at", "date", "source", "team", "commentator", "matchId", "league", "goalMinute", "player", "enHome", "enAway", "linkState", "checkedAt"] as const) {
       const v = (f as any)[field];
       if (v !== undefined && v !== null && v !== "" && v !== (o as any)[field]) { (m as any)[field] = v; changed = true; }
     }
     if (f.video && f.video.length && JSON.stringify(f.video) !== JSON.stringify(o.video)) { m.video = f.video; changed = true; }
     if (f.nth && f.nth !== o.nth) { m.nth = f.nth; changed = true; }
+    // A goal tie is set once: a later answer without one never removes it.
+    if (f.goalIdx != null && o.goalIdx == null) { m.goalIdx = f.goalIdx; changed = true; }
     store.set(k, m);
     if (changed) updated++;
   }
@@ -124,4 +132,21 @@ export async function saveRemote(store: Map<string, ClipItem>) {
     });
     if (!r.ok) note("firestore write HTTP " + r.status);
   } catch (e) { note("firestore write failed: " + String(e).slice(0, 60)); }
+}
+
+/** A small named document next to the store (Firestore when set up, else a file): e.g. which sources are switched off. */
+export async function saveDoc(name: string, value: unknown) {
+  try { await Deno.mkdir(DIR, { recursive: true }); await Deno.writeTextFile(`${DIR}/${name}.json`, JSON.stringify(value)); } catch (_e) { /* file is a fallback */ }
+  const t = await accessToken(); if (!t) return;
+  await fetch(`https://firestore.googleapis.com/v1/projects/${SA?.project_id}/databases/(default)/documents/serverCache/${name}?updateMask.fieldPaths=json`, {
+    method: "PATCH", headers: { authorization: `Bearer ${t}`, "content-type": "application/json" }, body: JSON.stringify({ fields: { json: { stringValue: JSON.stringify(value) } } }),
+  }).catch(() => null);
+}
+export async function loadDoc(name: string): Promise<unknown> {
+  const t = await accessToken();
+  if (t) {
+    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${SA?.project_id}/databases/(default)/documents/serverCache/${name}`, { headers: { authorization: `Bearer ${t}` } }).catch(() => null);
+    if (r?.ok) { const j = await r.json(); return JSON.parse(j?.fields?.json?.stringValue ?? "null"); }
+  }
+  try { return JSON.parse(await Deno.readTextFile(`${DIR}/${name}.json`)); } catch { return null; }
 }

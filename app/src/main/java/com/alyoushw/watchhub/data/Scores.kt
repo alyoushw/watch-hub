@@ -79,6 +79,8 @@ data class MatchVideo(
     val commentator: String? = null,
     /** «ثالث أهداف الهلال»: which of its club's goals the post shows (0 when it does not say). */
     val nth: Int = 0,
+    /** The goal the server tied it to (its minute as ESPN writes it, «40'»), when it is sure. */
+    val goalMinute: String = "",
 )
 
 data class Leader(val player: String, val teamId: String, val value: Int)

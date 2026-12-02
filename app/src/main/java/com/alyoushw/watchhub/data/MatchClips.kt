@@ -15,7 +15,9 @@ import java.util.concurrent.TimeUnit
 object MatchClips {
     private const val SERVER = "https://watch-hub-ddfg.onrender.com"
     private val http = OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build()
-    internal class Item(val id: String, val platform: String, val kind: String, val title: String, val thumb: String?, val slug: String, val home: String, val away: String, val at: Long?, val date: String?, val team: String, val commentator: String?, val video: List<String>, val nth: Int, val source: String)
+    internal class Item(val id: String, val platform: String, val kind: String, val title: String, val thumb: String?, val slug: String, val home: String, val away: String, val at: Long?, val date: String?, val team: String, val commentator: String?, val video: List<String>, val nth: Int, val source: String,
+                        /** ESPN's match id and the goal's minute, when the server tied the clip to them. */
+                        val matchId: String = "", val goalMinute: String = "")
     @Volatile private var cache: Pair<Long, List<Item>>? = null
     /** Whether the last read of the server's list worked (false: «المصدر غير متاح مؤقتاً», never «لم يُنشر»). */
     @Volatile var healthy: Boolean = true
@@ -45,7 +47,7 @@ object MatchClips {
                             if (o.isNull("at")) null else o.optLong("at"), if (o.isNull("date")) null else o.optString("date"),
                             o.optString("team"), if (o.isNull("commentator")) null else o.optString("commentator").takeIf { it.isNotBlank() },
                             o.optJSONArray("video")?.let { v -> (0 until v.length()).map { v.optString(it) }.filter { it.startsWith("https://") } }.orEmpty(),
-                            o.optInt("nth", 0), o.optString("source"))
+                            o.optInt("nth", 0), o.optString("source"), o.optString("matchId"), o.optString("goalMinute"))
                     }
 
     /**
@@ -62,7 +64,7 @@ object MatchClips {
             merged.forEach { c ->
                 arr.put(JSONObject().put("id", c.id).put("platform", c.platform).put("kind", c.kind).put("title", c.title).put("thumb", c.thumb ?: "")
                     .put("slug", c.slug).put("home", c.home).put("away", c.away).put("at", c.at ?: JSONObject.NULL).put("date", c.date ?: JSONObject.NULL)
-                    .put("team", c.team).put("commentator", c.commentator ?: JSONObject.NULL).put("video", org.json.JSONArray(c.video)).put("nth", c.nth).put("source", c.source))
+                    .put("team", c.team).put("commentator", c.commentator ?: JSONObject.NULL).put("video", org.json.JSONArray(c.video)).put("nth", c.nth).put("source", c.source).put("matchId", c.matchId).put("goalMinute", c.goalMinute))
             }
             all.put(matchId, JSONObject().put("t", System.currentTimeMillis()).put("items", arr))
             all.keys().asSequence().toList().forEach { k -> if (System.currentTimeMillis() - (all.optJSONObject(k)?.optLong("t") ?: 0L) > 60 * 86400_000L) all.remove(k) }
@@ -81,6 +83,8 @@ object MatchClips {
 
     /** True when this server item is about this match (its clubs, by Arabic or English names, and the right day). */
     internal fun isFor(c: Item, m: LiveMatch): Boolean {
+        // Tied by the server to ESPN's own match id: that settles it (never another meeting of the same clubs).
+        if (c.matchId.isNotBlank()) return c.matchId == m.id
         val byAr = same(c.home, m.home, ::ar) && same(c.away, m.away, ::ar)
         val parts = c.slug.split("-vs-")
         val byEn = parts.size == 2 && same(parts[0], m.homeEn, ::en) && same(parts[1], m.awayEn, ::en)
@@ -105,5 +109,5 @@ object MatchClips {
         // its own long titles: two short posts that say only «هدف! ⚽️» are two different goals.
         .distinctBy { c -> if (c.kind == "goal" && c.team.isBlank() && ar(c.title).length >= 12) "g:" + ar(c.title).replace("ل", "").take(14) else c.platform + c.id }
         // The post's own video file plays in the app's player (as ESPN's clips do); the official embed stays as the fallback.
-        .map { c -> MatchVideo(c.title, c.thumb, c.video, 0, embed = c.platform + ":" + c.id, at = c.at, kind = c.kind, team = c.team, commentator = c.commentator, nth = c.nth) }
+        .map { c -> MatchVideo(c.title, c.thumb, c.video, 0, embed = c.platform + ":" + c.id, at = c.at, kind = c.kind, team = c.team, commentator = c.commentator, nth = c.nth, goalMinute = c.goalMinute) }
 }
