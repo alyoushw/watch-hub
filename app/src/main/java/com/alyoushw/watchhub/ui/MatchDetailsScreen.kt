@@ -108,7 +108,7 @@ internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (St
     }
     // Tifo: the same match in the open feed (line-ups with pitch positions, events, statistics, channel and commentator).
     var tifo by remember { mutableStateOf<TifoMatch?>(null) }
-    var chans by remember { mutableStateOf<List<TChannel>>(emptyList()) }
+    var chans by remember { mutableStateOf<List<TChannel>>(MatchTv.known(m)) }
     var tifoChecked by remember { mutableStateOf(false) }
     // beIN's goal clips (X) and the official summaries (YouTube), checked every minute while the match is on.
     var webClips by remember { mutableStateOf<List<com.alyoushw.watchhub.data.MatchVideo>>(emptyList()) }

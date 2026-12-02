@@ -87,7 +87,19 @@ object MatchTv {
         .replace("بى ان سبورت", "bein sports").replace("بي ان سبورت", "bein sports").replace("اكسترا", "xtra")
         .replace(Regex("\\bhd\\b"), "").replace(Regex("[^a-z0-9\\u0621-\\u064a]"), "")
 
+    private val memo = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<TChannel>>>()
+
+    /** The last answer for a match, if any (shown at once while a fresh one is asked). */
+    fun known(m: LiveMatch): List<TChannel> = memo["${m.leagueSlug}|${m.id}"]?.second.orEmpty()
+
+    /** Asked ahead (the matches list warms it), so a match page opens with its channels and commentators already there. */
     suspend fun channels(m: LiveMatch): List<TChannel> {
+        val key = "${m.leagueSlug}|${m.id}"
+        memo[key]?.let { (at, v) -> if (System.currentTimeMillis() - at < 10 * 60_000L && v.isNotEmpty()) return v }
+        return fetchChannels(m).also { if (it.isNotEmpty()) memo[key] = System.currentTimeMillis() to it }
+    }
+
+    private suspend fun fetchChannels(m: LiveMatch): List<TChannel> {
         val tifoId = runCatching { TifoApi.find(m) }.getOrNull()
         val fromTifo = tifoId?.let { runCatching { TifoApi.channels(it) }.getOrDefault(emptyList()) }.orEmpty().distinct()
         val f = runCatching { fromServer(m) }.getOrDefault(Found(emptyList(), emptyList()))

@@ -71,6 +71,29 @@ fun SportsHub(onOpenMatchSettings: () -> Unit) {
     val zone = ZoneId.systemDefault()
     val todays = month.dedupeMatches().filter { Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() == today }
     val live = todays.count { it.state == "in" }
+    // Today's matches (your clubs and competitions first) are read ahead in the background: events and goals, channels
+    // and commentators, the open feed's match file. Opening a match then shows them at once instead of fetching them then.
+    val warmContainer = appContainer()
+    val warmIds = todays.joinToString(",") { it.id }
+    androidx.compose.runtime.LaunchedEffect(warmIds) {
+        if (todays.isEmpty()) return@LaunchedEffect
+        val favT = warmContainer.settings.matchTeams.value.map { it.substringAfter(':') }.toSet()
+        val favL = warmContainer.settings.matchLeagues.value
+        val order = todays.sortedWith(compareByDescending<LiveMatch> { it.homeId in favT || it.awayId in favT }
+            .thenByDescending { it.leagueSlug in favL }.thenByDescending { it.state == "in" }).take(20)
+        val gate = kotlinx.coroutines.sync.Semaphore(3)
+        kotlinx.coroutines.coroutineScope {
+            order.forEach { m ->
+                launch {
+                    gate.withPermit {
+                        runCatching { ScoresApi.details(m.leagueSlug, m.id, m.homeId, m.state == "post") }
+                        runCatching { com.alyoushw.watchhub.data.MatchTv.channels(m) }
+                        runCatching { com.alyoushw.watchhub.data.TifoApi.find(m)?.let { com.alyoushw.watchhub.data.TifoApi.match(it, m.state == "in") } }
+                    }
+                }
+            }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         SportsBanner(tab, todays.size, live, onOpenMatchSettings)
         FramedTabs(HUB_TABS, tab) { tab = it }
