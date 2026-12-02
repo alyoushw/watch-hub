@@ -126,12 +126,17 @@ fun EpisodeScreen(
     val target = remember(entry.key) { entry.seasonEpisode() }
     var work by remember(entry.key) { mutableStateOf<Pair<MediaType, Int>?>(null) }
     var details by remember(entry.key) { mutableStateOf<Details?>(null) }
+    var englishName by remember(entry.key) { mutableStateOf<String?>(null) }
     var season by remember(entry.key) { mutableStateOf(target?.first ?: 1) }
     var episodes by remember(entry.key) { mutableStateOf<List<AiredEpisodeDto>>(emptyList()) }
     var loading by remember(entry.key) { mutableStateOf(true) }
     LaunchedEffect(entry.key) {
         work = resolveWork(container, entry)
-        work?.let { (type, id) -> details = runCatching { container.api.details(type, id) }.getOrNull() }
+        work?.let { (type, id) ->
+            details = runCatching { container.api.details(type, id) }.getOrNull()
+            // Sites are searched by the English name (as the work page does), not the Arabic or Korean / Japanese one.
+            englishName = container.api.englishTitle(type, id)
+        }
         loading = false
     }
     // Seasons as people count them: a TMDB season that aired as separate runs (a long break between them) becomes separate seasons.
@@ -235,7 +240,7 @@ fun EpisodeScreen(
                 } ?: return null
                 val d = details
                 val query = com.alyoushw.watchhub.data.SourceQuery(MediaType.TV, tmdb, d?.originalName ?: entry.title, d?.year?.toIntOrNull() ?: 0,
-                    season, ep.episodeNumber, d?.imdbId ?: d?.externalIds?.imdbId, d?.name,
+                    season, ep.episodeNumber, d?.imdbId ?: d?.externalIds?.imdbId, englishName ?: d?.name,
                     country = d?.originCountry?.firstOrNull(), language = d?.originalLanguage)
                 val found = repo.search(query).sources.firstOrNull { it.variants.isNotEmpty() } ?: return null
                 val variant = found.variants.first()
@@ -252,7 +257,7 @@ fun EpisodeScreen(
             val tmdb = work?.second ?: return
             val d = details
             tukFor = com.alyoushw.watchhub.data.SourceQuery(MediaType.TV, tmdb, d?.originalName ?: entry.title, d?.year?.toIntOrNull() ?: 0,
-                inSeason, ep.episodeNumber, d?.imdbId ?: d?.externalIds?.imdbId, d?.name,
+                inSeason, ep.episodeNumber, d?.imdbId ?: d?.externalIds?.imdbId, englishName ?: d?.name,
                 seasonYear = d?.seasons?.firstOrNull { it.seasonNumber == inSeason }?.airDate?.take(4)?.toIntOrNull(),
                 country = d?.originCountry?.firstOrNull(), language = d?.originalLanguage)
             return
