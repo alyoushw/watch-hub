@@ -633,10 +633,10 @@ private fun espnOnPitch(l: com.alyoushw.watchhub.data.Lineup): TLineup? {
     val starters = l.players.filter { it.starter }
     if (starters.size < 9) return null
     val used = HashMap<String, Int>()
-    val placed = starters.map { p ->
+    val placed = starters.map { p: com.alyoushw.watchhub.data.LineupPlayer ->
         val spot = espnSpot(p.position) ?: (0.5f to 0.5f)
         val n = used.merge("${spot.first}:${spot.second}", 1, Int::plus)!! - 1
-        TPlayer(0, p.name, p.number, p.position, (spot.first + n * 0.14f).coerceIn(0.06f, 0.94f), spot.second, false, null, "", null)
+        com.alyoushw.watchhub.data.TPlayer(0, p.name, p.number, p.position, (spot.first + n * 0.14f).coerceIn(0.06f, 0.94f), spot.second, false, null, "", null)
     }
     return TLineup(l.formation, null, placed, emptyList(), emptyList())
 }
