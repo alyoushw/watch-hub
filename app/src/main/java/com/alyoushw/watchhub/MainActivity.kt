@@ -15,6 +15,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleLink(intent)
+        // Safety net: if this version closed while starting the new interface, it opens the previous interface instead (and shows
+        // why it closed), so the app is never locked out. The next version tries the new interface again.
+        val safety = getSharedPreferences("ui_safety", MODE_PRIVATE)
+        val version = BuildConfig.VERSION_CODE
+        val crashFile = java.io.File(filesDir, CRASH_FILE)
+        if (safety.getInt("starting", -1) == version && crashFile.exists() && crashFile.lastModified() >= safety.getLong("startAt", Long.MAX_VALUE)) safety.edit().putInt("bad", version).commit()
+        val safeMode = safety.getInt("bad", -1) == version
+        if (!safeMode) safety.edit().putInt("starting", version).putLong("startAt", System.currentTimeMillis()).commit()
         setContent {
             WatchHubTheme {
                 // Lists scroll only as far as needed to show what the remote moved to (see CalmBringIntoView).
@@ -25,7 +33,14 @@ class MainActivity : ComponentActivity() {
                     // TV: the keyboard opens only after OK on a text box, not when the remote lands on it.
                     com.alyoushw.watchhub.ui.TvKeyboardGate {
                         // The new interface (top tabs, matches section) is now the main app.
-                        com.alyoushw.watchhub.ui.NextRoot()
+                        if (safeMode) WatchHubRoot()
+                        else {
+                            com.alyoushw.watchhub.ui.NextRoot()
+                            androidx.compose.runtime.LaunchedEffect(Unit) {
+                                kotlinx.coroutines.delay(8_000)
+                                safety.edit().putInt("starting", -1).apply()
+                            }
+                        }
                     }
                 }
             }
