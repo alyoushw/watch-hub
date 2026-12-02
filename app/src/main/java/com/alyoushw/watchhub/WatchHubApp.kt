@@ -31,6 +31,8 @@ class AppContainer(context: Context) {
     // notification opens its page whatever screen the app is on.
     internal val matchOverlays = com.alyoushw.watchhub.ui.MatchOverlayState()
     val watchNextRequest = kotlinx.coroutines.flow.MutableStateFlow<Pair<MediaType, Int>?>(null)
+    /** An episode page asked for from anywhere (the downloads page): the key of its watch entry. */
+    val openEpisode = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     // Saudi Arabia always: the region choice was removed from Settings.
     val settings = SettingsStore(context).also { if (it.region.value != "SA") it.setRegion("SA") }
     val store = LocalStore(File(context.filesDir, "watchhub.json"))

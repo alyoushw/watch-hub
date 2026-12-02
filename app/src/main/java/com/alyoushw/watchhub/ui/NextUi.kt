@@ -162,6 +162,8 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
     val openAdmin by container.openAdmin.collectAsStateWithLifecycle()
     LaunchedEffect(openAdmin) { if (openAdmin) nav.navigate("settings") }
     val openMatchSettings by container.openMatchSettings.collectAsStateWithLifecycle()
+    val openEpisode by container.openEpisode.collectAsStateWithLifecycle()
+    LaunchedEffect(openEpisode) { openEpisode?.let { k -> container.openEpisode.value = null; nav.navigate("episode/" + Uri.encode(k)) } }
     LaunchedEffect(openMatchSettings) { if (openMatchSettings) nav.navigate("settings") { launchSingleTop = true } }
     PlayerPageHost()
     MatchOverlaysHost()

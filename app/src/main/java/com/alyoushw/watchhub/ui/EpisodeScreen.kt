@@ -107,7 +107,10 @@ fun EpisodeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val entries by container.history.entries.collectAsStateWithLifecycle()
+    val savedDownloads by container.downloads.items.collectAsStateWithLifecycle()
+    // From «تابع المشاهدة» (history), or a downloaded episode opened from the downloads page.
     val entry = entries.firstOrNull { it.key == entryKey }
+        ?: remember(entryKey, savedDownloads) { container.downloads.find(entryKey)?.let { container.downloads.entryOf(it) } }
     if (entry == null) {
         Scaffold(topBar = { TopAppBar(title = { Text("") }, navigationIcon = { BackButton(onBack) }) }) { pad ->
             Box(Modifier.fillMaxSize().padding(pad)) { MessageBox("ما لقينا هذه الحلقة في سجلّك", actionLabel = "رجوع", onAction = onBack) }
