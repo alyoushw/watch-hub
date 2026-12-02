@@ -72,7 +72,7 @@ fun SportsHub(onOpenMatchSettings: () -> Unit) {
     val todays = month.dedupeMatches().filter { Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate() == today }
     val live = todays.count { it.state == "in" }
     Column(Modifier.fillMaxSize()) {
-        SportsBanner(tab, todays.size, live)
+        SportsBanner(tab, todays.size, live, onOpenMatchSettings)
         FramedTabs(HUB_TABS, tab) { tab = it }
         Spacer(Modifier.height(WhDimens.sm))
         when (tab) {
@@ -88,7 +88,7 @@ fun SportsHub(onOpenMatchSettings: () -> Unit) {
 
 /** A pitch-green banner: the section's name and what is on now. */
 @Composable
-private fun SportsBanner(tab: Int, matchesToday: Int, live: Int) {
+private fun SportsBanner(tab: Int, matchesToday: Int, live: Int, onEdit: () -> Unit) {
     val shape = RoundedCornerShape(20.dp)
     val sub = when (tab) {
         0 -> if (matchesToday > 0) "$matchesToday مباراة اليوم" else "لا مباريات اليوم في بطولاتك"
@@ -121,7 +121,16 @@ private fun SportsBanner(tab: Int, matchesToday: Int, live: Int) {
             }
             }
         }
-        Icon(WhIcons.Sports, contentDescription = null, tint = Color.White.copy(alpha = 0.3f), modifier = Modifier.align(Alignment.CenterEnd).padding(end = 22.dp).size(56.dp))
+        Icon(WhIcons.Sports, contentDescription = null, tint = Color.White.copy(alpha = 0.22f), modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 10.dp).size(44.dp))
+        // ⚙ تعديل المفضلة: the clubs, competitions, reminders and widget settings («مبارياتي»).
+        Row(
+            Modifier.align(Alignment.TopEnd).padding(10.dp).focusFrame(RoundedCornerShape(50)).clip(RoundedCornerShape(50))
+                .background(Color.Black.copy(alpha = 0.35f)).clickable(onClick = onEdit).padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("⚙", fontSize = 13.sp, color = Color.White)
+            Text("تعديل المفضلة", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        }
     }
 }
 
@@ -224,7 +233,12 @@ private fun TodayTab(month: List<LiveMatch>) {
         }
         item(key = "h-today") { SectionHeader("اليوم") }
         if (todays.isEmpty()) item(key = "none") { StateBox("جاري تحميل مباريات اليوم… أو ما فيه مباريات اليوم") }
-        todays.groupBy { it.league }.forEach { (league, ms) ->
+        val mineToday = todays.filter { it.homeId in favIds || it.awayId in favIds }
+        if (mineToday.isNotEmpty()) {
+            item(key = "l-mine") { Text("أنديتي المفضلة", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Gold, modifier = Modifier.padding(horizontal = WhDimens.gutter)) }
+            items(mineToday, key = { "mine|${it.leagueSlug}|${it.id}" }) { m -> ScoreRow(m) { ov.detailMatch = m } }
+        }
+        (todays - mineToday.toSet()).sortedWith(compareByDescending<LiveMatch> { it.leagueSlug in favLeagues }.thenBy { it.startMs }).groupBy { it.league }.forEach { (league, ms) ->
             item(key = "l-$league") { Text(league, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = WhDimens.gutter)) }
             items(ms, key = { "${it.leagueSlug}|${it.id}" }) { m -> ScoreRow(m) { ov.detailMatch = m } }
         }
@@ -400,6 +414,10 @@ private fun monthMatches(ym: java.time.YearMonth): androidx.compose.runtime.Stat
 @Composable
 private fun CalendarTab() {
     val ov = appContainer().matchOverlays
+    val calFav = appContainer().settings
+    val cTeamKeys by calFav.matchTeams.collectAsStateWithLifecycle()
+    val cLeagues by calFav.matchLeagues.collectAsStateWithLifecycle()
+    val cTeams = remember(cTeamKeys) { cTeamKeys.map { it.substringAfter(':') }.toSet() }
     val now = java.time.LocalDate.now()
     var ym by rememberSaveable { mutableIntStateOf(now.year * 12 + now.monthValue - 1) }
     val cur = java.time.YearMonth.of(ym / 12, ym % 12 + 1)
@@ -451,7 +469,12 @@ private fun CalendarTab() {
         val dayMatches = byDay[picked].orEmpty().sortedBy { it.startMs }
         item(key = "dayTitle") { SectionHeader(cur.atDay(picked.coerceIn(1, cur.lengthOfMonth())).format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", java.util.Locale("ar")))) }
         if (dayMatches.isEmpty()) item(key = "none") { StateBox(if (matches.isEmpty()) "جاري تحميل مباريات الشهر…" else "ما فيه مباريات في هذا اليوم") }
-        dayMatches.groupBy { it.league }.forEach { (league, ms) ->
+        val mineDay = dayMatches.filter { it.homeId in cTeams || it.awayId in cTeams }
+        if (mineDay.isNotEmpty()) {
+            item(key = "l-mine") { Text("أنديتي المفضلة", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Gold, modifier = Modifier.padding(horizontal = WhDimens.gutter)) }
+            items(mineDay, key = { "mine|${it.leagueSlug}|${it.id}" }) { m -> ScoreRow(m) { ov.detailMatch = m } }
+        }
+        (dayMatches - mineDay.toSet()).sortedWith(compareByDescending<LiveMatch> { it.leagueSlug in cLeagues }.thenBy { it.startMs }).groupBy { it.league }.forEach { (league, ms) ->
             item(key = "l-$league") { Text(league, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = WhDimens.gutter)) }
             items(ms, key = { "${it.leagueSlug}|${it.id}" }) { m -> ScoreRow(m) { ov.detailMatch = m } }
         }

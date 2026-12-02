@@ -160,7 +160,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
     val openAdmin by container.openAdmin.collectAsStateWithLifecycle()
     LaunchedEffect(openAdmin) { if (openAdmin) nav.navigate("settings") }
     val openMatchSettings by container.openMatchSettings.collectAsStateWithLifecycle()
-    LaunchedEffect(openMatchSettings) { if (openMatchSettings) { container.openMatchSettings.value = false; nav.navigate("settings") } }
+    LaunchedEffect(openMatchSettings) { if (openMatchSettings) nav.navigate("settings") { launchSingleTop = true } }
     PlayerPageHost()
     MatchOverlaysHost()
     PairApprovalDialog()
@@ -235,7 +235,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 composable(NextTab.MORE.route) { MoreScreen(nav) }
                 composable("anime") { AnimeHub(nav) }
                 composable("schedule") { ScheduleScreen(nav) }
-                composable("matches") { SportsHub(onOpenMatchSettings = { nav.navigate("settings") }) }
+                composable("matches") { SportsHub(onOpenMatchSettings = { container.openMatchSettings.value = true }) }
                 composable("live") {
                     androidx.activity.compose.BackHandler { nav.popBackStack() }
                     Column(Modifier.fillMaxSize().then(if (tv) Modifier else Modifier.statusBarsPadding())) {
