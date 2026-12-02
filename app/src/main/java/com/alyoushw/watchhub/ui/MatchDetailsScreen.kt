@@ -72,7 +72,19 @@ import kotlinx.coroutines.launch
  * and the form of both teams with their head-to-head. Everything but the score comes from the feed's match summary.
  */
 @Composable
-internal fun MatchDetailsDialog(m: LiveMatch, onSources: () -> Unit, onClub: (String, String, String, String?) -> Unit, onLeague: (String) -> Unit = {}, onClose: () -> Unit) {
+internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (String, String, String, String?) -> Unit, onLeague: (String) -> Unit = {}, onClose: () -> Unit) {
+    // The match itself is read again (every 30 s while on or about to start), so kick-off, the score and the minute move by
+    // themselves: a page opened before the start does not stay at «VS 00:00:00».
+    var m by remember(m0.id) { mutableStateOf(m0) }
+    LaunchedEffect(m0.id) {
+        while (true) {
+            val now0 = System.currentTimeMillis()
+            val soon = m.state == "in" || (m.state == "pre" && m.startMs - now0 < 10 * 60_000L)
+            if (!soon && m.state == "post") break
+            kotlinx.coroutines.delay(if (soon) 30_000L else 60_000L)
+            runCatching { ScoresApi.matchById(m.leagueSlug, m.id) }.getOrNull()?.let { fresh -> m = fresh.copy(home = m.home, away = m.away, homeLogo = fresh.homeLogo ?: m.homeLogo, awayLogo = fresh.awayLogo ?: m.awayLogo) }
+        }
+    }
     var d by remember { mutableStateOf<MatchDetails?>(null) }
     var loaded by remember { mutableStateOf(false) }
     val overlays = appContainer().matchOverlays
@@ -593,8 +605,40 @@ private fun LineupsTab(m: LiveMatch, t: TifoMatch?, d: MatchDetails?) {
                 if (l.unavailable.isNotEmpty()) Text("غائبون: " + l.unavailable.joinToString("، "), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
             }
         }
-    } else if (d != null && d.lineups.isNotEmpty()) LineupsPane(d)
+    } else if (d != null && d.lineups.isNotEmpty()) {
+        // No official positions from the open feed: ESPN's line-ups placed on the pitch by each player's position.
+        val eh = d.lineups.firstOrNull { it.teamId == m.homeId }?.let(::espnOnPitch)
+        val ea = d.lineups.firstOrNull { it.teamId == m.awayId }?.let(::espnOnPitch)
+        if (eh != null && ea != null) PitchCard(m, eh, ea)
+        LineupsPane(d)
+    }
     else Card2 { Text("لم تصدر التشكيلة الرسمية بعد", fontWeight = FontWeight.Bold) ; Text("تظهر هنا تلقائياً فور صدورها، بدون ما تعيد فتح التطبيق.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+}
+
+/** ESPN position codes → a place on one half of the pitch (x across, y from the own goal to the halfway line). */
+private fun espnSpot(pos: String): Pair<Float, Float>? = when (pos.uppercase().trim()) {
+    "G", "GK" -> 0.5f to 0.07f
+    "CD", "CB" -> 0.5f to 0.26f; "CD-L", "CB-L" -> 0.36f to 0.26f; "CD-R", "CB-R" -> 0.64f to 0.26f
+    "LB" -> 0.12f to 0.32f; "RB" -> 0.88f to 0.32f; "LWB" -> 0.1f to 0.46f; "RWB" -> 0.9f to 0.46f
+    "DM", "CDM" -> 0.5f to 0.44f; "DM-L" -> 0.37f to 0.44f; "DM-R" -> 0.63f to 0.44f
+    "CM" -> 0.5f to 0.56f; "CM-L" -> 0.34f to 0.56f; "CM-R" -> 0.66f to 0.56f
+    "LM" -> 0.12f to 0.6f; "RM" -> 0.88f to 0.6f
+    "AM" -> 0.5f to 0.72f; "AM-L" -> 0.22f to 0.78f; "AM-R" -> 0.78f to 0.78f
+    "F", "CF", "ST" -> 0.5f to 0.9f; "CF-L", "F-L" -> 0.36f to 0.9f; "CF-R", "F-R" -> 0.64f to 0.9f
+    "LF", "LW" -> 0.18f to 0.86f; "RF", "RW" -> 0.82f to 0.86f
+    else -> null
+}
+
+private fun espnOnPitch(l: com.alyoushw.watchhub.data.Lineup): TLineup? {
+    val starters = l.players.filter { it.starter }
+    if (starters.size < 9) return null
+    val used = HashMap<String, Int>()
+    val placed = starters.map { p ->
+        val spot = espnSpot(p.position) ?: (0.5f to 0.5f)
+        val n = used.merge("${spot.first}:${spot.second}", 1, Int::plus)!! - 1
+        TPlayer(0, p.name, p.number, p.position, (spot.first + n * 0.14f).coerceIn(0.06f, 0.94f), spot.second, false, null, "", null)
+    }
+    return TLineup(l.formation, null, placed, emptyList(), emptyList())
 }
 
 @Composable
@@ -637,7 +681,8 @@ private fun PitchCard(m: LiveMatch, h: TLineup, a: TLineup) {
                 ) {
                     Box(Modifier.size(size).clip(CircleShape).background(if (home) Color(0xFFE8A53A) else Color(0xFF4A8CD0)), contentAlignment = Alignment.Center) {
                         Text(p.number, fontWeight = FontWeight.Bold, color = Color(0xFF1C1206), fontSize = 14.sp)
-                        AsyncImage(model = "https://images.fotmob.com/image_resources/playerimages/${p.id}.png", contentDescription = p.name, contentScale = ContentScale.Crop, modifier = Modifier.size(size))
+                        if (p.id > 0) AsyncImage(model = "https://images.fotmob.com/image_resources/playerimages/${p.id}.png", contentDescription = p.name, contentScale = ContentScale.Crop, modifier = Modifier.size(size))
+                        else PlayerAvatar(p.name, null, size, m.leagueSlug, clickable = false)
                     }
                     Text(playerName(p.name).substringAfterLast(' '), color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 }

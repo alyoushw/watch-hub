@@ -435,7 +435,13 @@ private fun List<LiveMatch>.dedupeMatches(): List<LiveMatch> {
 private fun monthMatches(ym: java.time.YearMonth): androidx.compose.runtime.State<List<LiveMatch>> {
     val st = remember(ym) { androidx.compose.runtime.mutableStateOf<List<LiveMatch>>(emptyList()) }
     androidx.compose.runtime.LaunchedEffect(ym) {
-        runCatching { ScoresApi.fetchMonthAll(ym.format(java.time.format.DateTimeFormatter.ofPattern("yyyyMM"))) { st.value = it } }
+        // Read again every minute while a match is on or about to start (scores, minutes, kick-offs), else every ten minutes.
+        while (true) {
+            runCatching { ScoresApi.fetchMonthAll(ym.format(java.time.format.DateTimeFormatter.ofPattern("yyyyMM"))) { st.value = it } }
+            val now = System.currentTimeMillis()
+            val busy = st.value.any { it.state == "in" || (it.state == "pre" && it.startMs - now in -3_600_000L..15 * 60_000L) }
+            kotlinx.coroutines.delay(if (busy) 60_000L else 10 * 60_000L)
+        }
     }
     return st
 }
