@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -1000,14 +1001,15 @@ private fun AnimeHub(nav: NavHostController) {
     fun clearFilters() { sort = 0; status = 0; genre = null; year = null; season = 0 }
     val genreDefs = ANIME_GENRE_KEYS.mapNotNull { Genres.byKey(it) }.filter { (if (movies) it.movie else it.tv) != null }
     val years = (today.year downTo 1980).toList()
+    // As in the approved design: the pill opens a small sheet from the bottom with the options as chips.
     when (dialog) {
-        "sort" -> ChoiceDialog("الترتيب", ANIME_SORTS, sort, { sort = it; forYou = false }) { dialog = null }
-        "status" -> ChoiceDialog("الحالة", ANIME_STATUS, status, { status = it; forYou = false }) { dialog = null }
-        "genre" -> ChoiceDialog("النوع", listOf("الكل") + genreDefs.map { it.label }, genreDefs.indexOfFirst { it.key == genre } + 1,
+        "sort" -> FilterSheet("الترتيب", ANIME_SORTS, sort, { sort = it; forYou = false }) { dialog = null }
+        "status" -> FilterSheet("الحالة", ANIME_STATUS, status, { status = it; forYou = false }) { dialog = null }
+        "genre" -> FilterSheet("النوع", listOf("الكل") + genreDefs.map { it.label }, genreDefs.indexOfFirst { it.key == genre } + 1,
             { i -> genre = if (i == 0) null else genreDefs[i - 1].key; forYou = false }) { dialog = null }
-        "year" -> ChoiceDialog("السنة", listOf("كل السنوات") + years.map { "$it" }, year?.let { years.indexOf(it) + 1 } ?: 0,
+        "year" -> FilterSheet("السنة", listOf("كل السنوات") + years.map { "$it" }, year?.let { years.indexOf(it) + 1 } ?: 0,
             { i -> year = if (i == 0) null else years[i - 1]; forYou = false }) { dialog = null }
-        "season" -> ChoiceDialog("الموسم", ANIME_SEASONS, season, { season = it; forYou = false }) { dialog = null }
+        "season" -> FilterSheet("الموسم", ANIME_SEASONS, season, { season = it; forYou = false }) { dialog = null }
     }
     PosterGrid(list, onOpen = { nav.openTitle(it) }, empty = "ما فيه أنمي بهذي الفلاتر", small = true) {
         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -1058,6 +1060,30 @@ private fun AnimeBanner(hero: SearchResult?, movies: Boolean, onMovies: (Boolean
                         .clickable { onMovies(m) }.padding(horizontal = 26.dp),
                     contentAlignment = Alignment.Center,
                 ) { Text(label, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (on) Color(0xFF1C1206) else Color.White) }
+            }
+        }
+    }
+}
+
+/** The options of one filter, as chips in a sheet from the bottom (the remote walks through them); picking one closes it. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun FilterSheet(title: String, options: List<String>, selected: Int, onPick: (Int) -> Unit, onClose: () -> Unit) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onClose, containerColor = Color(0xFF1D1A17)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                options.forEachIndexed { i, o ->
+                    val on = i == selected
+                    val shape = RoundedCornerShape(18.dp)
+                    Text(o, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, color = if (on) Gold else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.focusFrame(shape).clip(shape).background(Color(0xFF221F1B))
+                            .border(1.dp, if (on) Gold else Color(0xFF2C2823), shape).clickable { onPick(i); onClose() }
+                            .padding(horizontal = 14.dp, vertical = 8.dp))
+                }
             }
         }
     }
