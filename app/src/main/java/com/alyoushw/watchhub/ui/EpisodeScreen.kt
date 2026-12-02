@@ -175,6 +175,7 @@ fun EpisodeScreen(
             if (isAnime) add("anime:animeify" to "أنمي فاي")
             accounts.filter { it.isComplete }.forEach { add("xt:${it.id}" to it.label) }
             if (!isAnime) {
+                add("prov:tuktuk" to "TukTuk")
                 add("prov:egybest" to "EgyBest"); add("prov:topcinema" to "TopCinema"); add("prov:moviz-time" to "Moviz Time")
                 if (lodynetOn) add("prov:lodynet" to "لودي نت")
             }
@@ -189,6 +190,8 @@ fun EpisodeScreen(
         )
     }
     var picking by remember { mutableStateOf(false) }
+    // TukTuk sits behind Cloudflare: its hidden in-app browser finds the episode's servers and plays the first one at once.
+    var tukFor by remember { mutableStateOf<com.alyoushw.watchhub.data.SourceQuery?>(null) }
     var busyEpisode by remember { mutableStateOf<Int?>(null) }
     var menuFor by remember { mutableStateOf<AiredEpisodeDto?>(null) }
     val chosenLabel = options.firstOrNull { it.first == chosen }?.second
@@ -244,6 +247,16 @@ fun EpisodeScreen(
 
     fun withEpisode(ep: AiredEpisodeDto, download: Boolean, inSeason: Int = season) {
         if (chosen == null) { picking = true; return }
+        if (chosen == "prov:tuktuk") {
+            if (download) { android.widget.Toast.makeText(context, "توك توك ما يدعم التحميل داخل التطبيق. اختر أحد حساباتك.", android.widget.Toast.LENGTH_LONG).show(); return }
+            val tmdb = work?.second ?: return
+            val d = details
+            tukFor = com.alyoushw.watchhub.data.SourceQuery(MediaType.TV, tmdb, d?.originalName ?: entry.title, d?.year?.toIntOrNull() ?: 0,
+                inSeason, ep.episodeNumber, d?.imdbId ?: d?.externalIds?.imdbId, d?.name,
+                seasonYear = d?.seasons?.firstOrNull { it.seasonNumber == inSeason }?.airDate?.take(4)?.toIntOrNull(),
+                country = d?.originCountry?.firstOrNull(), language = d?.originalLanguage)
+            return
+        }
         scope.launch {
             busyEpisode = ep.episodeNumber
             val r = try { resolve(ep, inSeason) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
@@ -301,7 +314,8 @@ fun EpisodeScreen(
     fun play() {
         if (switched && target != null) { withEpisode(current ?: AiredEpisodeDto(episodeNumber = target.second), false, target.first); return }
         when {
-            entry.sourceRef?.providerId == "tuktuk" -> work?.let { (t, i) -> onOpenTitle(t, i) } // a TukTuk link cannot be reopened: pick the server again
+            // A TukTuk link expires: its servers are looked up again and the first one plays.
+            entry.sourceRef?.providerId == "tuktuk" -> tukFor = entry.sourceRef.query
             entry.sourceRef != null || entry.fourURef != null || entry.animeRef != null ->
                 PlayerActivity.start(context, listOf(QueueItem(emptyList(), entry)), 0)
             else -> PlayerActivity.start(context, container.xtream.playUrls(entry), entry)
@@ -322,6 +336,11 @@ fun EpisodeScreen(
             val sameWork = (workId != null && (e.tmdbId == workId || e.sourceRef?.query?.tmdbId == workId)) || e.title == entry.title
             if (sameWork) se else null
         }.toSet()
+    }
+    tukFor?.let { q ->
+        androidx.activity.compose.BackHandler { tukFor = null }
+        TukTukFinderScreen(SourceLookup(q, details?.name ?: entry.title, poster = stillUrl, providerId = "tuktuk"), TUKTUK_HOME, autoPlay = true) { tukFor = null }
+        return
     }
     val tv = isTv()
     val list = rememberLazyListState()

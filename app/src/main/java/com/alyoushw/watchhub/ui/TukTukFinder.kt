@@ -78,7 +78,7 @@ private data class FoundVideo(val server: String, val stream: KoraNativeStream)
 @SuppressLint("SetJavaScriptEnabled")
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
+fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = false, onBack: () -> Unit) {
     val context = LocalContext.current
     val probe = remember { StreamProbe() }
     val query = lookup.query
@@ -134,6 +134,17 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
     }
     fun note(line: String) { log += line; if (log.size > 200) log.removeAt(0) }
 
+    // From an episode page: the first working server plays at once (no server list to pick from), then the page goes back.
+    var autoStarted by remember { mutableStateOf(false) }
+    LaunchedEffect(videos.size) {
+        if (autoPlay && !autoStarted && videos.isNotEmpty()) {
+            autoStarted = true
+            val v = videos.first()
+            val ref = com.alyoushw.watchhub.data.WatchSourceRef("tuktuk", query.tmdbId.toString(), query, "tuktuk", "TukTuk")
+            PlayerActivity.start(context, listOf(QueueItem(listOf(v.stream.url), sourceEntry(lookup, ref), mimeType = v.stream.mimeType, httpHeaders = v.stream.headers)), 0)
+            onBack()
+        }
+    }
     LaunchedEffect(web, retry) {
         val view = web ?: return@LaunchedEffect
         val cacheKey = "${query.type}:${query.tmdbId}:${query.season}:${query.episode}"
