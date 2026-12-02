@@ -395,6 +395,68 @@ async function ytSummaryItems(): Promise<ClipItem[]> {
   return out;
 }
 
+// ---- beIN's own goal posts on X for the big European leagues, found through btolat's league video lists within minutes of
+// the goal (korascore lists only some of them). Only official beIN / Thmanyah posts are used; nothing is re-hosted.
+const BT_LEAGUES: { list: string; espn: string }[] = [
+  { list: "1204/premier-league", espn: "eng.1" }, { list: "1399/primera", espn: "esp.1" }, { list: "1269/serie-a", espn: "ita.1" },
+  { list: "1005/champleague", espn: "uefa.champions" }, { list: "1007/europaleague", espn: "uefa.europa" },
+];
+const btPage = new Map<string, { tweet: string | null; teams: { en: string; ar: string }[]; thumb: string | null } | null>();
+const espnDay = new Map<string, { at: number; games: { home: string; away: string }[] }>();
+const enKey = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
+async function espnGames(league: string, day: string): Promise<{ home: string; away: string }[]> {
+  const k = league + day; const c = espnDay.get(k);
+  if (c && Date.now() - c.at < 10 * 60_000) return c.games;
+  const j = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${league}/scoreboard?dates=${day.replace(/-/g, "")}`, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 10 min)" } }).then((r) => r.ok ? r.json() : null).catch(() => null);
+  const games = (j?.events || []).map((e: any) => {
+    const cs = e?.competitions?.[0]?.competitors || [];
+    const n = (side: string) => enKey(cs.find((x: any) => x.homeAway === side)?.team?.displayName || "");
+    return { home: n("home"), away: n("away") };
+  });
+  if (j) espnDay.set(k, { at: Date.now(), games });
+  return games;
+}
+const sameEn = (a: string, b: string) => a.length >= 3 && b.length >= 3 && (a === b || a.includes(b) || b.includes(a));
+let btCache: { at: number; items: ClipItem[] } | null = null;
+async function btolatBeinItems(): Promise<ClipItem[]> {
+  if (btCache && Date.now() - btCache.at < 60_000) return btCache.items;
+  const items: ClipItem[] = [];
+  for (const lg of BT_LEAGUES) {
+    const list = await fetch("https://www.btolat.com/league/videos/" + lg.list, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    const cards = [...list.matchAll(/<a href='\/video\/(\d+)'>[\s\S]*?data-original="([^"]*)"[\s\S]*?<h3>([^<]*)<\/h3>/g)].map((m) => ({ id: m[1], thumb: m[2], title: m[3].trim() }));
+    let fetched = 0;
+    for (const c of cards) {
+      if (!btPage.has(c.id) && fetched < 10) {
+        fetched++;
+        const page = await fetch("https://www.btolat.com/video/" + c.id, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+        if (!page) continue;
+        const teams = [...page.matchAll(/<a href="\/team\/\d+\/([a-z0-9-]+)" itemprop="item"><span itemprop="name">([^<]*)<\/span>/g)].map((t) => ({ en: enKey(t[1]), ar: t[2].trim() }));
+        btPage.set(c.id, { tweet: (page.match(/Tweet\.html\?id=(\d+)/) || [])[1] || null, teams, thumb: c.thumb || null });
+      }
+      const p = btPage.get(c.id); if (!p?.tweet || p.teams.length < 2) continue;
+      const tw = await xPost(p.tweet);
+      if (!tw || !/^(beinsports|thmanyahsports)$/i.test(tw.user) || !tw.video.length) continue;
+      // Home first, as ESPN has the fixture (the page lists the two clubs in no fixed order).
+      const day = new Date(tw.at + 3 * 3600_000).toISOString().slice(0, 10);
+      const prev = new Date(tw.at + 3 * 3600_000 - 86400_000).toISOString().slice(0, 10);
+      const games = [...await espnGames(lg.espn, day), ...await espnGames(lg.espn, prev)];
+      let [h, a] = [p.teams[0], p.teams[1]];
+      const g = games.find((x) => (sameEn(x.home, h.en) && sameEn(x.away, a.en)) || (sameEn(x.home, a.en) && sameEn(x.away, h.en)));
+      if (!g) continue;
+      if (sameEn(g.home, a.en) && !sameEn(g.home, h.en)) [h, a] = [a, h];
+      const plain = arn(c.title + " " + tw.text);
+      const kind = /^(اهداف|ملخص)/.test(arn(c.title)) ? "summary" : /^هدف/.test(arn(c.title)) && !/يحرم|ينقذ|يتصدي|يهدر|الغاء|ملغي/.test(plain) ? "goal" : "other";
+      // The club that conceded follows «مرمي» / «شباك»: the other one scored.
+      const conc = (arn(c.title).match(/(?:مرمي|شباك)\s+(.+?)(?:\s+ب|\s+في|\s*\(|$)/) || [])[1] || "";
+      const team = kind !== "goal" ? "" : conc && clubKey(h.ar).startsWith(clubKey(conc).split(" ")[0]) ? "away" : conc && clubKey(a.ar).startsWith(clubKey(conc).split(" ")[0]) ? "home" : scorerSide(tw.text, h.ar, a.ar);
+      items.push({ id: p.tweet, platform: "x", kind, title: tw.text.split("\n")[0].replace(/https:\/\/t\.co\/\S+/g, "").trim() || c.title, thumb: p.thumb, slug: `${h.en}-vs-${a.en}`,
+        home: h.ar, away: a.ar, at: tw.at, date: day, source: tw.user.toLowerCase() === "thmanyahsports" ? "thmanyah" : "bein", team, video: tw.video, nth: kind === "goal" ? goalNumber(plain) : 0 });
+    }
+  }
+  btCache = { at: Date.now(), items };
+  return items;
+}
+
 async function clipsList(): Promise<Response> {
   const hdr = { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" };
   await ensureStore();
@@ -451,7 +513,8 @@ async function clipsList(): Promise<Response> {
     if (clipSources.korascore) clipSources.korascore.count = items.length;
     const thm = await thmanyahItems().then((x) => { sourceStatus("thmanyah", true, x.length); return x; }).catch((e) => { sourceStatus("thmanyah", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
     const yts = await ytSummaryItems().catch((e) => { sourceStatus("youtube", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
-    const r = mergeClips(clipStore, [...items, ...thm, ...yts]);
+    const bts = await btolatBeinItems().then((x) => { sourceStatus("btolat:bein", true, x.length); return x; }).catch((e) => { sourceStatus("btolat:bein", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    const r = mergeClips(clipStore, [...items, ...thm, ...yts, ...bts]);
     if (r.added || r.updated) { storeNote(`merged: +${r.added} new, ${r.updated} updated, ${clipStore.size} stored`); saveStore(); }
   } catch (e) {
     // Whatever went wrong, the stored clips are still answered.
