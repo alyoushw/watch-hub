@@ -37,14 +37,21 @@ object TukTukPageCheck {
         "PH" to listOf("فلبيني", "الفلبين"), "RU" to listOf("روسي", "روسيا", "russia"), "CA" to listOf("كندي", "كندا", "canada"),
     )
 
-    /** `imdbIds`: the IMDb numbers linked from the page; `text`: its title and visible text. */
-    fun accepts(query: SourceQuery, imdbIds: List<String>, text: String, url: String): Boolean {
+    /**
+     * `imdbIds`: the IMDb numbers linked from the page; `head`: its own title (h1 and the tab title); `text`: its visible text.
+     * Years are read only from the work's own title, its address and a labelled «السنة» line — never from the rest of the page
+     * (menus and «أضيف حديثاً» lists name other years, which wrongly turned the right page down).
+     */
+    fun accepts(query: SourceQuery, imdbIds: List<String>, text: String, url: String, head: String = ""): Boolean {
         if (!query.imdbId.isNullOrBlank() && imdbIds.isNotEmpty()) return query.imdbId in imdbIds
         val body = norm(text).take(6000)
-        // Year: when the page names years, one of them must be this work's (or its season's), give or take a year.
-        val years = Regex("\\b(?:18|19|20|21)\\d{2}\\b").findAll(norm(url) + " " + body.take(1500)).mapNotNull { it.value.toIntOrNull() }.toSet()
-        val allowed = setOfNotNull(query.year, query.seasonYear).flatMap { listOf(it - 1, it, it + 1) }.toSet()
-        if (years.isNotEmpty() && years.none { it in allowed }) return false
+        val yearRe = Regex("\\b(?:18|19|20|21)\\d{2}\\b")
+        val labelled = Regex("(?:سنه الانتاج|سنه العرض|سنه الاصدار|تاريخ الاصدار|موعد الصدور|السنه|release year|year)\\s*[:：]?\\s*((?:18|19|20|21)\\d{2})").find(body)?.groupValues?.get(1)
+        val years = (yearRe.findAll(norm(url) + " " + norm(head)).map { it.value } + listOfNotNull(labelled)).mapNotNull { it.toIntOrNull() }.toSet()
+        // A series' page can name any of its seasons' years: from its first year (less one) to this season's (plus one).
+        val first = query.year
+        val last = maxOf(query.seasonYear ?: first, first)
+        if (years.isNotEmpty() && years.none { it in (first - 1)..(last + 1) }) return false
         // Country: only from a labelled line.
         val expected = query.country?.uppercase()?.let { COUNTRY_WORDS[it] }
         if (expected != null) {

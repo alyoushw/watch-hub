@@ -156,13 +156,18 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
             suspend fun pageOk(): Boolean {
                 val facts = runCatching { org.json.JSONObject(js(view, FACTS_SCRIPT) ?: "{}") }.getOrNull() ?: return true
                 val imdb = facts.optJSONArray("i")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
-                val ok = com.alyoushw.watchhub.data.TukTukPageCheck.accepts(query, imdb, facts.optString("t"), view.url.orEmpty())
-                note("check ${view.url} imdb=$imdb -> $ok")
+                val ok = com.alyoushw.watchhub.data.TukTukPageCheck.accepts(query, imdb, facts.optString("t"), view.url.orEmpty(), facts.optString("h"))
+                note("check ${view.url} imdb=$imdb head=${facts.optString("h").take(80)} -> $ok")
                 return ok
             }
             var alts: List<String> = emptyList()
             var direct = slug.length >= 2 && load(view, page, ready = hasServers, timeoutMs = 12_000) &&
                 js(view, "String(!!document.querySelector('[data-link]'))") == "true"
+            // Series episodes live at /<slug>-s01-e01/ or /series-<slug>-s01-e01/: try the other form too.
+            if (!direct && series && slug.length >= 2) {
+                val other = home + "$slug-s%02d-e%02d/".format(query.season ?: 1, query.episode ?: 1)
+                if (load(view, other, ready = hasServers, timeoutMs = 12_000) && js(view, "String(!!document.querySelector('[data-link]'))") == "true") { page = other; direct = true }
+            }
             // A guessed address can be a different work with the same name (a Korean and an American series): check it.
             if (direct && !pageOk()) direct = false
             note("direct $page -> $direct")
@@ -455,8 +460,8 @@ private fun pickLinks(json: String?, wanted: SearchKey, pageUrl: String?, episod
 
 /** IMDb numbers, title and visible text of the page now open, to check it is the work asked for. */
 private const val FACTS_SCRIPT = """(function(){var im=[];document.querySelectorAll('a[href*="imdb.com/title/"]').forEach(function(a){var m=a.href.match(/tt\d{7,10}/);if(m)im.push(m[0]);});
-var h=document.querySelector('h1');var t=(h?h.textContent:'')+' '+(document.body?document.body.innerText:'');
-return JSON.stringify({i:im,t:t.replace(/\s+/g,' ').slice(0,6000)});})()"""
+var h=document.querySelector('h1');var hd=(h?h.textContent:'')+' '+document.title;var t=(document.body?document.body.innerText:'');
+return JSON.stringify({i:im,h:hd.replace(/\s+/g,' ').slice(0,300),t:t.replace(/\s+/g,' ').slice(0,6000)});})()"""
 
 
 /** Every link on the page with its visible text (or image title). */
