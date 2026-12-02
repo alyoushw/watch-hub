@@ -2,6 +2,12 @@ package com.alyoushw.watchhub.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -95,7 +101,7 @@ internal suspend fun resolveWork(container: com.alyoushw.watchhub.AppContainer, 
     return type to hit.id
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun EpisodeScreen(
     entryKey: String,
@@ -141,85 +147,121 @@ fun EpisodeScreen(
     val stillUrl = TmdbApi.image(current?.stillPath, "w780") ?: TmdbApi.image(details?.backdropPath, "w780") ?: entry.image
     val seasonsCount = details?.seasons?.count { it.seasonNumber > 0 } ?: 0
 
-    // Source: the one this episode came from, or another chosen here (an IPTV folder, EgyBest…). Every episode of the list then plays
-    // from the chosen source at once; it never sends you to the work's search page.
+    // Source: the one this episode came from, or another chosen here. Every episode of the list then plays (or downloads) from the
+    // chosen source at once; it never sends you to the work's search page. An anime's sources are Animeify and the IPTV accounts only.
     val accounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     val lodynetOn by container.settings.lodynetEnabled.collectAsStateWithLifecycle()
-    val options = remember(accounts, lodynetOn) {
+    val isAnime = entry.animeRef != null || entry.kind == WatchEntry.ANIME ||
+        (details?.genres.orEmpty().any { it.id == 16 } && details?.originalLanguage == "ja")
+    val options = remember(accounts, lodynetOn, isAnime) {
         buildList {
+            if (isAnime) add("anime:animeify" to "أنمي فاي")
             accounts.filter { it.isComplete }.forEach { add("xt:${it.id}" to it.label) }
-            add("prov:egybest" to "EgyBest"); add("prov:topcinema" to "TopCinema"); add("prov:moviz-time" to "Moviz Time")
-            if (lodynetOn) add("prov:lodynet" to "لودي نت")
+            if (!isAnime) {
+                add("prov:egybest" to "EgyBest"); add("prov:topcinema" to "TopCinema"); add("prov:moviz-time" to "Moviz Time")
+                if (lodynetOn) add("prov:lodynet" to "لودي نت")
+            }
         }
     }
     var chosen by remember(entry.key, options) {
         mutableStateOf(
-            entry.sourceRef?.providerId?.let { "prov:$it" }?.takeIf { id -> options.any { it.first == id } }
-                ?: entry.accountId?.let { "xt:$it" }?.takeIf { id -> options.any { it.first == id } },
+            (if (entry.animeRef != null) "anime:animeify" else null)?.takeIf { id -> options.any { it.first == id } }
+                ?: entry.sourceRef?.providerId?.let { "prov:$it" }?.takeIf { id -> options.any { it.first == id } }
+                ?: entry.accountId?.let { "xt:$it" }?.takeIf { id -> options.any { it.first == id } }
+                ?: if (isAnime) "anime:animeify" else null,
         )
     }
     var picking by remember { mutableStateOf(false) }
     var busyEpisode by remember { mutableStateOf<Int?>(null) }
+    var menuFor by remember { mutableStateOf<AiredEpisodeDto?>(null) }
     val chosenLabel = options.firstOrNull { it.first == chosen }?.second
 
-    fun playEpisode(ep: AiredEpisodeDto) {
-        val tmdb = work?.second ?: return
-        val src = chosen
-        if (src == null) { picking = true; return }
-        scope.launch {
-            busyEpisode = ep.episodeNumber
-            val ok = try {
-                if (src.startsWith("xt:")) {
-                    val account = accounts.firstOrNull { it.id == src.removePrefix("xt:") }
-                    val item = account?.let {
-                        container.xtream.findMatches(com.alyoushw.watchhub.data.XtreamKind.SERIES, tmdb,
-                            listOfNotNull(details?.name, details?.originalName, entry.title), details?.year, it).firstOrNull()
-                    }
-                    val series = item?.let { container.xtream.series(it.id, account) }
-                    val xe = series?.episodes?.firstOrNull { it.season == season && it.number == ep.episodeNumber }
-                    if (account != null && item != null && series != null && xe != null) {
-                        PlayerActivity.start(context, container.xtream.playUrls(xe, account),
-                            WatchEntry.episode(account, item.id, series.name, series.cover, xe))
-                        true
-                    } else false
-                } else {
-                    val repo = when (src.removePrefix("prov:")) {
-                        "egybest" -> container.egyBestSources; "topcinema" -> container.topCinemaSources
-                        "moviz-time" -> container.movizTimeSources; "lodynet" -> container.lodyNetSources; else -> null
-                    }
-                    val d = details
-                    val query = com.alyoushw.watchhub.data.SourceQuery(MediaType.TV, tmdb, d?.originalName ?: entry.title, d?.year?.toIntOrNull() ?: 0,
-                        season, ep.episodeNumber, d?.imdbId ?: d?.externalIds?.imdbId, d?.name,
-                        country = d?.originCountry?.firstOrNull(), language = d?.originalLanguage)
-                    val found = repo?.search(query)?.sources?.firstOrNull { it.variants.isNotEmpty() }
-                    val variant = found?.variants?.firstOrNull()
-                    if (found != null && variant != null) {
-                        val ref = com.alyoushw.watchhub.data.WatchSourceRef(found.providerId, found.id, query, variant.id, found.providerName)
-                        val lookup = SourceLookup(query, entry.title, poster = TmdbApi.image(ep.stillPath, "w500"))
-                        PlayerActivity.start(context, listOf(QueueItem(emptyList(), sourceEntry(lookup, ref))), 0)
-                        true
-                    } else false
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
-            busyEpisode = null
-            if (!ok) android.widget.Toast.makeText(context, "ما لقينا الحلقة ${ep.episodeNumber} في «$chosenLabel». غيّر المصدر وجرّب.", android.widget.Toast.LENGTH_LONG).show()
+    /** One episode from the chosen source: its watch entry, and its links when the source gives them directly (IPTV). */
+    suspend fun resolve(ep: AiredEpisodeDto): Pair<WatchEntry, List<String>?>? {
+        val tmdb = work?.second ?: return null
+        val src = chosen ?: return null
+        return when {
+            src.startsWith("xt:") -> {
+                val account = accounts.firstOrNull { it.id == src.removePrefix("xt:") } ?: return null
+                val item = container.xtream.findMatches(com.alyoushw.watchhub.data.XtreamKind.SERIES, tmdb,
+                    listOfNotNull(details?.name, details?.originalName, entry.title), details?.year, account).firstOrNull() ?: return null
+                val series = container.xtream.series(item.id, account)
+                val xe = series.episodes.firstOrNull { it.season == season && it.number == ep.episodeNumber } ?: return null
+                WatchEntry.episode(account, item.id, series.name, series.cover, xe).copy(tmdbId = tmdb) to container.xtream.playUrls(xe, account)
+            }
+            src == "anime:animeify" -> {
+                val names = listOfNotNull(details?.originalName, details?.name, entry.title).distinct()
+                val base = names.firstNotNullOfOrNull { n -> runCatching { container.animeify.search(n, false) }.getOrNull()?.firstOrNull() } ?: return null
+                val seasons = runCatching { container.animeify.related(base) }.getOrDefault(listOf(base)).filter { it.type == "SERIES" }
+                val t = seasons.firstOrNull { it.season == season } ?: base.takeIf { season <= 1 } ?: return null
+                val ae = container.animeify.episodes(t.id).firstOrNull { it.number.toDoubleOrNull()?.toInt() == ep.episodeNumber } ?: return null
+                val ref = com.alyoushw.watchhub.data.AnimeEpisodeRef(t.id, t.malId ?: 0, t.type, t.season, ae.number, "auto",
+                    detailType = MediaType.TV.path, detailId = tmdb)
+                WatchEntry(key = "animeify:${t.id}:${ae.number}", kind = WatchEntry.ANIME, itemId = ae.number, title = t.title,
+                    subtitle = "الموسم ${t.season} · الحلقة ${ae.number}", image = TmdbApi.image(ep.stillPath, "w500") ?: entry.image,
+                    seriesId = t.id, accountId = "animeify", tmdbId = tmdb, animeRef = ref) to null
+            }
+            else -> {
+                val repo = when (src.removePrefix("prov:")) {
+                    "egybest" -> container.egyBestSources; "topcinema" -> container.topCinemaSources
+                    "moviz-time" -> container.movizTimeSources; "lodynet" -> container.lodyNetSources; else -> null
+                } ?: return null
+                val d = details
+                val query = com.alyoushw.watchhub.data.SourceQuery(MediaType.TV, tmdb, d?.originalName ?: entry.title, d?.year?.toIntOrNull() ?: 0,
+                    season, ep.episodeNumber, d?.imdbId ?: d?.externalIds?.imdbId, d?.name,
+                    country = d?.originCountry?.firstOrNull(), language = d?.originalLanguage)
+                val found = repo.search(query).sources.firstOrNull { it.variants.isNotEmpty() } ?: return null
+                val variant = found.variants.first()
+                val ref = com.alyoushw.watchhub.data.WatchSourceRef(found.providerId, found.id, query, variant.id, found.providerName)
+                sourceEntry(SourceLookup(query, entry.title, poster = TmdbApi.image(ep.stillPath, "w500")), ref) to null
+            }
         }
     }
-    if (picking) androidx.compose.material3.AlertDialog(
-        onDismissRequest = { picking = false },
-        title = { Text("اختر المصدر") },
-        text = {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(options, key = { it.first }) { (id, label) ->
-                    Text((if (id == chosen) "✓  " else "") + label, fontWeight = if (id == chosen) FontWeight.Bold else FontWeight.Normal,
-                        color = if (id == chosen) Gold else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))
-                            .clickable { chosen = id; picking = false }.padding(horizontal = 12.dp, vertical = 12.dp))
-                }
+
+    fun withEpisode(ep: AiredEpisodeDto, download: Boolean) {
+        if (chosen == null) { picking = true; return }
+        scope.launch {
+            busyEpisode = ep.episodeNumber
+            val r = try { resolve(ep) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            busyEpisode = null
+            if (r == null) {
+                android.widget.Toast.makeText(context, "ما لقينا الحلقة ${ep.episodeNumber} في «$chosenLabel». غيّر المصدر وجرّب.", android.widget.Toast.LENGTH_LONG).show()
+                return@launch
             }
-        },
-        confirmButton = { androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = { picking = false }) { Text("إغلاق") } },
-    )
+            val (e, urls) = r
+            when {
+                !download && urls != null -> PlayerActivity.start(context, urls, e)
+                !download -> PlayerActivity.start(context, listOf(QueueItem(emptyList(), e)), 0)
+                urls != null && urls.isNotEmpty() -> { container.downloads.start(e, urls.first()); android.widget.Toast.makeText(context, "بدأ تحميل الحلقة ${ep.episodeNumber}", android.widget.Toast.LENGTH_SHORT).show() }
+                e.animeRef != null -> { container.downloads.startAnime(listOf(e)); android.widget.Toast.makeText(context, "بدأ تحميل الحلقة ${ep.episodeNumber}", android.widget.Toast.LENGTH_SHORT).show() }
+                else -> android.widget.Toast.makeText(context, "هذا المصدر ما يدعم التحميل. اختر أنمي فاي أو أحد حساباتك.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    fun playEpisode(ep: AiredEpisodeDto) = withEpisode(ep, false)
+
+    // Watched / not watched, by hand (long press on an episode): stored in the history like a real view.
+    val workId = work?.second
+    fun sameEpisode(e: WatchEntry, s: Int, n: Int): Boolean {
+        val se = e.seasonEpisode() ?: return false
+        val sameWork = (workId != null && (e.tmdbId == workId || e.sourceRef?.query?.tmdbId == workId)) || e.title == entry.title
+        return sameWork && se == (s to n)
+    }
+    fun markWatched(ep: AiredEpisodeDto, watched: Boolean) {
+        val mine = entries.filter { sameEpisode(it, season, ep.episodeNumber) }
+        if (watched) {
+            if (mine.isEmpty()) container.history.save(WatchEntry(
+                key = "mark:${workId ?: entry.title}:$season:${ep.episodeNumber}", kind = WatchEntry.EPISODE, itemId = "${ep.episodeNumber}",
+                title = entry.title, subtitle = "الموسم $season · الحلقة ${ep.episodeNumber}", image = TmdbApi.image(ep.stillPath, "w500") ?: entry.image,
+                tmdbId = workId, positionMs = 1, durationMs = 1,
+            ))
+            else mine.forEach { e -> val d = e.durationMs.coerceAtLeast(1); container.history.save(e.copy(durationMs = d, positionMs = d)) }
+        } else mine.forEach { e ->
+            if (e.key.startsWith("mark:")) container.history.remove(e.key) else container.history.save(e.copy(positionMs = 0, durationMs = e.durationMs.coerceAtLeast(1)))
+        }
+    }
+
+    if (picking) FilterSheetLike("اختر المصدر", options.map { it.second }, options.indexOfFirst { it.first == chosen }) { i -> chosen = options[i].first; picking = false }
 
     fun play() {
         when {
@@ -229,8 +271,7 @@ fun EpisodeScreen(
             else -> PlayerActivity.start(context, container.xtream.playUrls(entry), entry)
         }
     }
-    val downloadable = entry.sourceRef == null && entry.fourURef == null && entry.animeRef == null && !entry.isLive
-    // Download state, live: «جاري التحميل» with its percentage, and a button on top (left) to follow or continue the downloads.
+    val downloadable = entry.sourceRef == null && entry.fourURef == null && !entry.isLive
     val saved by container.downloads.items.collectAsStateWithLifecycle()
     val live by container.downloads.live.collectAsStateWithLifecycle()
     val dl = saved.firstOrNull { it.key == entry.key }
@@ -239,190 +280,247 @@ fun EpisodeScreen(
     val downloading = dl != null && !downloaded
     var showDownloads by remember { mutableStateOf(false) }
     if (showDownloads) DownloadsPage(onClose = { showDownloads = false })
-
-    Scaffold(
-        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0),
-        topBar = {
-            TopAppBar(
-                title = { Text(if (isSeries) "الحلقة ${target?.second ?: ""}".trim() else entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = { BackButton(onBack) },
-                actions = {
-                    if (saved.isNotEmpty()) androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = { showDownloads = true }) {
-                        val running = saved.count { container.downloads.state(it).done.not() }
-                        if (running > 0) androidx.compose.material3.CircularProgressIndicator(
-                            progress = { (dlState?.progress ?: 0f).coerceIn(0f, 1f).takeIf { downloading } ?: 0f },
-                            modifier = Modifier.size(16.dp), strokeWidth = 2.dp,
-                        )
-                        Text(if (running > 0) "  التنزيلات ($running)" else "  التنزيلات", color = Gold)
+    val watchedSet = remember(entries, workId) {
+        entries.filter { it.finished }.mapNotNull { e ->
+            val se = e.seasonEpisode() ?: return@mapNotNull null
+            val sameWork = (workId != null && (e.tmdbId == workId || e.sourceRef?.query?.tmdbId == workId)) || e.title == entry.title
+            if (sameWork) se else null
+        }.toSet()
+    }
+    val tv = isTv()
+    val list = rememberLazyListState()
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    LazyColumn(Modifier.fillMaxSize().readableWidth(980.dp).tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // 1 · the episode's picture (about a third of the screen), fading into the page, with the title on it.
+        item(key = "hero") {
+            Box(Modifier.fillMaxWidth().height(if (tv) 250.dp else 220.dp).clickable { play() }) {
+                if (stillUrl != null) AsyncImage(model = stillUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Transparent, MaterialTheme.colorScheme.background.copy(alpha = 0.85f), MaterialTheme.colorScheme.background))))
+                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(40.dp).focusFrame(CircleShape).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = Color.White)
                     }
-                },
-            )
-        },
-    ) { pad ->
-        val list = rememberLazyListState()
-        val wideLayout = isTv() || isWideShort()
-        LazyColumn(Modifier.fillMaxSize().padding(pad).tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            val previewC: @Composable () -> Unit = {
-                val shape = RoundedCornerShape(16.dp)
-                Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().aspectRatio(16f / 9f).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)
-                    .focusFrame(shape).clickable { play() }, contentAlignment = Alignment.Center) {
-                    if (stillUrl != null) AsyncImage(model = stillUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f)))))
-                    Box(Modifier.size(58.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = "مشاهدة", tint = Color.White, modifier = Modifier.size(32.dp))
+                    Spacer(Modifier.weight(1f))
+                    if (saved.isNotEmpty()) {
+                        val running = saved.count { !container.downloads.state(it).done }
+                        Row(Modifier.focusFrame(RoundedCornerShape(50)).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.45f))
+                            .border(1.dp, Gold.copy(alpha = 0.6f), RoundedCornerShape(50)).clickable { showDownloads = true }.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(WhIcons.Download, contentDescription = null, tint = Gold, modifier = Modifier.size(16.dp))
+                            Text(if (running > 0) "التنزيلات ($running)" else "التنزيلات", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
                     }
-                    ProgressStrip(entry, Modifier.align(Alignment.BottomCenter))
                 }
+                Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (isSeries && target != null) Text("الموسم ${target.first} · الحلقة ${target.second}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.5f)).border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp))
+                    Text(details?.name?.takeIf { it.isNotBlank() } ?: entry.title, fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val meta = listOfNotNull(
+                        if (isAnime) "أنمي" else if (isSeries) "مسلسل" else "فيلم", details?.year,
+                        current?.name?.takeIf { it.isNotBlank() && !it.startsWith("الحلقة") && !it.startsWith("Episode") },
+                    ).joinToString(" · ")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(meta, fontSize = 12.sp, color = Color.White.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        when {
+                            entry.finished -> Text("  ✓ تمت مشاهدتها", fontSize = 12.sp, color = Color(0xFF3FC47A), fontWeight = FontWeight.Bold, maxLines = 1)
+                            entry.durationMs > 0 && entry.positionMs > 5_000 -> Text("  توقفت عند ${com.alyoushw.watchhub.player.formatTime(entry.positionMs)}", fontSize = 12.sp, color = Gold, maxLines = 1)
+                        }
+                    }
+                }
+                ProgressStrip(entry, Modifier.align(Alignment.BottomCenter))
             }
-            val titleC: @Composable () -> Unit = {
-                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(entry.title, fontSize = 17.sp, lineHeight = 22.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.ExtraBold)
-                    val line = buildString {
-                        if (isSeries && target != null) append("الموسم ${target.first} · الحلقة ${target.second}")
-                        current?.name?.takeIf { it.isNotBlank() && !it.startsWith("الحلقة") }?.let { append(" · $it") }
-                    }.ifBlank { entry.subtitle.orEmpty() }
-                    if (line.isNotBlank()) Text(line, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    if (entry.finished) Text("✓ تمت مشاهدتها", color = Color(0xFF3FC47A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    else if (entry.durationMs > 0 && entry.positionMs > 5_000) Text(
-                        "توقفت عند ${com.alyoushw.watchhub.player.formatTime(entry.positionMs)} من ${com.alyoushw.watchhub.player.formatTime(entry.durationMs)}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp,
+        }
+        // 2 · watch, and download beside it.
+        item(key = "actions") {
+            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = { play() }, modifier = Modifier.weight(1f).height(50.dp).focusFrame(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Text(
+                        when { entry.positionMs > 5_000 && !entry.finished -> " تكملة"; isSeries && target != null -> " مشاهدة الحلقة ${target.second}"; else -> " مشاهدة" },
+                        fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    current?.overview?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp)) }
+                }
+                if (downloadable) OutlinedButton(
+                    onClick = {
+                        when {
+                            downloaded || downloading -> showDownloads = true
+                            entry.animeRef != null -> { container.downloads.startAnime(listOf(entry)); android.widget.Toast.makeText(context, "بدأ التحميل", android.widget.Toast.LENGTH_SHORT).show() }
+                            else -> container.xtream.playUrls(entry).firstOrNull()?.let {
+                                container.downloads.start(entry, it)
+                                android.widget.Toast.makeText(context, "بدأ التحميل", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier.height(50.dp).widthIn(min = 112.dp).focusFrame(),
+                    border = androidx.compose.foundation.BorderStroke(1.5.dp, Gold.copy(alpha = 0.7f)),
+                ) {
+                    when {
+                        downloaded -> { Icon(Icons.Filled.Check, contentDescription = null, tint = Gold, modifier = Modifier.size(18.dp)); Text(" محمّلة", color = Gold, fontWeight = FontWeight.Bold, maxLines = 1) }
+                        downloading -> { androidx.compose.material3.CircularProgressIndicator(progress = { (dlState?.progress ?: 0f).coerceIn(0f, 1f) }, modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Gold)
+                            Text(" ${((dlState?.progress ?: 0f) * 100).toInt()}٪", color = Gold, fontWeight = FontWeight.Bold, maxLines = 1) }
+                        else -> { Icon(WhIcons.Download, contentDescription = null, tint = Gold, modifier = Modifier.size(18.dp)); Text(" تحميل", color = Gold, fontWeight = FontWeight.Bold, maxLines = 1) }
+                    }
                 }
             }
-            val actionsC: @Composable () -> Unit = {
-                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { play() }, modifier = Modifier.weight(1f).height(48.dp).focusFrame(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
-                    ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                        Text(if (entry.positionMs > 5_000 && !entry.finished) "  مشاهدة · تكملة" else "  مشاهدة", fontWeight = FontWeight.Bold)
+        }
+        // 3 · the source, the work's page, the trailer: round icons with a short label each.
+        item(key = "icons") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                if (isSeries) RoundAction(WhIcons.Layers, "المصدر", chosenLabel ?: "اختر", highlight = true) { picking = true }
+                work?.let { (t, i) -> RoundAction(WhIcons.Article, if (isSeries) "صفحة العمل" else "صفحة الفيلم", null) { onOpenTitle(t, i) } }
+                if (work == null && isSeries && entry.seriesId != null) RoundAction(WhIcons.Article, "صفحة المسلسل", "IPTV") {
+                    entry.accountId?.let { container.settings.setActiveXtream(it) }; entry.seriesId?.let(onOpenXtreamSeries)
+                }
+                trailer?.let { RoundAction(WhIcons.Trailer, "الإعلان", null) { context.openUrl("https://www.youtube.com/watch?v=${it.key}") } }
+            }
+        }
+        current?.overview?.takeIf { it.isNotBlank() }?.let { o ->
+            item(key = "overview") { Text(o, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp)) }
+        }
+        if (loading) item(key = "loading") { CenteredLoading() }
+        if (isSeries && (episodes.isNotEmpty() || (details?.seasons?.count { it.seasonNumber > 0 } ?: 0) > 1)) {
+            val next = episodes.firstOrNull { season == target?.first && it.episodeNumber == (target?.second ?: 0) + 1 }
+            item(key = "ep-head") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("الحلقات", Modifier.weight(1f))
+                    if (next != null) Text(if (busyEpisode == next.episodeNumber) "نجهّز…" else "الحلقة التالية ${next.episodeNumber} ›", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        modifier = Modifier.focusFrame(RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp)).clickable { playEpisode(next) }.padding(horizontal = 6.dp, vertical = 4.dp))
+                }
+            }
+            // Seasons: three or fewer as equal tabs in one frame; more as a strip that scrolls (the current one chosen).
+            val seasons = details?.seasons?.filter { it.seasonNumber > 0 }.orEmpty()
+            if (seasons.size in 2..3) item(key = "seasons") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    seasons.forEach { s ->
+                        val on = s.seasonNumber == season
+                        val bg by androidx.compose.animation.animateColorAsState(if (on) Gold else Color.Transparent, label = "season")
+                        Box(Modifier.weight(1f).height(38.dp).focusFrame(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(bg).clickable { season = s.seasonNumber },
+                            contentAlignment = Alignment.Center) {
+                            Text("الموسم ${s.seasonNumber}", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface)
+                        }
                     }
-                    if (downloadable) OutlinedButton(
-                        onClick = {
-                            when {
-                                downloaded -> container.downloads.remove(entry.key)
-                                downloading -> showDownloads = true
-                                else -> container.xtream.playUrls(entry).firstOrNull()?.let {
-                                    container.downloads.start(entry, it)
-                                    android.widget.Toast.makeText(context, "بدأ التحميل", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            } else if (seasons.size > 3) item(key = "seasons") {
+                val strip = rememberLazyListState(initialFirstVisibleItemIndex = seasons.indexOfFirst { it.seasonNumber == season }.coerceAtLeast(0))
+                LazyRow(state = strip, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(seasons, key = { it.seasonNumber }) { s ->
+                        val on = s.seasonNumber == season
+                        Text(s.name?.takeIf { it.isNotBlank() && !it.startsWith("Season") } ?: "الموسم ${s.seasonNumber}", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                            color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.focusFrame(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
+                                .background(if (on) Gold else MaterialTheme.colorScheme.surfaceContainer).clickable { season = s.seasonNumber }.padding(horizontal = 14.dp, vertical = 8.dp))
+                    }
+                }
+            }
+            item(key = "episodes") {
+                val strip = rememberLazyListState(initialFirstVisibleItemIndex = (if (season == target?.first) episodes.indexOfFirst { it.episodeNumber == target.second } else 0).coerceAtLeast(0))
+                LazyRow(state = strip, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(episodes, key = { it.episodeNumber }) { ep ->
+                        val isCurrent = season == target?.first && ep.episodeNumber == target.second
+                        val seen = (season to ep.episodeNumber) in watchedSet
+                        val shape = RoundedCornerShape(12.dp)
+                        Column(Modifier.width(if (tv) 210.dp else 146.dp).focusHighlight(shape).clip(shape)
+                            .remoteLongPress(onLongPress = { menuFor = ep }, onClick = { if (isCurrent) play() else playEpisode(ep) })
+                            .combinedClickable(onClick = { if (isCurrent) play() else playEpisode(ep) }, onLongClick = { menuFor = ep }),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)
+                                .then(if (isCurrent) Modifier.border(2.dp, Gold, shape) else Modifier)) {
+                                TmdbApi.image(ep.stillPath, "w300")?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+                                Text("${ep.episodeNumber}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 7.dp, vertical = 1.dp))
+                                if (seen) Box(Modifier.align(Alignment.TopStart).padding(5.dp).size(20.dp).clip(CircleShape).background(Color(0xFF2E9E62)), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.Check, contentDescription = "شوهدت", tint = Color.White, modifier = Modifier.size(13.dp))
                                 }
-                            }
-                        },
-                        modifier = Modifier.weight(1f).height(48.dp).focusFrame(),
-                    ) {
-                        if (downloaded) Icon(Icons.Filled.Check, contentDescription = null)
-                        if (downloading) androidx.compose.material3.CircularProgressIndicator(
-                            progress = { (dlState?.progress ?: 0f).coerceIn(0f, 1f) }, modifier = Modifier.size(18.dp), strokeWidth = 2.dp,
-                        )
-                        Text(
-                            when {
-                                downloaded -> "  محمّلة · احذفها"
-                                downloading -> "  جاري التحميل ${((dlState?.progress ?: 0f) * 100).toInt()}٪"
-                                else -> "تحميل"
-                            },
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
-            val linksC: @Composable () -> Unit = {
-                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    work?.let { (t, i) ->
-                        OutlinedButton(onClick = { onOpenTitle(t, i) }, modifier = Modifier.weight(1f).focusFrame()) { Text(if (isSeries) "صفحة العمل" else "صفحة الفيلم") }
-                        if (isSeries && seasonsCount > 1) OutlinedButton(onClick = { onOpenTitle(t, i) }, modifier = Modifier.weight(1f).focusFrame()) { Text("المواسم") }
-                    }
-                    if (isSeries && work == null && entry.seriesId != null) OutlinedButton(
-                        onClick = { entry.accountId?.let { container.settings.setActiveXtream(it) }; entry.seriesId?.let(onOpenXtreamSeries) },
-                        modifier = Modifier.weight(1f).focusFrame(),
-                    ) { Text("صفحة المسلسل (IPTV)") }
-                    trailer?.let {
-                        OutlinedButton(onClick = { context.openUrl("https://www.youtube.com/watch?v=${it.key}") }, modifier = Modifier.weight(1f).focusFrame()) { Text("الإعلان") }
-                    }
-                }
-            }
-            val sourceC: @Composable () -> Unit = {
-                OutlinedButton(onClick = { picking = true }, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().focusFrame()) {
-                    Text("المصدر: ${chosenLabel ?: "اختر المصدر"}  ▾", fontWeight = FontWeight.Bold)
-                }
-            }
-            if (wideLayout) {
-                // TV / wide screen: a small preview on the left, the info and buttons beside it on the right.
-                item(key = "wide") {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                        Column(Modifier.weight(1.3f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            titleC(); actionsC(); linksC(); if (isSeries) sourceC()
-                        }
-                        Box(Modifier.weight(1f)) { previewC() }
-                    }
-                }
-            } else {
-                // Phone: a small preview with the title beside it, then the buttons (the preview no longer fills the page).
-                item(key = "head") {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(0.46f)) { previewC() }
-                        Box(Modifier.weight(0.54f).padding(end = 0.dp)) { titleC() }
-                    }
-                }
-                item(key = "actions") { actionsC() }
-                item(key = "links") { linksC() }
-                if (isSeries) item(key = "source") { sourceC() }
-            }
-            if (loading) item(key = "loading") { CenteredLoading() }
-            if (isSeries && episodes.isNotEmpty()) {
-                item(key = "season-head") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionTitle("حلقات الموسم $season", Modifier.padding(horizontal = 16.dp))
-                        val seasons = details?.seasons?.filter { it.seasonNumber > 0 }.orEmpty()
-                        if (seasons.size > 1) LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(seasons, key = { it.seasonNumber }) { s ->
-                                val on = s.seasonNumber == season
-                                Text("الموسم ${s.seasonNumber}", fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.focusFrame(CircleShape).clip(CircleShape)
-                                        .background(if (on) Gold else MaterialTheme.colorScheme.surfaceContainer)
-                                        .clickable { season = s.seasonNumber }.padding(horizontal = 14.dp, vertical = 7.dp))
-                            }
-                        }
-                    }
-                }
-                item(key = "episodes") {
-                    val watched = entries.mapNotNull { e ->
-                        val se = e.seasonEpisode() ?: return@mapNotNull null
-                        val sameWork = e.tmdbId == work?.second || e.sourceRef?.query?.tmdbId == work?.second || e.title == entry.title
-                        if (sameWork && e.finished) se else null
-                    }.toSet()
-                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(episodes, key = { it.episodeNumber }) { ep ->
-                            val isCurrent = season == target?.first && ep.episodeNumber == target.second
-                            val shape = RoundedCornerShape(12.dp)
-                            Column(Modifier.width(if (isTv()) 240.dp else 168.dp).focusHighlight(shape).clip(shape)
-                                .clickable {
-                                    // The current episode plays as it was; any other plays from the chosen source straight away.
-                                    if (isCurrent) play() else playEpisode(ep)
-                                }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                                    TmdbApi.image(ep.stillPath, "w300")?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
-                                    Text("الحلقة ${ep.episodeNumber}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 6.dp, vertical = 1.dp))
-                                    if ((season to ep.episodeNumber) in watched) Text("✓ تمت مشاهدتها", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF2E9E62)).padding(horizontal = 6.dp, vertical = 2.dp))
-                                    if (isCurrent) ProgressStrip(entry, Modifier.align(Alignment.BottomCenter))
+                                if (busyEpisode == ep.episodeNumber) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
+                                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Gold)
                                 }
-                                Text(if (busyEpisode == ep.episodeNumber) "نجهّز الحلقة…" else ep.name?.takeIf { it.isNotBlank() } ?: "الحلقة ${ep.episodeNumber}", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp,
-                                    color = if (isCurrent) Gold else MaterialTheme.colorScheme.onSurface, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal)
-                                Text(if (isCurrent) "الحالية" else listOfNotNull(ep.runtime?.let { "$it د" }, ep.airDate).joinToString(" · "),
-                                    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                if (isCurrent) ProgressStrip(entry, Modifier.align(Alignment.BottomCenter))
                             }
+                            Text(ep.name?.takeIf { it.isNotBlank() } ?: "الحلقة ${ep.episodeNumber}", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp,
+                                color = if (isCurrent) Gold else MaterialTheme.colorScheme.onSurface, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal)
+                            Text(if (isCurrent) "الحالية" else listOfNotNull(ep.runtime?.let { "$it د" }, ep.airDate).joinToString(" · "),
+                                fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
-                val next = episodes.firstOrNull { season == target?.first && it.episodeNumber == (target?.second ?: 0) + 1 }
-                if (next != null) item(key = "next") {
-                    OutlinedButton(onClick = { playEpisode(next) }, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().focusFrame()) {
-                        Text(if (busyEpisode == next.episodeNumber) "نجهّز الحلقة…" else "الحلقة التالية — الحلقة ${next.episodeNumber}")
-                    }
+            }
+        }
+    }
+    }
+    // Long press on an episode: watched / not watched / from the start / download / play.
+    menuFor?.let { ep ->
+        val seen = (season to ep.episodeNumber) in watchedSet
+        EpisodeMenu("الحلقة ${ep.episodeNumber}", ep.name, seen, onDismiss = { menuFor = null },
+            onWatched = { markWatched(ep, true) }, onUnwatched = { markWatched(ep, false) },
+            onRestart = {
+                entries.filter { sameEpisode(it, season, ep.episodeNumber) }.forEach { e -> container.history.save(e.copy(positionMs = 0, durationMs = e.durationMs.coerceAtLeast(1))) }
+                if (season == target?.first && ep.episodeNumber == target.second) PlayerActivity.start(context, if (entry.animeRef != null || entry.sourceRef != null || entry.fourURef != null) emptyList() else container.xtream.playUrls(entry), entry.copy(positionMs = 0))
+                else playEpisode(ep)
+            },
+            onDownload = { withEpisode(ep, true) }, onPlay = { playEpisode(ep) })
+    }
+}
+
+/** A round icon with a short label (and a second line, e.g. the source's name). */
+@Composable
+private fun RoundAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, sub: String?, highlight: Boolean = false, onClick: () -> Unit) {
+    Column(Modifier.widthIn(min = 72.dp, max = 110.dp).focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(vertical = 6.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(Modifier.size(46.dp).clip(CircleShape).background(if (highlight) Gold.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, if (highlight) Gold.copy(alpha = 0.75f) else MaterialTheme.colorScheme.outlineVariant, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = if (highlight) Gold else MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
+        }
+        Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        if (sub != null) Text(sub, fontSize = 11.sp, color = if (highlight) Gold else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
+/** A list of choices from the bottom of the screen (the remote walks through them). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FilterSheetLike(title: String, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = { onPick(selected.coerceAtLeast(0)) }) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            options.forEachIndexed { i, o ->
+                val on = i == selected
+                Row(Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
+                    .background(if (on) Gold.copy(alpha = 0.1f) else Color.Transparent).border(1.dp, if (on) Gold else Color.Transparent, RoundedCornerShape(14.dp))
+                    .clickable { onPick(i) }.padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(o, fontSize = 15.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = if (on) Gold else MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (on) Icon(Icons.Filled.Check, contentDescription = null, tint = Gold)
+                }
+            }
+        }
+    }
+}
+
+/** Long press on an episode. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EpisodeMenu(title: String, name: String?, seen: Boolean, onDismiss: () -> Unit, onWatched: () -> Unit, onUnwatched: () -> Unit,
+    onRestart: () -> Unit, onDownload: () -> Unit, onPlay: () -> Unit) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            name?.takeIf { it.isNotBlank() && !it.startsWith("الحلقة") }?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            Spacer(Modifier.height(6.dp))
+            listOf(
+                Triple("✓", "تمت المشاهدة", onWatched), Triple("✗", "لم تُشاهد", onUnwatched), Triple("↺", "ابدأ من البداية", onRestart),
+                Triple("⬇", "تحميل", onDownload), Triple("▶", "تشغيل", onPlay),
+            ).forEachIndexed { i, (sym, label, action) ->
+                val on = (i == 0 && seen) || (i == 1 && !seen)
+                Row(Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
+                    .background(if (on) Gold.copy(alpha = 0.1f) else Color.Transparent).clickable { action(); onDismiss() }.padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(sym, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = when (i) { 0 -> Color(0xFF3FC47A); 3 -> Gold; else -> MaterialTheme.colorScheme.onSurface })
+                    Text(label, fontSize = 15.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, modifier = Modifier.weight(1f))
+                    if (on) Icon(Icons.Filled.Check, contentDescription = null, tint = Gold, modifier = Modifier.size(18.dp))
                 }
             }
         }
