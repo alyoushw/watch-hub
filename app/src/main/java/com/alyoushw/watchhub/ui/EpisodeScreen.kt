@@ -194,17 +194,18 @@ fun EpisodeScreen(
     val chosenLabel = options.firstOrNull { it.first == chosen }?.second
 
     /** One episode from the chosen source: its watch entry, and its links when the source gives them directly (IPTV). */
-    suspend fun resolve(ep: AiredEpisodeDto): Pair<WatchEntry, List<String>?>? {
+    suspend fun resolve(ep: AiredEpisodeDto, season: Int): Pair<WatchEntry, List<String>?>? {
         val tmdb = work?.second ?: return null
         val src = chosen ?: return null
+        // Seasons split into runs: the run's own season number and episode number (how IPTV folders and Animeify count them).
+        val runIndex = runs.indexOfFirst { (sn, eps) -> sn == season && eps.any { it.episodeNumber == ep.episodeNumber } }
+        val inRun = runs.getOrNull(runIndex)?.second?.indexOfFirst { it.episodeNumber == ep.episodeNumber }?.plus(1)
         return when {
             src.startsWith("xt:") -> {
                 val account = accounts.firstOrNull { it.id == src.removePrefix("xt:") } ?: return null
                 val item = container.xtream.findMatches(com.alyoushw.watchhub.data.XtreamKind.SERIES, tmdb,
                     listOfNotNull(details?.name, details?.originalName, entry.title), details?.year, account).firstOrNull() ?: return null
                 val series = container.xtream.series(item.id, account)
-                val runIndex = runs.indexOfFirst { (sn, eps) -> sn == season && eps.any { it.episodeNumber == ep.episodeNumber } }
-                val inRun = runs.getOrNull(runIndex)?.second?.indexOfFirst { it.episodeNumber == ep.episodeNumber }?.plus(1)
                 val xe = series.episodes.firstOrNull { it.season == season && it.number == ep.episodeNumber }
                     ?: (if (runIndex >= 0 && inRun != null) series.episodes.firstOrNull { it.season == runIndex + 1 && it.number == inRun } else null)
                     ?: return null
@@ -214,8 +215,10 @@ fun EpisodeScreen(
                 val names = listOfNotNull(details?.originalName, details?.name, entry.title).distinct()
                 val base = names.firstNotNullOfOrNull { n -> runCatching { container.animeify.search(n, false) }.getOrNull()?.firstOrNull() } ?: return null
                 val seasons = runCatching { container.animeify.related(base) }.getOrDefault(listOf(base)).filter { it.type == "SERIES" }
-                val t = seasons.firstOrNull { it.season == season } ?: base.takeIf { season <= 1 } ?: return null
-                val ae = container.animeify.episodes(t.id).firstOrNull { it.number.toDoubleOrNull()?.toInt() == ep.episodeNumber } ?: return null
+                val (aSeason, aEp) = if (runIndex >= 0 && inRun != null) (runIndex + 1) to inRun else season to ep.episodeNumber
+                val t = seasons.firstOrNull { it.season == aSeason } ?: seasons.firstOrNull { it.season == season } ?: base.takeIf { aSeason <= 1 } ?: return null
+                val epsA = container.animeify.episodes(t.id)
+                val ae = (epsA.firstOrNull { it.number.toDoubleOrNull()?.toInt() == (if (t.season == aSeason) aEp else ep.episodeNumber) }) ?: return null
                 val ref = com.alyoushw.watchhub.data.AnimeEpisodeRef(t.id, t.malId ?: 0, t.type, t.season, ae.number, "auto",
                     detailType = MediaType.TV.path, detailId = tmdb)
                 WatchEntry(key = "animeify:${t.id}:${ae.number}", kind = WatchEntry.ANIME, itemId = ae.number, title = t.title,
@@ -239,17 +242,20 @@ fun EpisodeScreen(
         }
     }
 
-    fun withEpisode(ep: AiredEpisodeDto, download: Boolean) {
+    fun withEpisode(ep: AiredEpisodeDto, download: Boolean, inSeason: Int = season) {
         if (chosen == null) { picking = true; return }
         scope.launch {
             busyEpisode = ep.episodeNumber
-            val r = try { resolve(ep) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            val r = try { resolve(ep, inSeason) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
             busyEpisode = null
             if (r == null) {
                 android.widget.Toast.makeText(context, "ما لقينا الحلقة ${ep.episodeNumber} في «$chosenLabel». غيّر المصدر وجرّب.", android.widget.Toast.LENGTH_LONG).show()
                 return@launch
             }
-            val (e, urls) = r
+            // The same episode as this page: it keeps its place (continues where you stopped) on the new source.
+            val isThis = inSeason == target?.first && ep.episodeNumber == target.second
+            val (e0, urls) = r
+            val e = if (isThis && e0.positionMs == 0L) e0.copy(positionMs = entry.positionMs, durationMs = entry.durationMs) else e0
             when {
                 !download && urls != null -> PlayerActivity.start(context, urls, e)
                 !download -> PlayerActivity.start(context, listOf(QueueItem(emptyList(), e)), 0)
@@ -284,7 +290,16 @@ fun EpisodeScreen(
 
     if (picking) FilterSheetLike("اختر المصدر", options.map { it.second }, options.indexOfFirst { it.first == chosen }) { i -> chosen = options[i].first; picking = false }
 
+    // The source this episode was watched on. Choosing another one makes «مشاهدة» (and this episode's card) play from the new one.
+    val originalSource = when {
+        entry.animeRef != null -> "anime:animeify"
+        entry.sourceRef != null -> "prov:${entry.sourceRef.providerId}"
+        entry.accountId != null -> "xt:${entry.accountId}"
+        else -> null
+    }
+    val switched = chosen != null && chosen != originalSource
     fun play() {
+        if (switched && target != null) { withEpisode(current ?: AiredEpisodeDto(episodeNumber = target.second), false, target.first); return }
         when {
             entry.sourceRef?.providerId == "tuktuk" -> work?.let { (t, i) -> onOpenTitle(t, i) } // a TukTuk link cannot be reopened: pick the server again
             entry.sourceRef != null || entry.fourURef != null || entry.animeRef != null ->
@@ -369,6 +384,7 @@ fun EpisodeScreen(
                     onClick = {
                         when {
                             downloaded || downloading -> showDownloads = true
+                            switched && target != null -> withEpisode(current ?: AiredEpisodeDto(episodeNumber = target.second), true, target.first)
                             entry.animeRef != null -> { container.downloads.startAnime(listOf(entry)); android.widget.Toast.makeText(context, "بدأ التحميل", android.widget.Toast.LENGTH_SHORT).show() }
                             else -> container.xtream.playUrls(entry).firstOrNull()?.let {
                                 container.downloads.start(entry, it)
