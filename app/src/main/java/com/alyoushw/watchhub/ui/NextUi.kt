@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -1212,7 +1213,7 @@ private fun AnimePicksRow(picks: List<com.alyoushw.watchhub.data.Pick>, cardW: a
         LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(picks, key = { "${it.item.mediaType}:${it.item.id}" }) { p ->
                 Column(Modifier.width(cardW).focusHighlight().remoteLongPress({ menu = p }, { onOpen(p.item) })
-                    .combinedClickable(onClick = { onOpen(p.item) }, onLongClick = { menu = p }), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    .then(Modifier.combinedClickable(onClick = { onOpen(p.item) }, onLongClick = { menu = p })), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Poster(p.item.posterPath, width = cardW)
                     Text(p.item.displayTitle, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(p.reason, fontSize = 10.sp, lineHeight = 13.sp, color = Gold, maxLines = 2, overflow = TextOverflow.Ellipsis)
