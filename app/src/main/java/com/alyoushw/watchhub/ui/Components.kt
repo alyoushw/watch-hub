@@ -310,6 +310,7 @@ fun TitleRow(
     wide: Boolean = false,
     onSeeAll: (() -> Unit)? = null,
     cardWidth: Dp? = null,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     onOpen: (SearchResult) -> Unit,
 ) {
     // TV: «عرض الكل» sits at the end of the row instead of the heading, so it can only be reached sideways
@@ -322,6 +323,7 @@ fun TitleRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (service != null) ServiceDot(Color(service.color), service.label.take(1), size = 24.dp)
+            if (icon != null) androidx.compose.material3.Icon(icon, contentDescription = null, tint = Gold, modifier = Modifier.size(20.dp))
             Column(Modifier.weight(1f)) {
                 SectionTitle(title)
                 if (subtitle != null) {

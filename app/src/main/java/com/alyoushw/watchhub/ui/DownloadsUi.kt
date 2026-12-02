@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -226,6 +227,33 @@ private fun RoundIcon(symbol: String, tint: Color, label: String, onClick: () ->
         Modifier.size(40.dp).focusFrame(CircleShape).clip(CircleShape).background(tint.copy(alpha = 0.12f)).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Text(symbol, color = tint, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+}
+
+/**
+ * A small fixed badge at the top left of every page while something is downloading (its progress); tap → the downloads page.
+ * It goes away by itself when the downloads finish.
+ */
+@Composable
+fun DownloadsBadge() {
+    val container = appContainer()
+    val saved by container.downloads.items.collectAsStateWithLifecycle()
+    val live by container.downloads.live.collectAsStateWithLifecycle()
+    val active = saved.mapNotNull { d -> (live[d.key] ?: container.downloads.state(d)).takeIf { !it.done && !it.paused && !it.failed }?.let { d to it } }
+    if (active.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    if (open) DownloadsPage(onClose = { open = false })
+    val running = active.firstOrNull { it.second.speed > 0 }?.second ?: active.first().second
+    androidx.compose.ui.window.Popup(alignment = androidx.compose.ui.AbsoluteAlignment.TopLeft, offset = androidx.compose.ui.unit.IntOffset(0, 0)) {
+        Row(
+            Modifier.padding(start = 10.dp, top = 34.dp).focusFrame(RoundedCornerShape(50)).clip(RoundedCornerShape(50))
+                .background(Color(0xE61D1A17)).border(1.dp, Gold.copy(alpha = 0.7f), RoundedCornerShape(50)).clickable { open = true }
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            CircularProgressIndicator(progress = { running.progress.coerceIn(0f, 1f) }, modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Gold)
+            Text("\u2066${Math.round(running.progress * 100)}%\u2069" + if (active.size > 1) " · ${active.size}" else "", fontSize = 12.sp, color = Gold, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
 }
 
 /**

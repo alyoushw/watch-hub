@@ -109,6 +109,7 @@ import com.alyoushw.watchhub.data.SearchResponse
 import com.alyoushw.watchhub.data.SearchResult
 import com.alyoushw.watchhub.data.TmdbApi
 import com.alyoushw.watchhub.data.WatchEntry
+import com.alyoushw.watchhub.data.displayName
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.withPermit
@@ -177,6 +178,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
     LaunchedEffect(openMatchSettings) { if (openMatchSettings) nav.navigate("settings") { launchSingleTop = true } }
     PlayerPageHost()
     MatchOverlaysHost()
+    DownloadsBadge()
     PairApprovalDialog()
     CrashNotice()
     UpdateNotice()
@@ -944,108 +946,123 @@ private val ANIME_STATUS = listOf("الكل", "مستمر", "منتهي")
 private val ANIME_SEASONS = listOf("كل المواسم", "شتاء", "ربيع", "صيف", "خريف")
 private val ANIME_BASE = mapOf("with_original_language" to "ja", "with_genres" to "16")
 
-/** One curated row of the anime page: its title, a short line saying what it gathers, its titles, and its «الكل» list when it has one. */
-data class AnimeRow(val id: String, val title: String, val sub: String, val items: List<SearchResult>, val source: RowSource? = null, val ranked: Boolean = false)
+/** One curated row of the anime page: its title and icon, a short line saying what it gathers, its titles, and its «الكل» list when it has one. */
+data class AnimeRow(val id: String, val title: String, val sub: String, val items: List<SearchResult>, val source: RowSource? = null,
+    val ranked: Boolean = false, val icon: androidx.compose.ui.graphics.vector.ImageVector? = null)
+
+private val ForeignScript = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsHangul}]")
+
+/** Titles TMDB has no Arabic name for come in Japanese / Korean script: those take their English name instead. */
+internal suspend fun readableNames(api: com.alyoushw.watchhub.data.TmdbApi, items: List<SearchResult>, fallback: MediaType): List<SearchResult> = kotlinx.coroutines.coroutineScope {
+    val gate = kotlinx.coroutines.sync.Semaphore(6)
+    items.map { r ->
+        async {
+            if (!ForeignScript.containsMatchIn(r.displayTitle)) r
+            else gate.withPermit {
+                val en = api.englishTitle(r.type ?: fallback, r.id)
+                if (en == null || ForeignScript.containsMatchIn(en)) r else r.copy(name = if (r.name != null) en else null, title = if (r.title != null || r.name == null) en else r.title)
+            }
+        }
+    }.awaitAll()
+}
 
 /**
- * The anime page's rows, for series or films, all asked at the same time; each appears as it arrives, in the agreed order:
- * اخترنا لك → (آخر الحلقات) → الأكثر مشاهدة على أنمي فاي → the special lists → الأكثر مشاهدة في السعودية (only when Netflix's Saudi
- * top 10 has an anime this week).
+ * The anime page's rows, for series or films, all asked at the same time; each appears as it arrives, in the agreed order.
+ * Every row says where it comes from: TMDB (trending, air dates, ratings, vote counts) or Animeify (the episodes just added).
  */
 class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
     var rows by mutableStateOf<Map<Boolean, List<AnimeRow>>>(emptyMap())
         private set
-    var reason by mutableStateOf<String?>(null)
+    /** «اخترنا لك»: each title with the reason it is suggested («لأنك شاهدت …»). */
+    var picks by mutableStateOf<Map<Boolean, List<com.alyoushw.watchhub.data.Pick>>>(emptyMap())
         private set
     private val started = HashSet<Boolean>()
     private val parts = java.util.concurrent.ConcurrentHashMap<String, AnimeRow>()
+
+    fun notForMe(movies: Boolean, p: com.alyoushw.watchhub.data.Pick) {
+        container.recommender.notForMe(p)
+        picks = picks + (movies to picks[movies].orEmpty().filter { it.item.id != p.item.id })
+    }
 
     fun load(movies: Boolean) {
         if (!started.add(movies)) return
         val type = if (movies) MediaType.MOVIE else MediaType.TV
         val today = LocalDate.now()
-        val order = if (movies) listOf("foryou", "mw", "new", "night", "gems", "legends", "world", "cry", "fights", "sa")
-        else listOf("foryou", "mw", "start", "back", "today", "done", "gems", "legends", "world", "night", "cry", "fights", "sa")
+        val order = if (movies) listOf("trending", "new", "night", "gems", "legends", "world", "cry", "fights")
+        else listOf("trending", "start", "back", "today", "done", "gems", "legends", "world", "night", "cry", "fights")
         fun publish() { rows = rows + (movies to order.mapNotNull { parts["$movies:$it"] }.filter { it.items.isNotEmpty() }) }
-        fun put(row: AnimeRow) { parts["$movies:${row.id}"] = row; publish() }
+        suspend fun put(row: AnimeRow) { parts["$movies:${row.id}"] = row.copy(items = readableNames(container.api, row.items, type)); publish() }
         fun discover(extra: Map<String, String>, t: MediaType = type) = RowSource.Discover(t, ANIME_BASE + extra, false)
-        suspend fun page(src: RowSource): List<SearchResult> = runCatching { container.api.page(src, 1).results.filter { it.posterPath != null } }.getOrDefault(emptyList())
-        suspend fun row(id: String, title: String, sub: String, src: RowSource, ranked: Boolean = false) = put(AnimeRow(id, title, sub, page(src), src, ranked))
-        // Names (Animeify, Netflix) → the same anime on TMDB, so every card opens the normal title page.
-        suspend fun onTmdb(names: List<String>, limit: Int): List<SearchResult> = kotlinx.coroutines.coroutineScope {
-            val gate = kotlinx.coroutines.sync.Semaphore(4)
-            names.take(limit).map { n -> async { gate.withPermit { runCatching { findAnimeOnTmdb(container.api, n, movies) }.getOrNull() } } }
-                .awaitAll().filterNotNull().distinctBy { it.id }
-        }
+        suspend fun page(src: RowSource, n: Int = 1): List<SearchResult> = runCatching { container.api.page(src, n).results.filter { it.posterPath != null } }.getOrDefault(emptyList())
+        suspend fun row(id: String, title: String, sub: String, icon: androidx.compose.ui.graphics.vector.ImageVector, src: RowSource, ranked: Boolean = false) =
+            put(AnimeRow(id, title, sub, page(src), src, ranked, icon))
+        fun isAnime(r: SearchResult) = 16 in r.genreIds && r.originalLanguage == "ja"
         viewModelScope.launch {
+            // «اخترنا لك»: anime like the ones you watched (TMDB's own «if you liked this» for each), with the reason; then the
+            // general suggestions that are anime. Already watched and «مو لي» titles are left out.
             launch {
+                val history = container.history.entries.value
+                val watched = history.mapNotNull { it.tmdbId }.toSet()
+                val seeds = history.filter { it.tmdbId != null && (if (movies) it.kind == WatchEntry.MOVIE else it.kind != WatchEntry.MOVIE && it.kind != WatchEntry.LIVE) }
+                    .distinctBy { it.tmdbId }.take(8)
+                val dismissed = runCatching { container.recommender.dismissedKeys() }.getOrDefault(emptySet())
+                val found = LinkedHashMap<Int, com.alyoushw.watchhub.data.Pick>()
+                kotlinx.coroutines.coroutineScope {
+                    seeds.map { s -> async {
+                        val id = s.tmdbId ?: return@async emptyList<com.alyoushw.watchhub.data.Pick>()
+                        val name = runCatching { container.api.details(type, id) }.getOrNull()?.takeIf { d -> d.genres.any { it.id == 16 } }?.let { it.name ?: it.title }
+                            ?: return@async emptyList()
+                        runCatching { container.api.recommendations(type, id) }.getOrDefault(emptyList()).filter(::isAnime)
+                            .map { com.alyoushw.watchhub.data.Pick(it.copy(mediaType = type.path), "لأنك شاهدت «$name»", 1.0) }
+                    } }.awaitAll().flatten().forEach { p -> if (p.item.id !in found) found[p.item.id] = p }
+                }
                 if (container.recommender.picks.value == null) runCatching { container.recommender.refresh() }
-                val picks = container.recommender.picks.value.orEmpty().filter { p ->
-                    val r = p.item
-                    16 in r.genreIds && r.originalLanguage == "ja" && (if (movies) r.title != null else r.name != null)
-                }
-                if (!movies) reason = picks.firstOrNull()?.reason
-                val items = picks.map { it.item }.ifEmpty {
-                    page(discover(mapOf("sort_by" to "popularity.desc", "vote_count.gte" to "300")))
-                }
-                put(AnimeRow("foryou", "اخترنا لك", picks.firstOrNull()?.reason ?: "حسب ما تشاهد", items))
+                container.recommender.picks.value.orEmpty().filter { isAnime(it.item) && (if (movies) it.item.title != null else it.item.name != null) }
+                    .forEach { p -> if (p.item.id !in found) found[p.item.id] = p }
+                val list = found.values.filter { it.item.id !in watched && "${it.item.mediaType}:${it.item.id}" !in dismissed && it.item.posterPath != null }.take(30)
+                val named = readableNames(container.api, list.map { it.item }, type)
+                picks = picks + (movies to list.mapIndexed { i, p -> p.copy(item = named[i]) })
             }
             launch {
-                val names = runCatching { container.animeify.mostWatched(movies) }.getOrDefault(emptyList()).map { it.title }
-                put(AnimeRow("mw", "🔥 الأكثر مشاهدة على أنمي فاي", "اللي يتابعه الناس الحين", onTmdb(names, 15), ranked = true))
+                // This week's trending titles on TMDB that are anime (three pages, so the row is not short).
+                val r = (1..3).flatMap { n -> page(RowSource.Trending(type), n) }.filter(::isAnime).distinctBy { it.id }
+                put(AnimeRow("trending", "الأكثر رواجاً هذا الأسبوع", "حسب TMDB", r, ranked = true, icon = WhIcons.Whatshot))
             }
             if (!movies) {
-                launch { row("start", "🆕 ابدأ فيه الحين", "أنميات جديدة هذا الموسم ولسه بأول حلقاتها",
+                launch { row("start", "ابدأ فيه الحين", "أنميات جديدة هذا الموسم ولسه بأول حلقاتها", WhIcons.Sparkle,
                     discover(mapOf("first_air_date.gte" to today.minusDays(60).toString(), "first_air_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
-                launch { row("back", "🔁 رجع بموسم جديد", "أعمال مشهورة نزل لها موسم جديد الحين",
+                launch { row("back", "رجع بموسم جديد", "أعمال قديمة نزلت لها حلقة جديدة خلال ٣ أسابيع", WhIcons.Replay,
                     discover(mapOf("air_date.gte" to today.minusDays(21).toString(), "air_date.lte" to today.plusDays(3).toString(),
                         "first_air_date.lte" to today.minusDays(300).toString(), "sort_by" to "popularity.desc"))) }
-                launch {
-                    val day = today.dayOfWeek.name.lowercase(Locale.US)
-                    val r = runCatching { container.jikan.schedule(day).map { it.toSearchResult() } }.getOrDefault(emptyList())
-                    put(AnimeRow("today", "📅 حلقات اليوم", "الأنمي اللي تنزل حلقته اليوم", r))
-                }
+                launch { row("today", "حلقات اليوم", "الأنمي اللي تنزل له حلقة اليوم", WhIcons.CalendarMonth,
+                    discover(mapOf("air_date.gte" to today.toString(), "air_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
                 launch {
                     // Finished, short (26 episodes or fewer) and well rated: the episode count is read from each title.
-                    val cands = page(discover(mapOf("with_status" to "3", "vote_average.gte" to "7.8", "vote_count.gte" to "150", "sort_by" to "vote_count.desc")))
+                    val cands = (1..2).flatMap { n -> page(discover(mapOf("with_status" to "3", "vote_average.gte" to "7.8", "vote_count.gte" to "150", "sort_by" to "vote_count.desc")), n) }
                     val gate = kotlinx.coroutines.sync.Semaphore(5)
                     val short = kotlinx.coroutines.coroutineScope {
-                        cands.take(30).map { r -> async { gate.withPermit {
+                        cands.map { r -> async { gate.withPermit {
                             val n = runCatching { container.api.details(MediaType.TV, r.id).numberOfEpisodes }.getOrNull()
                             r.takeIf { n != null && n in 1..26 }
                         } } }.awaitAll().filterNotNull()
                     }
-                    put(AnimeRow("done", "✅ مكتمل وتخلصه بأسبوع", "منتهي، قصير (26 حلقة أو أقل)، وتقييمه عالي", short))
+                    put(AnimeRow("done", "مكتمل وتخلصه بأسبوع", "منتهي، ٢٦ حلقة أو أقل، وتقييمه ٧٫٨ أو أكثر", short, icon = WhIcons.CheckCircle))
                 }
             } else {
-                launch { row("new", "🆕 أحدث أفلام الأنمي", "نزلت خلال السنة",
+                launch { row("new", "أحدث أفلام الأنمي", "نزلت خلال السنة", WhIcons.Sparkle,
                     discover(mapOf("primary_release_date.gte" to today.minusDays(365).toString(), "primary_release_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
             }
-            launch { row("gems", "💎 جواهر ما يعرفها أحد", "تقييم عالي لكن مو مشهور",
+            launch { row("gems", "جواهر ما يعرفها أحد", "تقييم ٨ أو أكثر من عدد قليل من المشاهدين", WhIcons.Diamond,
                 discover(mapOf("vote_average.gte" to "8", "vote_count.gte" to "60", "vote_count.lte" to "600", "sort_by" to "vote_average.desc"))) }
-            launch { row("legends", "🏆 أساطير لازم تشوفها", "الأعلى تقييماً في التاريخ",
+            launch { row("legends", "أساطير لازم تشوفها", "الأعلى تقييماً في التاريخ", WhIcons.Trophy,
                 discover(mapOf("vote_count.gte" to if (movies) "800" else "1500", "sort_by" to "vote_average.desc")), ranked = true) }
-            launch {
-                if (!movies) {
-                    val r = runCatching { container.jikan.top("bypopularity").map { it.toSearchResult() } }.getOrDefault(emptyList())
-                    put(AnimeRow("world", "🌍 الأكثر متابعة في العالم", "حسب MyAnimeList", r))
-                } else row("world", "🌍 الأكثر متابعة في العالم", "الأكثر تقييماً من الجمهور", discover(mapOf("sort_by" to "vote_count.desc")))
-            }
-            launch { row("night", "🎬 فيلم أنمي لليلة", "أقل من ساعتين وتقييمه عالي",
+            launch { row("world", "الأكثر متابعة في العالم", "الأكثر تقييماً من الجمهور", WhIcons.Public, discover(mapOf("sort_by" to "vote_count.desc"))) }
+            launch { row("night", "فيلم أنمي لليلة", "ساعة إلى ساعتين وتقييمه عالي", WhIcons.Movie,
                 discover(mapOf("with_runtime.lte" to "120", "with_runtime.gte" to "60", "vote_average.gte" to "7.5", "vote_count.gte" to "200", "sort_by" to "popularity.desc"), MediaType.MOVIE)) }
-            launch { row("cry", "😭 قصص تبكيك", "دراما بتقييم عالي",
+            launch { row("cry", "قصص تبكيك", "دراما بتقييم عالي", WhIcons.Heart,
                 discover(mapOf("with_genres" to "16,18", "vote_average.gte" to "7.8", "vote_count.gte" to "200", "sort_by" to "popularity.desc"))) }
-            launch { row("fights", "⚔️ قتالات أسطورية", "أكشن بتقييم عالي وشعبية كبيرة",
+            launch { row("fights", "قتالات أسطورية", "أكشن بتقييم عالي وشعبية كبيرة", WhIcons.Bolt,
                 discover(mapOf("with_genres" to if (movies) "16,28" else "16,10759", "vote_average.gte" to "7.6", "vote_count.gte" to "400", "sort_by" to "popularity.desc"))) }
-            launch {
-                val names = runCatching { com.alyoushw.watchhub.data.NetflixTop10.saudi(films = movies) }.getOrDefault(emptyList())
-                val hits = kotlinx.coroutines.coroutineScope {
-                    names.map { n -> async { runCatching { container.api.search(n) }.getOrDefault(emptyList()).firstOrNull { r ->
-                        16 in r.genreIds && r.originalLanguage == "ja" && (if (movies) r.title != null else r.name != null)
-                    } } }.awaitAll().filterNotNull().distinctBy { it.id }
-                }
-                put(AnimeRow("sa", "🇸🇦 الأكثر مشاهدة في السعودية", "توب نتفلكس السعودية هذا الأسبوع", hits, ranked = true))
-            }
         }
     }
 }
@@ -1109,7 +1126,7 @@ private fun AnimeHub(nav: NavHostController) {
             } else if (y != null) put(if (movies) "primary_release_year" else "first_air_date_year", y.toString())
             studio?.let { n -> runCatching { container.api.findCompany(n) }.getOrNull()?.let { put("with_companies", it.id.toString()) } }
         }
-        container.api.page(RowSource.Discover(type, params, false), page)
+        container.api.page(RowSource.Discover(type, params, false), page).let { r -> r.copy(results = readableNames(container.api, r.results, type)) }
     } else null
 
     fun clearFilters() { sort = 0; status = 0; genre = null; year = null; season = 0; studio = null }
@@ -1155,15 +1172,19 @@ private fun AnimeHub(nav: NavHostController) {
     val cardW = if (isTv()) 112.dp else 92.dp
     LazyColumn(Modifier.fillMaxSize().tvScrollAssist(state), state = state, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item(key = "head") { header() }
-        rows.forEachIndexed { i, r ->
+        // 1 · «اخترنا لك»: each card says why («لأنك شاهدت …»); long press → «مو لي».
+        rowsVm.picks[movies]?.takeIf { it.isNotEmpty() }?.let { ps ->
+            item(key = "foryou") { AnimePicksRow(ps, cardW, onOpen = { nav.openTitle(it) }, onNope = { rowsVm.notForMe(movies, it) }) }
+        }
+        // 2 · the episodes just added to Animeify (series).
+        if (!movies) item(key = "latest") {
+            AnimeUpdatesRow(updates, false, onOpen = { nav.navigate(it.route()) }, onOpenDetails = { t, id -> nav.openDetail(t, id) }, compact = true, heading = "آخر الحلقات المضافة")
+        }
+        rows.forEach { r ->
             item(key = "row-${r.id}") {
-                TitleRow(title = r.title, items = r.items, subtitle = r.sub, ranked = r.ranked, cardWidth = cardW,
-                    onSeeAll = r.source?.let { s -> { container.browse = BrowseRequest(r.title.dropWhile { !it.isLetter() }.trim(), s, r.ranked); nav.navigate("browse") } },
+                TitleRow(title = r.title, items = r.items, subtitle = r.sub, ranked = r.ranked, cardWidth = cardW, icon = r.icon,
+                    onSeeAll = r.source?.let { s -> { container.browse = BrowseRequest(r.title, s, r.ranked); nav.navigate("browse") } },
                     onOpen = { nav.openTitle(it) })
-            }
-            // «آخر الحلقات المضافة» right under «اخترنا لك» (series).
-            if (i == 0 && r.id == "foryou" && !movies) item(key = "latest") {
-                AnimeUpdatesRow(updates, false, onOpen = { nav.navigate(it.route()) }, onOpenDetails = { t, id -> nav.openDetail(t, id) }, compact = true, heading = "آخر الحلقات المضافة")
             }
         }
         if (rows.isEmpty()) items(4) {
@@ -1172,6 +1193,46 @@ private fun AnimeHub(nav: NavHostController) {
                 PosterRowSkeleton()
             }
         }
+    }
+}
+
+/** «اخترنا لك»: poster, name, and why it is suggested; long press (or held OK) → open / «مو لي». */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun AnimePicksRow(picks: List<com.alyoushw.watchhub.data.Pick>, cardW: androidx.compose.ui.unit.Dp, onOpen: (SearchResult) -> Unit, onNope: (com.alyoushw.watchhub.data.Pick) -> Unit) {
+    var menu by remember { mutableStateOf<com.alyoushw.watchhub.data.Pick?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(WhIcons.Anime, contentDescription = null, tint = Gold, modifier = Modifier.size(20.dp))
+            Column(Modifier.weight(1f)) {
+                SectionTitle("اخترنا لك")
+                Text("حسب اللي شاهدته · اضغط مطولاً على أي واحد واختر «مو لي»", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(picks, key = { "${it.item.mediaType}:${it.item.id}" }) { p ->
+                Column(Modifier.width(cardW).focusHighlight().remoteLongPress({ menu = p }, { onOpen(p.item) })
+                    .combinedClickable(onClick = { onOpen(p.item) }, onLongClick = { menu = p }), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Poster(p.item.posterPath, width = cardW)
+                    Text(p.item.displayTitle, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(p.reason, fontSize = 10.sp, lineHeight = 13.sp, color = Gold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+    menu?.let { p ->
+        AlertDialog(
+            onDismissRequest = { menu = null },
+            title = { Text(p.item.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.OutlinedButton(modifier = Modifier.fillMaxWidth().focusFrame(), onClick = { menu = null; onOpen(p.item) }) { Text("افتح") }
+                    androidx.compose.material3.OutlinedButton(modifier = Modifier.fillMaxWidth().focusFrame(), onClick = { menu = null; onNope(p) }) { Text("مو لي — ما أبي مثله") }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { menu = null }) { Text("إلغاء") } },
+        )
     }
 }
 
@@ -1199,7 +1260,7 @@ private fun AnimeEpisodesBanner(items: List<com.alyoushw.watchhub.data.AnimeifyU
                 Text("حلقة جديدة · أنمي فاي", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White,
                     modifier = Modifier.align(Alignment.TopStart).padding(12.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF2E9E62)).padding(horizontal = 10.dp, vertical = 3.dp))
                 Column(Modifier.align(Alignment.BottomStart).padding(start = 16.dp, end = 16.dp, bottom = 62.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(u.title.title, fontSize = 19.sp, lineHeight = 23.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(u.title.displayName, fontSize = 19.sp, lineHeight = 23.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("الحلقة ${u.episode.number} · اضغط لفتح صفحته", fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1)
                 }
             }
@@ -1273,18 +1334,20 @@ private fun ScheduleScreen(nav: NavHostController) {
     val lists = pagedLists()
     val todayIndex = DAYS.indexOfFirst { it.first == LocalDate.now().dayOfWeek }.coerceAtLeast(0)
     var day by rememberSaveable { mutableIntStateOf(todayIndex) }
-    val dayName = DAYS[day].first.name.lowercase(Locale.US)
-    val list = lists.custom("schedule:$dayName") { _ ->
-        val r = container.jikan.schedule(dayName).map { it.toSearchResult() }
-        SearchResponse(results = r, page = 1, totalPages = 1, totalResults = r.size)
+    // The anime with an episode on that day of this week (Saturday → Friday), from TMDB's air dates: quick and always there.
+    val weekStart = LocalDate.now().with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.SATURDAY))
+    val date = weekStart.plusDays(day.toLong())
+    val list = lists.custom("schedule:$date") { p ->
+        val r = container.api.page(RowSource.Discover(MediaType.TV, ANIME_BASE + mapOf("air_date.gte" to date.toString(), "air_date.lte" to date.toString(), "sort_by" to "popularity.desc"), false), p)
+        r.copy(results = readableNames(container.api, r.results, MediaType.TV))
     }
     Column(Modifier.fillMaxSize()) {
         BackTitle("جدول الأنمي الأسبوعي") { nav.popBackStack() }
-        PosterGrid(list, onOpen = { nav.openTitle(it) }, empty = "ما فيه أنمي معروض في هذا اليوم") {
+        PosterGrid(list, onOpen = { nav.openTitle(it) }, empty = "ما فيه أنمي له حلقة في هذا اليوم", small = true) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.bleed(12.dp)) {
                     PillRow(DAYS.map { it.second }, day) { day = it }
-                    Text("حسب أيام العرض في اليابان", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                    Text("الأنمي اللي تنزل له حلقة يوم ${DAYS[day].second} ${date.dayOfMonth}/${date.monthValue}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                 }
             }
         }
@@ -1308,10 +1371,13 @@ private fun MoreScreen(nav: NavHostController) {
         if (xtream.any { it.isComplete }) add(MoreTile(WhIcons.Account, "حسابات IPTV", "xtream"))
         add(MoreTile(Icons.Filled.Search, "البحث", "search"))
         add(MoreTile(Icons.Filled.Favorite, "المفضلة", "watchlist"))
+        add(MoreTile(WhIcons.Download, "التنزيلات", "downloads"))
         add(MoreTile(WhIcons.Schedule, "سجل المشاهدة", "watch-history"))
         if (subscriptions) add(MoreTile(WhIcons.Account, "اشتراكاتي", "subscriptions"))
         add(MoreTile(Icons.Filled.Settings, "الإعدادات", "settings"))
     }
+    var showDownloads by remember { mutableStateOf(false) }
+    if (showDownloads) DownloadsPage(onClose = { showDownloads = false })
     val grid = rememberLazyGridState()
     LazyVerticalGrid(
         columns = GridCells.Adaptive(if (isTv()) 170.dp else 104.dp),
@@ -1326,7 +1392,7 @@ private fun MoreScreen(nav: NavHostController) {
             val t = tiles[i]
             Column(
                 Modifier.height(96.dp).focusFrame(RoundedCornerShape(WhDimens.rTile)).clip(RoundedCornerShape(WhDimens.rTile))
-                    .background(MaterialTheme.colorScheme.surfaceContainer).clickable { nav.navigate(t.route) }.padding(WhDimens.sm),
+                    .background(MaterialTheme.colorScheme.surfaceContainer).clickable { if (t.route == "downloads") showDownloads = true else nav.navigate(t.route) }.padding(WhDimens.sm),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {

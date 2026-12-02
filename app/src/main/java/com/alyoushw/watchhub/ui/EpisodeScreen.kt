@@ -293,10 +293,11 @@ fun EpisodeScreen(
     LazyColumn(Modifier.fillMaxSize().readableWidth(980.dp).tvScrollAssist(list), state = list, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // 1 · the episode's picture (about a third of the screen), fading into the page, with the title on it.
         item(key = "hero") {
-            Box(Modifier.fillMaxWidth().height(if (tv) 250.dp else 220.dp).clickable { play() }) {
+            val screenH = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+            Box(Modifier.fillMaxWidth().statusBarsPadding().height(if (tv) (screenH * 0.42f).coerceIn(220.dp, 340.dp) else (screenH * 0.34f).coerceIn(230.dp, 320.dp)).clickable { play() }) {
                 if (stillUrl != null) AsyncImage(model = stillUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Transparent, MaterialTheme.colorScheme.background.copy(alpha = 0.85f), MaterialTheme.colorScheme.background))))
-                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(40.dp).focusFrame(CircleShape).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = Color.White)
                     }

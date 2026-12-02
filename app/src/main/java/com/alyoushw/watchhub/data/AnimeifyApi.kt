@@ -44,6 +44,12 @@ data class AnimeifyTitle(
     val alternativeTitles: List<String> = emptyList(),
 )
 
+/** A name people can read: the Arabic one, else the English one (Animeify's main title is usually the Japanese romaji). */
+val AnimeifyTitle.displayName: String
+    get() = alternativeTitles.firstOrNull { n -> n.any { it in '\u0600'..'\u06FF' } }
+        ?: alternativeTitles.firstOrNull { n -> n != title && n.all { it.code < 0x2E80 } && n.count { it == ' ' } >= 1 && Regex("(?i)\\b(the|of|is|a|to|and|in|my|season|part)\\b").containsMatchIn(n) }
+        ?: title
+
 data class AnimeifyEpisode(val number: String, val extra: String = "")
 data class AnimeifyServer(val key: String, val label: String, val value: String)
 data class AnimeifyUpdate(val title: AnimeifyTitle, val episode: AnimeifyEpisode)

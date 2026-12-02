@@ -185,13 +185,10 @@ private fun SettingsHome(onOpen: (SettingsPage) -> Unit, onOpenHistory: () -> Un
     val apps by s.customApps.collectAsStateWithLifecycle()
     val watchNext by s.watchNext.collectAsStateWithLifecycle()
     val month = remember { container.stats.thisMonth().totalMs / 60_000 }
-    var showDownloadsPage by remember { mutableStateOf(false) }
-    if (showDownloadsPage) DownloadsPage(onClose = { showDownloadsPage = false })
 
     AccountCard { onOpen(SettingsPage.ACCOUNT) }
     SettingsGroup {
         SettingsRow("📊", "ملخص المشاهدات", if (month >= 60) "${month / 60} س ${month % 60} د هالشهر" else "$month د هالشهر", onOpenHistory)
-        SettingsRow("⬇️", "التنزيلات", "اللي يتنزّل الحين والمحمّلة") { showDownloadsPage = true }
         SettingsRow("📡", "حسابات IPTV", "${accounts.count { it.isComplete }} حسابات · المجلدات وشكل المباشر") { onOpen(SettingsPage.IPTV) }
     }
     SettingsGroup {

@@ -547,6 +547,13 @@ class TmdbApi(private val settings: SettingsStore) {
         is RowSource.Trending -> trendingPage(source.type, page)
     }
 
+    private val englishCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** A title's English name (for anime TMDB has no Arabic name for, which would otherwise show in Japanese script). */
+    suspend fun englishTitle(type: MediaType, id: Int): String? = englishCache["${type.path}:$id"] ?: runCatching {
+        get("${type.path}/$id", mapOf("language" to "en-US"), Details.serializer()).let { it.name ?: it.title }
+    }.getOrNull()?.takeIf { it.isNotBlank() }?.also { englishCache["${type.path}:$id"] = it }
+
     /** A series' status in English ("Returning Series", "Ended", …), for the poster badge. */
     suspend fun tvStatus(id: Int): String? =
         get("tv/$id", mapOf("language" to "en-US"), Details.serializer()).status

@@ -1,5 +1,7 @@
 package com.alyoushw.watchhub.ui
 
+import com.alyoushw.watchhub.data.displayName
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -243,7 +245,7 @@ fun AnimeUpdatesRow(vm: AnimeUpdatesViewModel, currentlyAiring: Boolean, onOpen:
                 MediaType.ANIME, anime.malId ?: 0, anime.malId, sourceTitle = anime,
                 initialEpisode = if (play) update.episode.number else null))
         }
-        AlertDialog(onDismissRequest = { selected = null }, title = { Text(anime.title) }, text = {
+        AlertDialog(onDismissRequest = { selected = null }, title = { Text(anime.displayName) }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (showDetails) {
                     Button(onClick = { lookupAttempt++ }, enabled = !resolving,
@@ -286,12 +288,12 @@ private fun AnimeUpdateCard(update: AnimeifyUpdate, airing: Boolean, modifier: M
         .remoteLongPress(onLongPress = onLongClick, onClick = onClick)
         .combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
-            AsyncImage(anime.poster, contentDescription = anime.title, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+            AsyncImage(anime.poster, contentDescription = anime.displayName, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))))
             Text(if (airing) "مستمر" else "الحلقة ${update.episode.number}", color = if (airing) Color.White else Color(0xFF1C1206),
                 fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
                     .background(if (airing) Color(0xFF477838) else Gold, RoundedCornerShape(7.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
-            Text(anime.title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            Text(anime.displayName, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.align(Alignment.BottomStart).padding(10.dp))
         }
         Text(if (airing) "آخر حلقة: ${update.episode.number}" else "الحلقة ${update.episode.number} · أنمي فاي",
