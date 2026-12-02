@@ -156,8 +156,9 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
             suspend fun pageOk(): Boolean {
                 val facts = runCatching { org.json.JSONObject(js(view, FACTS_SCRIPT) ?: "{}") }.getOrNull() ?: return true
                 val imdb = facts.optJSONArray("i")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
-                val ok = com.alyoushw.watchhub.data.TukTukPageCheck.accepts(query, imdb, facts.optString("t"), view.url.orEmpty(), facts.optString("h"))
-                note("check ${view.url} imdb=$imdb head=${facts.optString("h").take(80)} -> $ok")
+                val why = com.alyoushw.watchhub.data.TukTukPageCheck.reject(query, imdb, facts.optString("t"), view.url.orEmpty(), facts.optString("h"))
+                val ok = why == null
+                note("check ${view.url} imdb=$imdb head=${facts.optString("h").take(80)} -> ${if (ok) "ok" else "no: $why"}")
                 return ok
             }
             var alts: List<String> = emptyList()
