@@ -282,13 +282,17 @@ export async function probe(source: string, url: string): Promise<boolean> {
   if (p && Date.now() - p.at < 6 * 3600_000) return p.ok;
   let ok = false;
   try {
-    const r = await sfetch(source, url, { headers: { range: "bytes=0-1023", ...UA } });
+    const r = await sfetch(source, url, { headers: { range: "bytes=0-1023", "user-agent": "Mozilla/5.0" } });
     const ct = r.headers.get("content-type") || "";
-    const body = new Uint8Array(await r.arrayBuffer());
+    // Only the first bytes are read (a server that ignores the range would otherwise send the whole video).
+    const reader = r.body?.getReader();
+    const first = reader ? (await reader.read()).value ?? new Uint8Array() : new Uint8Array();
+    reader?.cancel().catch(() => {});
+    const head = new TextDecoder().decode(first.slice(0, 16));
     // MP4 has «ftyp» in its first bytes; an HLS list starts with «#EXTM3U».
-    ok = (r.status === 200 || r.status === 206) && (/video|mpegurl|octet/.test(ct)) &&
-      (new TextDecoder().decode(body.slice(0, 16)).includes("ftyp") || new TextDecoder().decode(body.slice(0, 7)) === "#EXTM3U" || body.length > 0 && /video\/mp2t/.test(ct));
-  } catch { ok = false; }
+    ok = (r.status === 200 || r.status === 206) && (head.includes("ftyp") || head.startsWith("#EXTM3U") || /video\/mp2t/.test(ct));
+    if (!ok) stat(source).lastError = `link check: HTTP ${r.status} ${ct}`.slice(0, 120);
+  } catch (e) { ok = false; stat(source).lastError = "link check: " + String(e).slice(0, 80); }
   probed.set(url, { at: Date.now(), ok });
   const s = stat(source); s.probed++; if (ok) s.probeOk++; else s.badLinks++;
   return ok;
