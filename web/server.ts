@@ -282,6 +282,7 @@ let clipsCache: { at: number; items: ClipItem[] } | null = null;
 let clipsBusy: Promise<void> | null = null;
 // The older pages (about two weeks back) change slowly: read them every 30 minutes.
 let clipsOld: { at: number; pages: string[] } | null = null;
+let koraPages: { at: number; pages: string[] } | null = null;
 
 // ---- Thmanyah's own goal clips (its official X posts, found through btolat's Saudi league video list) and its YouTube summaries.
 // Only official posts are used, shown in X's / YouTube's own player (sharing an official post is what Thmanyah's content guide
@@ -429,10 +430,15 @@ async function espnGames(league: string, day: string): Promise<{ id: string; hom
 const sameEn = (a: string, b: string) => a.length >= 3 && b.length >= 3 && (a === b || a.includes(b) || b.includes(a));
 let btCache: { at: number; items: ClipItem[] } | null = null;
 const BT_PAGES = Math.max(1, Math.min(8, Number(Deno.env.get("BTOLAT_PAGES") ?? "1")));
-async function btolatBeinItems(): Promise<ClipItem[]> {
+const btLast = new Map<string, { at: number; items: ClipItem[] }>();
+/** A league's list is read every minute while one of its matches is on or just over, else every 30 minutes (to save data). */
+async function btolatBeinItems(hotLeagues: Set<string>): Promise<ClipItem[]> {
   if (btCache && Date.now() - btCache.at < 60_000) return btCache.items;
-  const items: ClipItem[] = [];
+  const all: ClipItem[] = [];
   for (const lg of BT_LEAGUES) {
+    const last = btLast.get(lg.list);
+    if (last && !hotLeagues.has(lg.espn) && Date.now() - last.at < 30 * 60_000) { all.push(...last.items); continue; }
+    const items: ClipItem[] = [];
     // The first page (15 newest) every time; older pages only when asked (BTOLAT_PAGES, for a catch-up).
     let list = "";
     for (let pg = 1; pg <= BT_PAGES; pg++) list += await sfetch("btolat:bein", "https://www.btolat.com/league/videos/" + lg.list + (pg > 1 ? `?p=${pg}` : ""), { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
@@ -467,9 +473,10 @@ async function btolatBeinItems(): Promise<ClipItem[]> {
         home: h.ar, away: a.ar, at: tw.at, date: day, source: tw.user.toLowerCase() === "thmanyahsports" ? "thmanyah" : tw.user.toLowerCase() === "mbcaction" ? "btolat:mbc" : tw.user.toLowerCase() === "adsportstv" ? "btolat:adsports" : "btolat:bein", team, video: tw.video, nth: kind === "goal" ? goalNumber(plain) : 0,
         matchId: g.id, league: lg.espn });
     }
+    btLast.set(lg.list, { at: Date.now(), items }); all.push(...items);
   }
-  btCache = { at: Date.now(), items };
-  return items;
+  btCache = { at: Date.now(), items: all };
+  return all;
 }
 
 /** Checks a few direct video links per refresh (newest first): a dead X link is renewed from its post; else marked bad (kept). */
@@ -558,14 +565,20 @@ async function clipsList(): Promise<Response> {
   let release!: () => void; clipsBusy = new Promise<void>((r) => release = r);
   try {
     const get = (p: string) => sfetch("korascore", "https://korascore.net/videos/" + p, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 90 s)", "accept-language": "ar" } }).then((r) => r.ok ? r.text() : "").catch(() => "");
-    const koraOn = stat("korascore").enabled;
-    const fresh = koraOn ? await Promise.all(["", "page/2/", "page/3/"].map(get)) : [];
+    // Fixtures first: what is on now decides how often each list is read (data is limited on the free plan).
+    const fx = await fixtures(2).catch(() => [] as Fixture[]);
+    const hotFx = hot(fx);
+    const busy = hotFx.length > 0;
+    const hotLeagues = new Set(hotFx.map((f) => f.league));
+    const koraOn = stat("korascore").enabled && (busy || !koraPages || Date.now() - koraPages.at > 10 * 60_000);
+    const fresh = koraOn ? await Promise.all(["", "page/2/", "page/3/"].map(get)) : (koraPages?.pages ?? []);
+    if (koraOn && fresh.some((h) => h)) koraPages = { at: Date.now(), pages: fresh };
     if (koraOn) sourceStatus("korascore", fresh.some((h) => h), 0, fresh.some((h) => h) ? undefined : "no page answered");
-    if (koraOn && (!clipsOld || Date.now() - clipsOld.at > 30 * 60_000)) {
+    if (koraOn && (!clipsOld || Date.now() - clipsOld.at > 2 * 3600_000)) {
       const old = await Promise.all([4, 5, 6, 7, 8, 9].map((n) => get(`page/${n}/`)));
       if (old.some((h) => h)) clipsOld = { at: Date.now(), pages: old };
     }
-    const pages = koraOn ? [...fresh, ...(clipsOld?.pages ?? [])] : [];
+    const pages = stat("korascore").enabled ? [...fresh, ...(clipsOld?.pages ?? [])] : [];
     const seen = new Set<string>(); const items: ClipItem[] = [];
     for (const html of pages) {
       for (const m of html.matchAll(/<a class="ksl-vc" href="https:\/\/korascore\.net\/video\/([^"\/]+)\/">([\s\S]*?)<\/a>/g)) {
@@ -606,12 +619,10 @@ async function clipsList(): Promise<Response> {
     if (clipSources.korascore) clipSources.korascore.count = items.length;
     const thm = !stat("thmanyah").enabled ? [] : await thmanyahItems().then((x) => { sourceStatus("thmanyah", true, x.length); return x; }).catch((e) => { sourceStatus("thmanyah", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
     const yts = !stat("youtube:beIN SPORTS").enabled ? [] : await ytSummaryItems().catch((e) => { sourceStatus("youtube", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
-    const bts = !stat("btolat:bein").enabled ? [] : await btolatBeinItems().then((x) => { sourceStatus("btolat:bein", true, x.length); return x; }).catch((e) => { sourceStatus("btolat:bein", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    const bts = !stat("btolat:bein").enabled ? [] : await btolatBeinItems(hotLeagues).then((x) => { sourceStatus("btolat:bein", true, x.length); return x; }).catch((e) => { sourceStatus("btolat:bein", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
     // The new sources: official YouTube channels and the keyed APIs, more often while a match is on or just over.
-    const fx = await fixtures(2).catch(() => [] as Fixture[]);
-    const busy = hot(fx).length > 0;
     const extra: ClipItem[] = [];
-    for (const ch of YT_CHANNELS) extra.push(...await runSource("yt:" + ch.name, busy ? 2 * 60_000 : 8 * 60_000, () => youtubeChannel(ch, fx)));
+    for (const ch of YT_CHANNELS) extra.push(...await runSource("yt:" + ch.name, busy ? 2 * 60_000 : 20 * 60_000, () => youtubeChannel(ch, fx)));
     extra.push(...await runSource("x:beINSPORTS", busy ? 2 * 60_000 : 15 * 60_000, () => xTimeline("x:beINSPORTS", "beINSPORTS", xPost), "beIN SPORTS (X)"));
     extra.push(...await runSource("highlightly", busy ? 15 * 60_000 : 60 * 60_000, () => highlightly(fx)));
     extra.push(...await runSource("goalise", busy ? 5 * 60_000 : 30 * 60_000, () => goalise(fx)));
@@ -1119,6 +1130,8 @@ Deno.serve({ port }, (req) => {
   if (url.pathname === "/clips") return clipsList();
   if (url.pathname === "/clips/diag") return clipsDiag();
   if (url.pathname === "/clips/admin") return clipsAdmin(req, url);
+  // For an outside «keep awake» ping: a few bytes, nothing fetched.
+  if (url.pathname === "/ping") return new Response("ok", { headers: { "cache-control": "no-store" } });
   if (url.pathname === "/clips/match") return clipsForMatch(url);
   if (url.pathname.startsWith("/fouru/")) return fourU(req, url);
   if (url.pathname === "/proxy") return proxy(req, url);
