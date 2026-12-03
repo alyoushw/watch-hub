@@ -78,6 +78,11 @@ export function fixtureFor(title: string, at: number | null, fixtures: Fixture[]
   const both = near.filter((f) => mention(title, f.home) >= 0 && mention(title, f.away) >= 0);
   if (both.length === 1) return both[0];
   if (both.length > 1) return both.sort((a, b) => Math.abs((at ?? b.start) - b.start) - Math.abs((at ?? a.start) - a.start)).pop()!;
+  // A live goal post names one club only («بارنز يمنح نيوكاسل التقدم»): the one match of that club being played when it was posted.
+  if (at != null) {
+    const playing = fixtures.filter((f) => at >= f.start && at <= f.start + 3 * 3600_000 && (mention(title, f.home) >= 0 || mention(title, f.away) >= 0));
+    if (playing.length === 1) return playing[0];
+  }
   return null;
 }
 

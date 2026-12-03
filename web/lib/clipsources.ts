@@ -297,3 +297,27 @@ export async function probe(source: string, url: string): Promise<boolean> {
   const s = stat(source); s.probed++; if (ok) s.probeOk++; else s.badLinks++;
   return ok;
 }
+
+// ---------------- beIN's own X account (its public embed timeline) ----------------
+/** The latest posts of an official account, as X's own embedded timeline shows them; only posts with a video. */
+export async function xTimeline(src: string, user: string, post: (id: string) => Promise<{ user: string; text: string; at: number; video: string[] } | null>): Promise<ClipItem[]> {
+  const r = await sfetch(src, `https://syndication.twitter.com/srv/timeline-profile/screen-name/${user}`, { headers: { "user-agent": "Mozilla/5.0", "accept-language": "ar" } });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const html = await r.text();
+  const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!m) throw new Error("no timeline data");
+  const entries = JSON.parse(m[1])?.props?.pageProps?.timeline?.entries ?? [];
+  const out: ClipItem[] = [];
+  for (const e of entries) {
+    const t = e?.content?.tweet; if (!t?.id_str) continue;
+    const hasVideo = (t.extended_entities?.media || t.entities?.media || []).some((x: any) => x.type === "video");
+    if (!hasVideo) continue;
+    const p = await post(t.id_str);
+    if (!p || p.user.toLowerCase() !== user.toLowerCase() || !p.video.length) continue;
+    const title = p.text.split("\n")[0].replace(/https:\/\/t\.co\/\S+/g, "").trim();
+    const kind = kindOf(title);
+    if (kind === "other") continue;
+    out.push({ id: t.id_str, platform: "x", kind, title, thumb: null, slug: "", home: "", away: "", at: p.at, date: new Date(p.at + 3 * 3600_000).toISOString().slice(0, 10), source: src, video: p.video });
+  }
+  return out;
+}

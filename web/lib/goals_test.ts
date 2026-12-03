@@ -21,6 +21,9 @@ Deno.test("clubs sharing a city word are not mixed up", () => {
   assertEquals(fixtureFor("ملخص مباراة ريال سوسييداد وريال مدريد | الدوري الإسباني", Date.parse("2026-12-02T21:50Z"), fx)?.id, "3");
   assertEquals(fixtureFor("ملخص مباراة نيوكاسل ومانشستر يونايتد", Date.parse("2026-12-02T22:50Z"), fx)?.id, "2");
   assertEquals(mention("ليلة كروية", T("9", "Lille")), -1);
+  // one club named, posted while its match was on
+  assertEquals(fixtureFor("⚽️ هارفي بارنز يمنح نيوكاسل هدف التقدم! 🔥", Date.parse("2026-12-02T20:50Z"), fx)?.id, "2");
+  assertEquals(fixtureFor("⚽️ هارفي بارنز يمنح نيوكاسل هدف التقدم! 🔥", Date.parse("2026-12-05T20:50Z"), fx), null);
   // an old meeting of the same clubs (outside the window) is not this match
   assertEquals(fixtureFor("Man City 3-1 Leeds highlights", Date.parse("2026-10-02T22:30Z"), fx), null);
 });

@@ -249,7 +249,7 @@ async function tvDay(url: URL): Promise<Response> {
 
 // ---- Goal clips and match summaries (korascore.net's video list: beIN's own clips on X, official YouTube summaries) ----
 import { ClipItem, loadDoc, loadFile, loadRemote, mergeClips, note as storeNote, prune, remoteEnabled, saveDoc, saveFile, saveRemote, storeLog } from "./lib/clipstore.ts";
-import { allStats, disabledNames, sfetch, fixtures, goalise, highlightly, hot, probe, runSource, scorebat, setEnabled, stat, tieClips, youtubeChannel, YT_CHANNELS } from "./lib/clipsources.ts";
+import { allStats, disabledNames, sfetch, xTimeline, fixtures, goalise, highlightly, hot, probe, runSource, scorebat, setEnabled, stat, tieClips, youtubeChannel, YT_CHANNELS } from "./lib/clipsources.ts";
 import type { Fixture } from "./lib/goals.ts";
 // The keyed sources: off until their key is set on the server (Render → Environment).
 stat("btolat:mbc", "MBC Action (X)"); stat("btolat:adsports", "AD Sports (X)"); stat("highlightly", "Highlightly", "HIGHLIGHTLY_KEY"); stat("goalise", "GOALISE", "GOALISE_TOKEN"); stat("scorebat", "ScoreBat", "SCOREBAT_TOKEN");
@@ -612,6 +612,7 @@ async function clipsList(): Promise<Response> {
     const busy = hot(fx).length > 0;
     const extra: ClipItem[] = [];
     for (const ch of YT_CHANNELS) extra.push(...await runSource("yt:" + ch.name, busy ? 2 * 60_000 : 8 * 60_000, () => youtubeChannel(ch, fx)));
+    extra.push(...await runSource("x:beINSPORTS", busy ? 2 * 60_000 : 15 * 60_000, () => xTimeline("x:beINSPORTS", "beINSPORTS", xPost), "beIN SPORTS (X)"));
     extra.push(...await runSource("highlightly", busy ? 15 * 60_000 : 60 * 60_000, () => highlightly(fx)));
     extra.push(...await runSource("goalise", busy ? 5 * 60_000 : 30 * 60_000, () => goalise(fx)));
     extra.push(...await runSource("scorebat", busy ? 10 * 60_000 : 30 * 60_000, () => scorebat(fx)));
@@ -637,7 +638,7 @@ async function clipsDiag(): Promise<Response> {
   await ensureStore();
   const byKind: Record<string, number> = {};
   for (const c of clipStore.values()) byKind[c.kind + (c.source ? "/" + c.source : "")] = (byKind[c.kind + (c.source ? "/" + c.source : "")] ?? 0) + 1;
-  return new Response(JSON.stringify({ stored: clipStore.size, byKind, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, log: storeLog.slice(0, 60) }, null, 1), {
+  return new Response(JSON.stringify({ stored: clipStore.size, byKind, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, stats: allStats().map((x) => ({ name: x.name, status: x.status, requests: x.requests, lastOk: x.lastOk, lastError: x.lastError, probed: x.probed, probeOk: x.probeOk })), log: storeLog.slice(0, 60) }, null, 1), {
     headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" },
   });
 }
