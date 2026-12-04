@@ -1095,6 +1095,30 @@ async function reloginPoll(req: Request): Promise<Response> {
   }
 }
 
+// ---------- crash reports: the app sends its last crash so it can be fixed without a screenshot ----------
+// Links (which may carry an Xtream user/password) are stripped on the device before sending.
+interface CrashReport { device: string; version: string; at: number; text: string; got: number }
+const crashes: CrashReport[] = [];
+
+async function crashReport(req: Request): Promise<Response> {
+  const b = await readJson(req);
+  // Belt and braces: drop anything URL-shaped in case an old build sent one.
+  const text = String(b.text || "").replace(/https?:\/\/\S+/gi, "[link]").slice(0, 8000);
+  crashes.unshift({
+    device: String(b.device || "").slice(0, 80),
+    version: String(b.version || "").slice(0, 20),
+    at: Number(b.at) || 0,
+    text,
+    got: Date.now(),
+  });
+  if (crashes.length > 50) crashes.length = 50;
+  return json({ status: "ok" });
+}
+
+function crashList(): Response {
+  return json(crashes);
+}
+
 /** The user behind a Firebase ID token (checked by Google), or null. */
 async function uidFromIdToken(idToken: string): Promise<string | null> {
   if (!idToken) return null;
@@ -1188,6 +1212,8 @@ Deno.serve({ port }, (req) => {
   if (url.pathname === "/relogin/grant" && req.method === "POST") return reloginGrant(req);
   if (url.pathname === "/relogin/poll" && req.method === "POST") return reloginPoll(req);
   if (req.method === "OPTIONS" && url.pathname.startsWith("/relogin/")) return new Response(null, { status: 204, headers: CORS });
+  if (url.pathname === "/crash" && req.method === "POST") return crashReport(req);
+  if (url.pathname === "/crash/list") return crashList();
   if (url.pathname === "/auth/device/start" && req.method === "POST") return deviceStart();
   if (url.pathname === "/auth/device/poll" && req.method === "POST") return devicePoll(req);
   return serveDir(req, { fsRoot: PUBLIC_DIR, quiet: true });

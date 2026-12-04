@@ -125,6 +125,9 @@ class WatchHubApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Last run's crash goes to the site (once), so it can be fixed without asking for a screenshot.
+        // Any link is removed first in case it carried an Xtream user/password.
+        Thread { runCatching { uploadLastCrash() } }.start()
         com.alyoushw.watchhub.data.Net.initOfflineCache(this)
         // The clips and summaries found for matches are kept on the device from the start (before any match page opens).
         com.alyoushw.watchhub.data.MatchVideoStore.init(this)
@@ -141,15 +144,15 @@ class WatchHubApp : Application() {
                 }
             }
         }.start()
-        // A crash leaves its reason in a file; the next start shows it (see CrashNotice).
+        // A crash leaves its reason in a file; the next start shows it (see CrashNotice) and sends it.
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            runCatching {
-                File(filesDir, CRASH_FILE).writeText(
-                    "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}\n" +
-                        error.stackTraceToString().take(6000),
-                )
-            }
+            val stamp = System.currentTimeMillis()
+            val text = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}\n" +
+                error.stackTraceToString().take(6000)
+            runCatching { File(filesDir, CRASH_FILE).writeText(text) }
+            // Send it right away too (short timeout), so a crash at startup still reaches the site.
+            runCatching { postCrash(text, stamp, 5_000) }
             previous?.uncaughtException(thread, error)
         }
         com.alyoushw.watchhub.data.FourU.initialize(this)
@@ -162,5 +165,38 @@ class WatchHubApp : Application() {
         runCatching { com.alyoushw.watchhub.data.NewEpisodesWorker.schedule(this) }
         runCatching { com.alyoushw.watchhub.data.AdminReportsWorker.schedule(this) }
         runCatching { com.alyoushw.watchhub.data.MatchReminders.schedule(this) }
+    }
+
+    /** On the next start, sends last_crash.txt to the site if it wasn't sent yet. */
+    private fun uploadLastCrash() {
+        val f = File(filesDir, CRASH_FILE)
+        if (!f.exists()) return
+        if (getSharedPreferences("settings", MODE_PRIVATE).getLong("crashSentAt", 0L) == f.lastModified()) return
+        postCrash(f.readText(), f.lastModified(), 15_000)
+    }
+
+    /** Posts a crash report to the site once per [stamp]; strips any link (it may carry an Xtream user/password). */
+    private fun postCrash(text: String, stamp: Long, timeoutMs: Int) {
+        val sp = getSharedPreferences("settings", MODE_PRIVATE)
+        if (sp.getLong("crashSentAt", 0L) == stamp) return
+        val safe = text.replace(Regex("https?://\\S+", RegexOption.IGNORE_CASE), "[link]").take(8000)
+        val base = (sp.getString("web_url", null)?.takeIf { it.isNotBlank() }
+            ?: "https://watch-hub-ddfg.onrender.com").trimEnd('/')
+        val body = org.json.JSONObject()
+            .put("device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}")
+            .put("version", com.alyoushw.watchhub.BuildConfig.VERSION_NAME)
+            .put("at", stamp)
+            .put("text", safe)
+            .toString()
+        val conn = (java.net.URL("$base/crash").openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"; doOutput = true; connectTimeout = timeoutMs; readTimeout = timeoutMs
+            setRequestProperty("content-type", "application/json")
+        }
+        try {
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            if (conn.responseCode in 200..299) sp.edit().putLong("crashSentAt", stamp).apply()
+        } finally {
+            conn.disconnect()
+        }
     }
 }
