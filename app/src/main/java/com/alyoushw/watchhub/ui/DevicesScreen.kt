@@ -58,9 +58,9 @@ fun DevicesScreen() {
             item { Text("سجّل دخولك من الإعدادات عشان تشوف أجهزتك.") }
             return@LazyColumn
         }
-        item { Text("كل الأجهزة اللي سبق سجّلت دخولك فيها بحسابك. تقدر تطلّع أي جهاز، تغيّر اسم جهازك، أو تحذف جهاز قديم من القائمة.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { Text("كل الأجهزة اللي سبق سجّلت دخولك فيها بحسابك. الجهاز اللي طلع (خرج) تقدر ترجّعه لحسابك بضغطة «تسجيل دخول» من هنا، بدون ما تمسك ذاك الجهاز.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         item {
-            OutlinedButton(onClick = { howTo = true }, modifier = Modifier.focusFrame()) { Text("➕ سجّل دخول جهاز جديد بالمسح") }
+            OutlinedButton(onClick = { howTo = true }, modifier = Modifier.focusFrame()) { Text("➕ أضف جهاز جديد بالمسح") }
         }
         message?.let { m -> item { Text(m, color = Gold) } }
         if (devices.isEmpty()) item { Text("ما فيه أجهزة ظاهرة بعد. الأجهزة تظهر هنا بعد ما تفتح عليها آخر نسخة من التطبيق.") }
@@ -80,7 +80,20 @@ fun DevicesScreen() {
                 }
                 if (d.mine) OutlinedButton(onClick = { renaming = d }, modifier = Modifier.focusFrame()) { Text("اسم الجهاز") }
                 when {
-                    d.signedOut && !d.mine -> OutlinedButton(onClick = { removing = d }, modifier = Modifier.focusFrame()) { Text("حذف") }
+                    d.signedOut && !d.mine -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    message = runCatching { cloud.reloginDevice(d) }.fold(
+                                        { "أرسلنا طلب الدخول لـ ${d.name}. بيدخل حسابك أول ما يفتح التطبيق على ذاك الجهاز ويكون متصل بالنت." },
+                                        { "ما قدرنا: ${it.message?.take(80)}" },
+                                    )
+                                }
+                            },
+                            modifier = Modifier.focusFrame(),
+                        ) { Text("تسجيل دخول") }
+                        OutlinedButton(onClick = { removing = d }, modifier = Modifier.focusFrame()) { Text("حذف") }
+                    }
                     else -> OutlinedButton(onClick = { confirm = d }, modifier = Modifier.focusFrame()) { Text("تسجيل خروج") }
                 }
             }

@@ -135,6 +135,7 @@ class CloudSync(
         settings.onKoraChanged = { pushKora() }
         settings.onMatchPrefsChanged = { pushMatchPrefs() }
         config?.let { connect(it) }
+        startReloginWatch()
         // Refresh the settings in the background (they rarely change; the cached copy works offline).
         scope.launch { refreshConfig() }
     }
@@ -519,6 +520,36 @@ class CloudSync(
                 "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME, "signedOut" to false),
             SetOptions.merge(),
         ).addOnFailureListener { Log.w(TAG, "device push failed", it) }
+        // Once this device has signed in, it may be signed back in remotely from «أجهزتي».
+        prefs.edit().putBoolean(KEY_RELOGIN, true).apply()
+    }
+
+    /** Phone: signs a past (signed-out) device back into this account remotely — no QR on it. */
+    suspend fun reloginDevice(d: Device) {
+        val user = auth?.currentUser ?: throw CloudException("سجّل دخولك في هذا الجوال أول")
+        val idToken = user.getIdToken(false).await().token ?: throw CloudException("ما قدرنا نتأكد من حسابك")
+        val body = postJson("/relogin/grant", """{"idToken":"$idToken","deviceId":"${d.id}"}""")
+        val status = (parseObject(body)?.get("status") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        if (status != "ok") throw CloudException(
+            if (status == "not_configured") "الدخول عن بُعد غير مفعّل في موقعك (FIREBASE_SERVICE_ACCOUNT)"
+            else "ما قدرنا نرسل الطلب، جرّب مرة ثانية",
+        )
+    }
+
+    /** This device keeps asking whether the owner pressed «تسجيل دخول» for it, and signs back in when they did. */
+    private var reloginJob: Job? = null
+    private fun startReloginWatch() {
+        if (reloginJob?.isActive == true) return
+        reloginJob = scope.launch {
+            while (true) {
+                delay(15_000)
+                val a = auth ?: continue
+                if (a.currentUser != null || !prefs.getBoolean(KEY_RELOGIN, false) || config?.usable != true) continue
+                val body = runCatching { postJson("/relogin/poll", """{"deviceId":"$myDeviceId"}""") }.getOrNull() ?: continue
+                val token = (parseObject(body)?.get("token") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: continue
+                runCatching { a.signInWithCustomToken(token).await() }.onFailure { Log.w(TAG, "remote re-login failed", it) }
+            }
+        }
     }
 
     /** Ends [d]'s session: it signs out by itself as soon as it is online (this device: right now). */
@@ -1148,6 +1179,7 @@ class CloudSync(
         const val KEY_DEVICE_ID = "deviceId"
         const val KEY_DEVICE_NAME = "deviceName"
         const val KEY_SIGNIN_AT = "signedInAt"
+        const val KEY_RELOGIN = "reloginArmed"
         const val GUEST = "guest"
         const val PROGRESS_EVERY_MS = 10_000L
     }

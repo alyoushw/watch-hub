@@ -1056,6 +1056,45 @@ async function pairApprove(req: Request): Promise<Response> {
   return json({ status: "approved" });
 }
 
+// ---------- remote re-login: sign a past device back in from the phone (no QR on it) ----------
+//
+// Phone:  POST /relogin/grant {idToken, deviceId}   → {status: ok|unauthorized|not_configured}
+// Device: POST /relogin/poll  {deviceId}            → {token} once, else {status: none}
+// The signed-out device keeps asking by its own deviceId; the owner (proven by idToken) grants
+// a one-time Firebase custom token for that deviceId, which the device redeems to sign back in.
+
+const relogins = new Map<string, { uid: string; created: number }>();
+
+async function reloginGrant(req: Request): Promise<Response> {
+  if (!pairingReady()) return json({ status: "not_configured" }, 501);
+  for (const [k, g] of relogins) if (Date.now() - g.created > PAIR_TTL_MS) relogins.delete(k);
+  const body = await readJson(req);
+  const deviceId = String(body.deviceId || "").slice(0, 80);
+  if (!deviceId) return json({ status: "bad_request" }, 400);
+  const uid = await uidFromIdToken(String(body.idToken || ""));
+  if (!uid) return json({ status: "unauthorized" }, 401);
+  relogins.set(deviceId, { uid, created: Date.now() });
+  return json({ status: "ok" });
+}
+
+async function reloginPoll(req: Request): Promise<Response> {
+  const body = await readJson(req);
+  const deviceId = String(body.deviceId || "");
+  const g = relogins.get(deviceId);
+  if (!g) return json({ status: "none" });
+  if (Date.now() - g.created > PAIR_TTL_MS) {
+    relogins.delete(deviceId);
+    return json({ status: "none" });
+  }
+  relogins.delete(deviceId); // used once
+  try {
+    return json({ token: await customToken(g.uid) });
+  } catch (e) {
+    console.error("relogin token failed", e);
+    return json({ status: "error" }, 500);
+  }
+}
+
 /** The user behind a Firebase ID token (checked by Google), or null. */
 async function uidFromIdToken(idToken: string): Promise<string | null> {
   if (!idToken) return null;
@@ -1146,6 +1185,9 @@ Deno.serve({ port }, (req) => {
   if (url.pathname === "/pair/info") return pairInfo(url);
   if (url.pathname === "/pair/approve" && req.method === "POST") return pairApprove(req);
   if (req.method === "OPTIONS" && url.pathname.startsWith("/pair/")) return new Response(null, { status: 204, headers: CORS });
+  if (url.pathname === "/relogin/grant" && req.method === "POST") return reloginGrant(req);
+  if (url.pathname === "/relogin/poll" && req.method === "POST") return reloginPoll(req);
+  if (req.method === "OPTIONS" && url.pathname.startsWith("/relogin/")) return new Response(null, { status: 204, headers: CORS });
   if (url.pathname === "/auth/device/start" && req.method === "POST") return deviceStart();
   if (url.pathname === "/auth/device/poll" && req.method === "POST") return devicePoll(req);
   return serveDir(req, { fsRoot: PUBLIC_DIR, quiet: true });
