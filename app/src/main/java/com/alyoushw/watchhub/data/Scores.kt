@@ -220,7 +220,7 @@ object ScoresApi {
         val live = list.any { it.state == "in" || kotlin.math.abs(it.startMs - now) < 3 * 3600_000L }
         // A month that is already over never changes again: keep it for hours.
         val over = month < LocalDate.now().format(ym)
-        boards[key] = Board(now, if (live) 60_000L else if (over) 12 * 3600_000L else 15 * 60_000L, list)
+        boards[key] = Board(now, if (live) 25_000L else if (over) 12 * 3600_000L else 15 * 60_000L, list)
         return list
     }
 

@@ -77,11 +77,14 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
     // themselves: a page opened before the start does not stay at «VS 00:00:00».
     var m by remember(m0.id) { mutableStateOf(m0) }
     LaunchedEffect(m0.id) {
+        var first = true
         while (true) {
             val now0 = System.currentTimeMillis()
             val soon = m.state == "in" || (m.state == "pre" && m.startMs - now0 < 10 * 60_000L)
-            if (!soon && m.state == "post") break
-            kotlinx.coroutines.delay(if (soon) 30_000L else 60_000L)
+            // Asked at once on opening (the list that opened it may be minutes old), then every 30 s while on.
+            if (!first && !soon && m.state == "post") break
+            if (!first) kotlinx.coroutines.delay(if (soon) 30_000L else 60_000L)
+            first = false
             runCatching { ScoresApi.matchById(m.leagueSlug, m.id) }.getOrNull()?.let { fresh -> m = fresh.copy(home = m.home, away = m.away, homeLogo = fresh.homeLogo ?: m.homeLogo, awayLogo = fresh.awayLogo ?: m.awayLogo) }
         }
     }

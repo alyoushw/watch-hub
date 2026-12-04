@@ -682,9 +682,18 @@ private fun MatchesStrip(nav: NavHostController) {
     val favTeams by container.settings.matchTeams.collectAsStateWithLifecycle()
     LaunchedEffect(favLeagues, favTeams) {
         if (favLeagues.isEmpty() && favTeams.isEmpty()) return@LaunchedEffect
-        if (MatchesMemo.list.isNullOrEmpty()) {
+        // Read again while the home page is open: every 30 s while a match is on or about to start (score, minute,
+        // kick-off), otherwise every 5 minutes. Before, it was read once and kept showing an old score.
+        while (true) {
             runCatching { ScoresApi.fetchMonths(2, ScoresApi.relevant(favLeagues, favTeams)) }.getOrNull()
-                ?.takeIf { it.isNotEmpty() }?.let { list -> if (MatchesMemo.list.isNullOrEmpty()) MatchesMemo.list = list.sortedBy { it.startMs } }
+                ?.takeIf { it.isNotEmpty() }?.let { list ->
+                    val byId = MatchesMemo.list.orEmpty().associateBy { it.id }.toMutableMap()
+                    list.forEach { byId[it.id] = it }
+                    MatchesMemo.list = byId.values.sortedBy { it.startMs }
+                }
+            val t = System.currentTimeMillis()
+            val hot = MatchesMemo.list.orEmpty().any { it.state == "in" || (it.state == "pre" && it.startMs - t < 15 * 60_000L && t - it.startMs < 3 * 3600_000L) }
+            kotlinx.coroutines.delay(if (hot) 30_000L else 5 * 60_000L)
         }
     }
     val favIds = remember(favTeams) { favTeams.map { it.substringAfter(':') }.toSet() }
