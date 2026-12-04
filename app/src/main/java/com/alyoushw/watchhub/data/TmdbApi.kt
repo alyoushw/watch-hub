@@ -316,6 +316,7 @@ data class Details(
 class TmdbApi(private val settings: SettingsStore) {
     private val client = OkHttpClient.Builder()
         .callTimeout(20, TimeUnit.SECONDS)
+        .offlineFallback()
         .build()
 
     private val json = Json {

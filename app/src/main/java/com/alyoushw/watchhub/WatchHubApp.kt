@@ -123,6 +123,7 @@ class WatchHubApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.alyoushw.watchhub.data.Net.initOfflineCache(this)
         // The clips and summaries found for matches are kept on the device from the start (before any match page opens).
         com.alyoushw.watchhub.data.MatchVideoStore.init(this)
         com.alyoushw.watchhub.data.ArabicTranslator.init(this)

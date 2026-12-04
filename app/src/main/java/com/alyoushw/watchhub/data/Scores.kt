@@ -175,7 +175,7 @@ object ScoresApi {
     val leagueLogos = ConcurrentHashMap<String, String>()
 
     private const val BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
-    private val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).offlineFallback().build()
     private val ymd = DateTimeFormatter.ofPattern("yyyyMMdd")
     private val ym = DateTimeFormatter.ofPattern("yyyyMM")
 

@@ -144,7 +144,7 @@ data class JReviews(val data: List<JReview> = emptyList())
  * Jikan allows about 3 requests a second, so calls are spaced out and retried on 429.
  */
 class JikanApi {
-    private val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).offlineFallback().build()
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
