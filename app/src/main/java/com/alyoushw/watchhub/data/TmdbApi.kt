@@ -440,6 +440,12 @@ class TmdbApi(private val settings: SettingsStore) {
             Details.serializer(),
         )
 
+    private val briefCache = java.util.concurrent.ConcurrentHashMap<String, Details>()
+
+    /** The plain details only (seasons, episode count, status, last episode): quick, for checking rows and filters. */
+    suspend fun brief(type: MediaType, id: Int): Details = briefCache["${type.path}:$id"]
+        ?: get("${type.path}/$id", mapOf("language" to "ar"), Details.serializer()).also { briefCache["${type.path}:$id"] = it }
+
     /** Each episode of one season with its air date (empty if the season cannot be read). */
     suspend fun seasonEpisodes(id: Int, seasonNumber: Int): List<AiredEpisodeDto> {
         val ar = runCatching {

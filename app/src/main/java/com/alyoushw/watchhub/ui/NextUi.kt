@@ -779,45 +779,439 @@ private fun regions(type: MediaType): List<Region> = buildList {
 
 private val SORTS = listOf("الأشهر", "الأحدث", "الأعلى تقييماً")
 
+// ───────────────────────────── films & series ─────────────────────────────
+
+/** One choice of a filter: its name and the TMDB conditions it adds (keywords and services are looked up by name; [seasons] is checked title by title). */
+private data class FOpt(val label: String, val p: Map<String, String> = emptyMap(), val kw: List<String> = emptyList(),
+    val providers: List<String> = emptyList(), val seasons: IntRange? = null)
+
+/** A filter of the films / series page; option 0 is always «الكل». */
+private data class CatFilter(val key: String, val label: String, val options: List<FOpt>)
+
+private const val GULF = "SA|KW|AE|QA|BH|OM"
+
+private fun countryOptions(): List<FOpt> = listOf(
+    FOpt("الكل"), FOpt("سعودي", mapOf("with_origin_country" to "SA")), FOpt("خليجي", mapOf("with_origin_country" to GULF)),
+    FOpt("مصري", mapOf("with_origin_country" to "EG")), FOpt("شامي", mapOf("with_origin_country" to "SY|LB|JO|PS")),
+    FOpt("مغاربي", mapOf("with_origin_country" to "MA|DZ|TN")), FOpt("كل العربي", mapOf("with_original_language" to "ar")),
+    FOpt("تركي", mapOf("with_original_language" to "tr")), FOpt("كوري", mapOf("with_original_language" to "ko")),
+    FOpt("أجنبي (إنجليزي)", mapOf("with_original_language" to "en")), FOpt("أمريكي", mapOf("with_origin_country" to "US")),
+    FOpt("بريطاني", mapOf("with_origin_country" to "GB")), FOpt("هندي", mapOf("with_original_language" to "hi")),
+    FOpt("ياباني", mapOf("with_original_language" to "ja", "without_genres" to "16")), FOpt("إسباني", mapOf("with_original_language" to "es")),
+    FOpt("فرنسي", mapOf("with_original_language" to "fr")), FOpt("صيني", mapOf("with_original_language" to "zh")),
+)
+
+private fun providerOptions(): List<FOpt> = listOf(
+    FOpt("الكل"), FOpt("نتفليكس", providers = listOf("Netflix")), FOpt("شاهد", providers = listOf("Shahid")),
+    FOpt("Apple TV+", providers = listOf("Apple TV Plus", "Apple TV+")), FOpt("أمازون برايم", providers = listOf("Amazon Prime Video")),
+    FOpt("ديزني+", providers = listOf("Disney Plus")), FOpt("OSN+", providers = listOf("OSN")), FOpt("HBO Max", providers = listOf("HBO Max", "Max")),
+    FOpt("StarzPlay", providers = listOf("Starz")), FOpt("TOD", providers = listOf("TOD")), FOpt("يانغو بلاي", providers = listOf("Yango")),
+    FOpt("كرانشي رول", providers = listOf("Crunchyroll")), FOpt("يوتيوب", providers = listOf("YouTube")),
+)
+
+private fun catFilters(type: MediaType): List<CatFilter> {
+    val tv = type == MediaType.TV
+    val today = LocalDate.now()
+    val d = if (tv) "first_air_date" else "primary_release_date"
+    fun range(from: String?, to: String?) = buildMap { from?.let { put("$d.gte", it) }; to?.let { put("$d.lte", it) } }
+    fun since(days: Long) = range(today.minusDays(days).toString(), today.toString())
+    val y = today.year
+    return buildList {
+        if (tv) add(CatFilter("status", "الحالة", listOf(FOpt("الكل"),
+            FOpt("مستمر", mapOf("with_status" to "0|2")), FOpt("مكتمل", mapOf("with_status" to "3")),
+            FOpt("قريباً", mapOf("first_air_date.gte" to today.plusDays(1).toString())), FOpt("ملغي", mapOf("with_status" to "4")))))
+        else add(CatFilter("where", "وين ينعرض", listOf(FOpt("الكل"),
+            FOpt("في السينما الحين", mapOf("region" to "SA", "with_release_type" to "3|2", "release_date.gte" to today.minusDays(45).toString(), "release_date.lte" to today.toString())),
+            FOpt("على المنصات", mapOf("watch_region" to "SA", "with_watch_monetization_types" to "flatrate|free|ads")),
+            FOpt("قريباً", mapOf("primary_release_date.gte" to today.plusDays(1).toString())))))
+        add(CatFilter("new", "نزل حديثاً", buildList {
+            add(FOpt("الكل"))
+            if (tv) add(FOpt("نزلت له حلقة هالأسبوع", mapOf("air_date.gte" to today.minusDays(7).toString(), "air_date.lte" to today.toString())))
+            add(FOpt("آخر أسبوع", since(7))); add(FOpt("آخر شهر", since(30))); add(FOpt("آخر 3 شهور", since(91)))
+            add(FOpt("آخر 6 شهور", since(182))); add(FOpt("هالسنة", range("$y-01-01", today.toString())))
+        }))
+        add(CatFilter("sort", "الترتيب", listOf(
+            FOpt("الأشهر", mapOf("sort_by" to "popularity.desc")),
+            FOpt("الأحدث", mapOf("sort_by" to "$d.desc", "$d.lte" to today.toString(), "vote_count.gte" to "3")),
+            FOpt("الأعلى تقييماً", mapOf("sort_by" to "vote_average.desc", "vote_count.gte" to if (tv) "60" else "150")),
+            FOpt("الأكثر تصويتاً", mapOf("sort_by" to "vote_count.desc")),
+            FOpt("أبجدي", mapOf("sort_by" to if (tv) "name.asc" else "title.asc", "vote_count.gte" to "10")),
+        )))
+        add(CatFilter("country", "البلد", countryOptions()))
+        add(CatFilter("provider", "المنصة", providerOptions()))
+        add(CatFilter("mood", "المزاج", listOf(FOpt("الكل"),
+            FOpt("يضحّك", mapOf("with_genres" to "35")),
+            FOpt("يحبس الأنفاس", mapOf("with_genres" to if (tv) "80|9648" else "53")),
+            FOpt("يخوّف", if (tv) emptyMap() else mapOf("with_genres" to "27"), kw = if (tv) listOf("horror") else emptyList()),
+            FOpt("رومانسي", if (tv) emptyMap() else mapOf("with_genres" to "10749"), kw = if (tv) listOf("romance") else emptyList()),
+            FOpt("يحمّس", mapOf("with_genres" to if (tv) "10759" else "28")),
+            FOpt("مؤثّر", mapOf("with_genres" to "18", "vote_average.gte" to "7.5", "vote_count.gte" to "100")),
+            FOpt("ألغاز تفكّر فيها", mapOf("with_genres" to "9648")),
+            FOpt("قصة حقيقية", kw = listOf("based on true story")),
+            FOpt("مقتبس من رواية", kw = listOf("based on novel or book")),
+            FOpt("خفيف للعائلة", mapOf("with_genres" to "10751")),
+        )))
+        add(CatFilter("rating", "التقييم", listOf(FOpt("الكل")) + listOf(6, 7, 8, 9).map { FOpt("فوق $it", mapOf("vote_average.gte" to "$it", "vote_count.gte" to "50")) }))
+        add(CatFilter("year", "السنة", listOf(FOpt("الكل"),
+            FOpt("هالسنة", range("$y-01-01", today.toString())), FOpt("السنة اللي فاتت", range("${y - 1}-01-01", "${y - 1}-12-31")),
+            FOpt("آخر 5 سنين", range("${y - 4}-01-01", today.toString())), FOpt("العشرينات (2020+)", range("2020-01-01", today.toString())),
+            FOpt("العشر الأولى (2010–2019)", range("2010-01-01", "2019-12-31")), FOpt("الألفينات (2000–2009)", range("2000-01-01", "2009-12-31")),
+            FOpt("التسعينات", range("1990-01-01", "1999-12-31")), FOpt("الثمانينات", range("1980-01-01", "1989-12-31")), FOpt("أقدم", range(null, "1979-12-31")),
+        ) + (y downTo 1970).map { FOpt("$it", range("$it-01-01", "$it-12-31")) }))
+        if (tv) {
+            add(CatFilter("kind", "نوع المسلسل", listOf(FOpt("الكل"), FOpt("مسلسل", mapOf("with_type" to "4")), FOpt("قصير (ميني)", mapOf("with_type" to "2")),
+                FOpt("وثائقي", mapOf("with_type" to "0")), FOpt("واقع", mapOf("with_type" to "3")), FOpt("حواري", mapOf("with_type" to "5")))))
+            add(CatFilter("length", "مدة الحلقة", listOf(FOpt("الكل"), FOpt("قصيرة (أقل من 30 د)", mapOf("with_runtime.lte" to "30")),
+                FOpt("عادية (30–60 د)", mapOf("with_runtime.gte" to "30", "with_runtime.lte" to "60")), FOpt("طويلة (أكثر من ساعة)", mapOf("with_runtime.gte" to "60")))))
+            add(CatFilter("seasons", "عدد المواسم", listOf(FOpt("الكل"), FOpt("موسم واحد", seasons = 1..1), FOpt("2–3 مواسم", seasons = 2..3), FOpt("أكثر من 3", seasons = 4..999))))
+        } else {
+            add(CatFilter("length", "المدة", listOf(FOpt("الكل"), FOpt("أقل من 90 دقيقة", mapOf("with_runtime.lte" to "90")),
+                FOpt("90 دقيقة إلى ساعتين", mapOf("with_runtime.gte" to "90", "with_runtime.lte" to "120")), FOpt("أكثر من ساعتين", mapOf("with_runtime.gte" to "120")))))
+            add(CatFilter("age", "العمر", listOf(FOpt("الكل"), FOpt("لكل العائلة", mapOf("certification_country" to "US", "certification" to "G|PG")),
+                FOpt("فوق 13", mapOf("certification_country" to "US", "certification" to "PG-13")), FOpt("فوق 18", mapOf("certification_country" to "US", "certification" to "R|NC-17")))))
+            add(CatFilter("saga", "السلاسل", listOf(FOpt("الكل"), FOpt("أفلام لها أجزاء", kw = listOf("sequel")))))
+        }
+    }
+}
+
+private val providerMemo = java.util.concurrent.ConcurrentHashMap<String, List<com.alyoushw.watchhub.data.ProviderDto>>()
+
+/** The ids of the streaming services in Saudi Arabia whose name starts with one of [names] («0» when none: no titles, never a wrong service). */
+private suspend fun providerIds(api: com.alyoushw.watchhub.data.TmdbApi, type: MediaType, names: List<String>): String {
+    val all = providerMemo[type.path] ?: runCatching { api.regionProviders(type) }.getOrDefault(emptyList()).also { if (it.isNotEmpty()) providerMemo[type.path] = it }
+    val ids = all.filter { p -> names.any { n -> p.name.equals(n, true) || p.name.startsWith("$n ", true) || p.name.startsWith(n, true) && n.length > 3 } }.map { it.id }.distinct()
+    return ids.joinToString("|").ifEmpty { "0" }
+}
+
+private val AND_KEYS = setOf("with_genres", "with_keywords")
+
+private fun MutableMap<String, String>.addAll(p: Map<String, String>) {
+    p.forEach { (k, v) -> this[k] = if (k in AND_KEYS && this[k] != null) this[k] + "," + v else v }
+}
+
+/** The genre filter's choices for films or series (several can be picked: all of them must match). */
+private fun catGenres(type: MediaType) = Genres.all.filter { (if (type == MediaType.TV) it.tv else it.movie) != null || it.keyword != null }
+
+/** «k=v;k=v» ⇄ map: the chosen filters, kept across screens and rotation. */
+private fun parseSel(s: String): Map<String, String> = s.split(';').mapNotNull { it.split('=', limit = 2).takeIf { p -> p.size == 2 && p[1].isNotEmpty() }?.let { p -> p[0] to p[1] } }.toMap()
+private fun encodeSel(m: Map<String, String>) = m.entries.sortedBy { it.key }.joinToString(";") { "${it.key}=${it.value}" }
+
+/** The TMDB conditions of the chosen filters, and the season count to check title by title. */
+private suspend fun catQuery(api: com.alyoushw.watchhub.data.TmdbApi, type: MediaType, sel: Map<String, String>): Pair<Map<String, String>, IntRange?> {
+    val p = HashMap<String, String>()
+    if (type == MediaType.TV && sel["country"] == null) p["without_genres"] = "16"
+    var seasons: IntRange? = null
+    for (f in catFilters(type)) {
+        val o = sel[f.key]?.toIntOrNull()?.let { f.options.getOrNull(it) } ?: continue
+        if (f.key == "sort") continue
+        p.addAll(o.p)
+        o.kw.forEach { term -> runCatching { api.keywordIds(term) }.getOrDefault(emptyList()).takeIf { it.isNotEmpty() }?.let { p.addAll(mapOf("with_keywords" to it.joinToString("|"))) } }
+        if (o.providers.isNotEmpty()) { p["with_watch_providers"] = providerIds(api, type, o.providers); p["watch_region"] = "SA" }
+        o.seasons?.let { seasons = it }
+    }
+    sel["genre"]?.split(',')?.mapNotNull { it.toIntOrNull() }?.mapNotNull { catGenres(type).getOrNull(it) }?.forEach { g ->
+        val id = if (type == MediaType.TV) g.tv else g.movie
+        if (id != null) p.addAll(mapOf("with_genres" to "$id"))
+        else g.keyword?.let { term -> runCatching { api.keywordIds(term) }.getOrDefault(emptyList()).takeIf { it.isNotEmpty() }?.let { p.addAll(mapOf("with_keywords" to it.joinToString("|"))) } }
+    }
+    // The order: the one chosen; «نزل حديثاً» alone means newest first.
+    val sortF = catFilters(type).first { it.key == "sort" }
+    val sort = sel["sort"]?.toIntOrNull() ?: if (sel["new"] != null) 1 else 0
+    sortF.options.getOrNull(sort)?.p?.forEach { (k, v) ->
+        if (k == "vote_count.gte" || k.endsWith(".lte")) { if (k !in p) p[k] = v } else { p[k] = v }
+    }
+    return p to seasons
+}
+
+/** The films / series page: a banner, quick chips, many filters, and (with no filter) its curated rows. */
 @Composable
 private fun CatalogScreen(type: MediaType, nav: NavHostController) {
+    val container = appContainer()
     val lists = pagedLists()
-    val regionList = remember(type) { regions(type) }
-    var region by rememberSaveable { mutableIntStateOf(0) }
-    var sort by rememberSaveable { mutableIntStateOf(0) }
-    var genre by rememberSaveable { mutableIntStateOf(-1) }
-    var year by rememberSaveable { mutableIntStateOf(-1) }
+    val tv = type == MediaType.TV
+    val rowsVm: CatalogRowsViewModel = viewModel(key = "catalog-${type.path}") { CatalogRowsViewModel(container, type) }
+    LaunchedEffect(Unit) { rowsVm.load() }
+    val filters = remember(type) { catFilters(type) }
+    val genres = remember(type) { catGenres(type) }
+    var selText by rememberSaveable(type) { mutableStateOf("") }
+    val sel = remember(selText) { parseSel(selText) }
+    fun put(k: String, v: String?) { selText = encodeSel(if (v == null) sel - k else sel + (k to v)) }
     var dialog by remember { mutableStateOf<String?>(null) }
-    val genres = remember(type) { Genres.forType(type) }
-    val thisYear = LocalDate.now().year
-    val years = remember { (thisYear downTo 1970).toList() }
-    val source = remember(region, sort, genre, year) {
-        val p = HashMap(regionList[region].params)
-        genres.getOrNull(genre)?.let { g ->
-            val id = if (type == MediaType.TV) g.tv else g.movie
-            p["with_genres"] = listOfNotNull(p["with_genres"], id?.toString()).joinToString(",")
+    fun idx(key: String, label: String) = filters.first { it.key == key }.options.indexOfFirst { it.label == label }.toString()
+    fun genreIdx(key: String) = genres.indexOfFirst { it.key == key }.toString()
+    // Quick chips: one tap sets a filter (tapped again: removed).
+    val quick: List<Pair<String, Pair<String, String>?>> = if (tv) listOf(
+        "الكل" to null, "الأحدث" to ("sort" to idx("sort", "الأحدث")), "مستمر" to ("status" to idx("status", "مستمر")), "مكتمل" to ("status" to idx("status", "مكتمل")),
+        "خليجي" to ("country" to idx("country", "خليجي")), "سعودي" to ("country" to idx("country", "سعودي")), "مصري" to ("country" to idx("country", "مصري")),
+        "شامي" to ("country" to idx("country", "شامي")), "تركي" to ("country" to idx("country", "تركي")), "كوري" to ("country" to idx("country", "كوري")),
+        "أجنبي" to ("country" to idx("country", "أجنبي (إنجليزي)")), "هندي" to ("country" to idx("country", "هندي")),
+    ) else listOf(
+        "الكل" to null, "الأحدث" to ("sort" to idx("sort", "الأحدث")), "في السينما" to ("where" to idx("where", "في السينما الحين")),
+        "عربي" to ("country" to idx("country", "كل العربي")), "سعودي" to ("country" to idx("country", "سعودي")), "مصري" to ("country" to idx("country", "مصري")),
+        "أجنبي" to ("country" to idx("country", "أجنبي (إنجليزي)")), "كوميدي" to ("genre" to genreIdx("comedy")), "أكشن" to ("genre" to genreIdx("action")),
+        "رعب" to ("genre" to genreIdx("horror")), "عائلي" to ("genre" to genreIdx("family")), "هندي" to ("country" to idx("country", "هندي")),
+    )
+    val filtered = sel.isNotEmpty()
+    val list = if (filtered) lists.custom("catalog:${type.path}:$selText") { page ->
+        val (params, seasons) = catQuery(container.api, type, sel)
+        val r = container.api.page(RowSource.Discover(type, params, false), page)
+        if (seasons == null) r else {
+            val gate = kotlinx.coroutines.sync.Semaphore(6)
+            r.copy(results = kotlinx.coroutines.coroutineScope {
+                r.results.map { x -> async { gate.withPermit { x.takeIf { runCatching { container.api.brief(type, x.id).numberOfSeasons }.getOrNull()?.let { it in seasons } == true } } } }.awaitAll().filterNotNull()
+            })
         }
-        years.getOrNull(year)?.let { y -> if (type == MediaType.MOVIE) p["primary_release_year"] = "$y" else p["first_air_date_year"] = "$y" }
-        RowSource.Discover(type, p + LinkSources.sortParams(type, sort), streamableOnly = false)
+    } else null
+    dialog?.let { key ->
+        if (key == "genre") {
+            val chosen = sel["genre"]?.split(',')?.mapNotNull { it.toIntOrNull() }?.toSet().orEmpty()
+            MultiFilterSheet("النوع (تقدر تختار أكثر من نوع)", genres.map { it.label }, chosen, { put("genre", it.sorted().joinToString(",").ifEmpty { null }) }) { dialog = null }
+        } else filters.firstOrNull { it.key == key }?.let { f ->
+            FilterSheet(f.label, f.options.map { it.label }, sel[f.key]?.toIntOrNull() ?: if (f.key == "sort") 0 else 0, { i ->
+                put(f.key, if (i == 0 && f.key != "sort") null else if (f.key == "sort" && i == 0) null else "$i")
+            }) { dialog = null }
+        }
     }
-    val list = lists.discover(source)
-    when (dialog) {
-        "sort" -> ChoiceDialog("الترتيب", SORTS, sort, { sort = it }) { dialog = null }
-        "genre" -> ChoiceDialog("النوع", listOf("كل الأنواع") + genres.map { it.label }, genre + 1, { genre = it - 1 }) { dialog = null }
-        "year" -> ChoiceDialog("السنة", listOf("كل السنوات") + years.map { "$it" }, year + 1, { year = it - 1 }) { dialog = null }
+    val header: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(quick, key = { it.first }) { (label, set) ->
+                    val on = if (set == null) !filtered else sel[set.first] == set.second
+                    WhChip(label, on) { if (set == null) selText = "" else put(set.first, if (on) null else set.second) }
+                }
+            }
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val order = filters.map { it.key }.toMutableList().apply { add(3, "genre") }
+                items(order, key = { it }) { key ->
+                    if (key == "genre") {
+                        val chosen = sel["genre"]?.split(',')?.mapNotNull { it.toIntOrNull()?.let { i -> genres.getOrNull(i)?.label } }.orEmpty()
+                        FilterPill("النوع", chosen.takeIf { it.isNotEmpty() }?.joinToString(" + ")) { dialog = "genre" }
+                    } else {
+                        val f = filters.first { it.key == key }
+                        FilterPill(f.label, sel[key]?.toIntOrNull()?.let { f.options.getOrNull(it)?.label }) { dialog = key }
+                    }
+                }
+                if (filtered) item(key = "clear") { FilterPill("✕ مسح الفلاتر", null, arrow = false) { selText = "" } }
+            }
+        }
     }
-    PosterGrid(list, onOpen = { nav.openTitle(it) }) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.bleed(12.dp)) {
-                PillRow(regionList.map { it.label }, region) { region = it }
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { WhChip(SORTS[sort], sort != 0, icon = WhIcons.Sort) { dialog = "sort" } }
-                    item { WhChip(genres.getOrNull(genre)?.label ?: "النوع", genre >= 0, icon = WhIcons.Tune) { dialog = "genre" } }
-                    item { WhChip(years.getOrNull(year)?.toString() ?: "السنة", year >= 0, icon = WhIcons.CalendarMonth) { dialog = "year" } }
-                    if (genre >= 0 || year >= 0 || sort != 0) item { WhChip("مسح الفلاتر", false, icon = Icons.Filled.Clear) { genre = -1; year = -1; sort = 0 } }
+    if (filtered) {
+        PosterGrid(list, onOpen = { nav.openTitle(it) }, empty = if (tv) "ما فيه مسلسلات بهذي الفلاتر" else "ما فيه أفلام بهذي الفلاتر") {
+            item(span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.bleed(12.dp)) { header() } }
+        }
+        return
+    }
+    val state = rememberLazyListState()
+    val cardW = if (isTv()) 112.dp else 96.dp
+    LazyColumn(Modifier.fillMaxSize().tvScrollAssist(state), state = state, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        item(key = "banner") {
+            if (rowsVm.banner.isNotEmpty()) HeroCarousel(items = rowsVm.banner, header = {}, onOpen = { nav.openTitle(it) })
+            else Skeleton(Modifier.fillMaxWidth().height(200.dp).padding(horizontal = WhDimens.gutter))
+        }
+        item(key = "head") { header() }
+        rowsVm.rows.forEach { r ->
+            item(key = "row-${r.id}") {
+                TitleRow(title = r.title, items = r.items, subtitle = r.sub.ifBlank { null }, ranked = r.ranked, cardWidth = cardW, icon = r.icon,
+                    onSeeAll = r.source?.let { s -> { container.browse = BrowseRequest(r.title, s, r.ranked); nav.navigate("browse") } },
+                    onOpen = { nav.openTitle(it) })
+            }
+        }
+        if (rowsVm.rows.size < 3) items(4) {
+            Column(verticalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
+                Skeleton(Modifier.padding(start = WhDimens.gutter).width(160.dp).height(16.dp), RoundedCornerShape(4.dp))
+                PosterRowSkeleton()
+            }
+        }
+    }
+}
+
+/** Several choices at once (the genres): tap to add or remove, «تم» closes. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun MultiFilterSheet(title: String, options: List<String>, chosen: Set<Int>, onChange: (Set<Int>) -> Unit, onClose: () -> Unit) {
+    var now by remember { mutableStateOf(chosen) }
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = { onChange(now); onClose() }, containerColor = Color(0xFF1D1A17)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                options.forEachIndexed { i, o ->
+                    val on = i in now
+                    val shape = RoundedCornerShape(18.dp)
+                    Text(if (on) "✓ $o" else o, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, color = if (on) Gold else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.focusFrame(shape).clip(shape).background(Color(0xFF221F1B))
+                            .border(1.dp, if (on) Gold else Color(0xFF2C2823), shape).clickable { now = if (on) now - i else now + i }
+                            .padding(horizontal = 14.dp, vertical = 8.dp))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val shape = RoundedCornerShape(20.dp)
+                Text("تم", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1C1206),
+                    modifier = Modifier.focusFrame(shape).clip(shape).background(Gold).clickable { onChange(now); onClose() }.padding(horizontal = 28.dp, vertical = 9.dp))
+                if (now.isNotEmpty()) Text("مسح", fontSize = 14.sp, modifier = Modifier.focusFrame(shape).clip(shape).clickable { now = emptySet() }.padding(horizontal = 18.dp, vertical = 9.dp))
+            }
+        }
+    }
+}
+
+/** A row title, what it gathers, its icon, whether it is a ranking, and how its titles are found. */
+private class RowSpec(val id: String, val title: String, val sub: String, val icon: androidx.compose.ui.graphics.vector.ImageVector?, val ranked: Boolean = false,
+    val source: RowSource? = null, val fetch: (suspend () -> List<SearchResult>)? = null)
+
+/**
+ * Series that came back with a new season: aired lately, first aired over a year ago, and checked title by title — the season now airing
+ * is the second or later and started within about three months (long runners that never stopped are left out). The name says which season.
+ */
+internal suspend fun returningSeason(api: com.alyoushw.watchhub.data.TmdbApi, base: Map<String, String>, pages: Int = 4): List<SearchResult> {
+    val today = LocalDate.now()
+    val src = RowSource.Discover(MediaType.TV, base + mapOf("air_date.gte" to today.minusDays(45).toString(), "air_date.lte" to today.plusDays(3).toString(),
+        "first_air_date.lte" to today.minusDays(365).toString(), "sort_by" to "popularity.desc"), false)
+    val cands = (1..pages).flatMap { n -> runCatching { api.page(src, n).results }.getOrDefault(emptyList()) }.filter { it.posterPath != null }.distinctBy { it.id }
+    val gate = kotlinx.coroutines.sync.Semaphore(6)
+    return kotlinx.coroutines.coroutineScope {
+        cands.map { r -> async { gate.withPermit {
+            val d = runCatching { api.brief(MediaType.TV, r.id) }.getOrNull() ?: return@withPermit null
+            val sn = d.lastEpisodeToAir?.seasonNumber ?: return@withPermit null
+            if (sn < 2) return@withPermit null
+            val start = d.seasons.firstOrNull { it.seasonNumber == sn }?.airDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: return@withPermit null
+            if (start.isBefore(today.minusDays(100)) || start.isAfter(today.plusDays(3))) return@withPermit null
+            r.copy(name = "${r.displayTitle} · الموسم $sn")
+        } } }.awaitAll().filterNotNull()
+    }
+}
+
+/** Titles checked one by one (episode count, …) from a few pages of a list. */
+internal suspend fun checked(api: com.alyoushw.watchhub.data.TmdbApi, src: RowSource, pages: Int, keep: (com.alyoushw.watchhub.data.Details) -> Boolean): List<SearchResult> {
+    val type = (src as? RowSource.Discover)?.type ?: MediaType.TV
+    val cands = (1..pages).flatMap { n -> runCatching { api.page(src, n).results }.getOrDefault(emptyList()) }.filter { it.posterPath != null }.distinctBy { it.id }
+    val gate = kotlinx.coroutines.sync.Semaphore(6)
+    return kotlinx.coroutines.coroutineScope {
+        cands.map { r -> async { gate.withPermit { r.takeIf { runCatching { keep(api.brief(type, r.id)) }.getOrDefault(false) } } } }.awaitAll().filterNotNull()
+    }
+}
+
+/** This week's Netflix Top 10 in Saudi Arabia, each found on TMDB by its name (most watched first). */
+internal suspend fun saudiTop(api: com.alyoushw.watchhub.data.TmdbApi, type: MediaType): List<SearchResult> = kotlinx.coroutines.coroutineScope {
+    val names = runCatching { com.alyoushw.watchhub.data.NetflixTop10.saudi(films = type == MediaType.MOVIE) }.getOrDefault(emptyList())
+    names.map { n -> async { runCatching { api.searchPage(n).results.firstOrNull { it.type == type && it.posterPath != null } }.getOrNull() } }.awaitAll().filterNotNull().distinctBy { it.id }
+}
+
+/** The curated rows of the films or series page, all asked at once; each shows as it arrives, in the agreed order, if it has 3 titles or more. */
+class CatalogRowsViewModel(private val container: AppContainer, private val type: MediaType) : ViewModel() {
+    var rows by mutableStateOf<List<AnimeRow>>(emptyList())
+        private set
+    var banner by mutableStateOf<List<SearchResult>>(emptyList())
+        private set
+    private var started = false
+    private val parts = java.util.concurrent.ConcurrentHashMap<String, AnimeRow>()
+
+    fun load() {
+        if (started) return
+        started = true
+        val api = container.api
+        val tv = type == MediaType.TV
+        val today = LocalDate.now()
+        fun day(x: Long) = today.plusDays(x).toString()
+        val d = if (tv) "first_air_date" else "primary_release_date"
+        val base = if (tv) mapOf("without_genres" to "16") else emptyMap()
+        fun src(p: Map<String, String>) = RowSource.Discover(type, base + p, false)
+        suspend fun kw(vararg terms: String): String? = terms.map { runCatching { api.keywordIds(it) }.getOrDefault(emptyList()) }
+            .takeIf { l -> l.all { it.isNotEmpty() } }?.joinToString(",") { it.joinToString("|") }
+        suspend fun prov(vararg names: String) = providerIds(api, type, names.toList())
+        fun platform(id: String, title: String, vararg names: String) = RowSpec(id, title, "الأعلى تقييماً والأشهر", WhIcons.Trophy, fetch = {
+            val p = prov(*names)
+            runCatching { api.page(src(mapOf("with_watch_providers" to p, "watch_region" to "SA", "vote_average.gte" to "7", "vote_count.gte" to if (tv) "150" else "300", "sort_by" to "popularity.desc")), 1).results }.getOrDefault(emptyList())
+        })
+        val specs: List<RowSpec> = if (tv) listOf(
+            RowSpec("foryou", "اخترنا لك", "حسب اللي تشاهده", WhIcons.Sparkle, fetch = { forYou() }),
+            RowSpec("airing", "يُعرض الآن", "نزلت لها حلقة هالأسبوع", WhIcons.LiveTv, source = src(mapOf("air_date.gte" to day(-7), "air_date.lte" to day(0), "sort_by" to "popularity.desc"))),
+            RowSpec("saudi", "الأكثر مشاهدة في السعودية", "توب 10 نتفليكس السعودية هالأسبوع", WhIcons.Whatshot, ranked = true, fetch = { saudiTop(api, type) }),
+            RowSpec("today", "حلقات تنزل اليوم", "حسب جدول العرض", WhIcons.CalendarMonth, source = src(mapOf("air_date.gte" to day(0), "air_date.lte" to day(0), "sort_by" to "popularity.desc"))),
+            RowSpec("shahid", "جديد على شاهد", "نزلت لها حلقات خلال آخر شهر", WhIcons.Sparkle, fetch = {
+                runCatching { api.page(src(mapOf("with_watch_providers" to prov("Shahid"), "watch_region" to "SA", "air_date.gte" to day(-30), "air_date.lte" to day(0), "sort_by" to "popularity.desc")), 1).results }.getOrDefault(emptyList())
+            }),
+            platform("netflix", "أفضل مسلسلات نتفليكس", "Netflix"),
+            platform("apple", "أفضل مسلسلات Apple TV+", "Apple TV Plus", "Apple TV+"),
+            platform("amazon", "أفضل مسلسلات أمازون برايم", "Amazon Prime Video"),
+            platform("osn", "أفضل مسلسلات OSN+ و HBO", "OSN", "HBO Max", "Max"),
+            RowSpec("back", "رجع بموسم جديد", "موسمه الجديد بدأ خلال آخر ٣ شهور", WhIcons.Replay, fetch = { returningSeason(api, base) }),
+            RowSpec("weekend", "مكتمل وتخلصه بويكند", "منتهي، ١٠ حلقات أو أقل، وتقييمه ٧٫٥ أو أكثر", WhIcons.CheckCircle, fetch = {
+                checked(api, src(mapOf("with_status" to "3", "vote_average.gte" to "7.5", "vote_count.gte" to "150", "sort_by" to "vote_count.desc")), 3) { (it.numberOfEpisodes ?: 0) in 1..10 }
+            }),
+            RowSpec("mini", "مسلسلات قصيرة (ميني)", "قصة كاملة بموسم واحد", WhIcons.Layers, source = src(mapOf("with_type" to "2", "vote_count.gte" to "50", "sort_by" to "popularity.desc"))),
+            RowSpec("gulf", "خليجي جديد", "من السعودية والكويت والإمارات وقطر والبحرين وعمان", WhIcons.Tv,
+                source = src(mapOf("with_origin_country" to GULF, "$d.gte" to day(-730), "$d.lte" to day(0), "sort_by" to "popularity.desc"))),
+            RowSpec("egypt", "دراما مصرية", "الأكثر مشاهدة", WhIcons.Tv, source = src(mapOf("with_origin_country" to "EG", "with_genres" to "18", "sort_by" to "popularity.desc"))),
+            RowSpec("turkish", "تركي يُعرض الآن", "", WhIcons.Tv, source = src(mapOf("with_original_language" to "tr", "air_date.gte" to day(-10), "air_date.lte" to day(0), "sort_by" to "popularity.desc"))),
+            RowSpec("korean", "كوري الأعلى تقييماً", "كيدراما", WhIcons.Trophy, source = src(mapOf("with_original_language" to "ko", "vote_count.gte" to "100", "sort_by" to "vote_average.desc"))),
+            RowSpec("crime", "جريمة وغموض", "تحقيقات وألغاز", WhIcons.Bolt, source = src(mapOf("with_genres" to "80|9648", "vote_count.gte" to "100", "sort_by" to "popularity.desc"))),
+            RowSpec("comedy", "كوميديا خفيفة", "حلقات ٣٥ دقيقة أو أقل", WhIcons.Heart, source = src(mapOf("with_genres" to "35", "with_runtime.lte" to "35", "vote_count.gte" to "50", "sort_by" to "popularity.desc"))),
+            RowSpec("horror", "رعب وإثارة", "", WhIcons.Bolt, fetch = {
+                kw("horror")?.let { k -> runCatching { api.page(src(mapOf("with_keywords" to k, "vote_count.gte" to "50", "sort_by" to "popularity.desc")), 1).results }.getOrDefault(emptyList()) }.orEmpty()
+            }),
+            RowSpec("docs", "وثائقيات تستاهل", "تقييم ٧٫٥ أو أكثر", WhIcons.Public, source = src(mapOf("with_genres" to "99", "vote_average.gte" to "7.5", "vote_count.gte" to "30", "sort_by" to "popularity.desc"))),
+            RowSpec("gems", "جواهر ما يعرفها أحد", "تقييم عالي من عدد قليل من المشاهدين", WhIcons.Diamond,
+                source = src(mapOf("vote_average.gte" to "8.2", "vote_count.gte" to "80", "vote_count.lte" to "700", "sort_by" to "vote_average.desc"))),
+            RowSpec("legends", "أساطير لازم تشوفها", "الأعلى تقييماً في التاريخ", WhIcons.Trophy, ranked = true, source = src(mapOf("vote_count.gte" to "2000", "sort_by" to "vote_average.desc"))),
+            RowSpec("soon", "قريباً", "مسلسلات يبدأ عرضها خلال الشهر والنص الجاي", WhIcons.CalendarMonth, source = src(mapOf("$d.gte" to day(1), "$d.lte" to day(45), "sort_by" to "popularity.desc"))),
+        ) else listOf(
+            RowSpec("foryou", "اخترنا لك", "حسب اللي تشاهده", WhIcons.Sparkle, fetch = { forYou() }),
+            RowSpec("cinema", "يُعرض الآن في السينما", "في صالات السعودية", WhIcons.Movie,
+                source = src(mapOf("region" to "SA", "with_release_type" to "3|2", "release_date.gte" to day(-45), "release_date.lte" to day(0), "sort_by" to "popularity.desc"))),
+            RowSpec("streaming", "وصل للمنصات حديثاً", "أفلام آخر ٤ شهور متوفرة على المنصات في السعودية", WhIcons.Sparkle,
+                source = src(mapOf("watch_region" to "SA", "with_watch_monetization_types" to "flatrate|free|ads", "$d.gte" to day(-120), "$d.lte" to day(0), "sort_by" to "popularity.desc"))),
+            RowSpec("saudi", "الأكثر مشاهدة في السعودية", "توب 10 نتفليكس السعودية هالأسبوع", WhIcons.Whatshot, ranked = true, fetch = { saudiTop(api, type) }),
+            RowSpec("soon", "قريباً في السينما", "", WhIcons.CalendarMonth,
+                source = src(mapOf("region" to "SA", "with_release_type" to "3|2", "release_date.gte" to day(1), "release_date.lte" to day(60), "sort_by" to "popularity.desc"))),
+            RowSpec("night", "فيلم لليلة", "أقل من ساعتين وتقييمه ٧٫٥ أو أكثر", WhIcons.Movie,
+                source = src(mapOf("with_runtime.gte" to "80", "with_runtime.lte" to "120", "vote_average.gte" to "7.5", "vote_count.gte" to "500", "sort_by" to "popularity.desc"))),
+            platform("netflix", "أفضل أفلام نتفليكس", "Netflix"),
+            platform("apple", "أفضل أفلام Apple TV+", "Apple TV Plus", "Apple TV+"),
+            platform("amazon", "أفضل أفلام أمازون برايم", "Amazon Prime Video"),
+            RowSpec("shahid", "أفلام على شاهد", "", WhIcons.Movie, fetch = {
+                runCatching { api.page(src(mapOf("with_watch_providers" to prov("Shahid"), "watch_region" to "SA", "sort_by" to "popularity.desc")), 1).results }.getOrDefault(emptyList())
+            }),
+            RowSpec("saudifilms", "أفلام سعودية", "", WhIcons.Movie, source = src(mapOf("with_origin_country" to "SA", "sort_by" to "popularity.desc"))),
+            RowSpec("egycomedy", "كوميديا مصرية", "", WhIcons.Heart, source = src(mapOf("with_origin_country" to "EG", "with_genres" to "35", "sort_by" to "popularity.desc"))),
+            RowSpec("arabic", "أفلام عربية جديدة", "آخر سنة ونص", WhIcons.Sparkle, source = src(mapOf("with_original_language" to "ar", "$d.gte" to day(-540), "$d.lte" to day(0), "sort_by" to "popularity.desc"))),
+            RowSpec("action", "أكشن يحبس الأنفاس", "", WhIcons.Bolt, source = src(mapOf("with_genres" to "28", "vote_average.gte" to "7", "vote_count.gte" to "1000", "sort_by" to "popularity.desc"))),
+            RowSpec("horror", "رعب لليل", "", WhIcons.Bolt, source = src(mapOf("with_genres" to "27", "vote_count.gte" to "300", "sort_by" to "popularity.desc"))),
+            RowSpec("family", "عائلي تشوفه مع الأهل", "", WhIcons.Group, source = src(mapOf("with_genres" to "10751", "vote_average.gte" to "7", "vote_count.gte" to "300", "sort_by" to "popularity.desc"))),
+            RowSpec("animation", "أنميشن", "بيكسار وديزني ودريم ووركس وغيرهم", WhIcons.Sparkle, source = src(mapOf("with_genres" to "16", "without_keywords" to "210024", "vote_count.gte" to "300", "sort_by" to "popularity.desc"))),
+            RowSpec("true", "مبني على قصة حقيقية", "", WhIcons.Article, fetch = {
+                kw("based on true story")?.let { k -> runCatching { api.page(src(mapOf("with_keywords" to k, "vote_count.gte" to "300", "sort_by" to "popularity.desc")), 1).results }.getOrDefault(emptyList()) }.orEmpty()
+            }),
+            RowSpec("short", "قصير وممتع", "أقل من ٩٠ دقيقة وتقييمه ٧ أو أكثر", WhIcons.Schedule,
+                source = src(mapOf("with_runtime.lte" to "90", "with_runtime.gte" to "60", "vote_average.gte" to "7", "vote_count.gte" to "300", "sort_by" to "popularity.desc"))),
+            RowSpec("saga", "أفلام لها أجزاء", "سلاسل تكملها جزء ورا جزء", WhIcons.Collection, fetch = {
+                kw("sequel")?.let { k -> runCatching { api.page(src(mapOf("with_keywords" to k, "vote_count.gte" to "1000", "sort_by" to "popularity.desc")), 1).results }.getOrDefault(emptyList()) }.orEmpty()
+            }),
+            RowSpec("indian", "أفلام هندية", "", WhIcons.Movie, source = src(mapOf("with_original_language" to "hi", "vote_count.gte" to "50", "sort_by" to "popularity.desc"))),
+            RowSpec("gems", "جواهر مخفية", "تقييم عالي من عدد قليل من المشاهدين", WhIcons.Diamond,
+                source = src(mapOf("vote_average.gte" to "7.8", "vote_count.gte" to "150", "vote_count.lte" to "1200", "sort_by" to "vote_average.desc"))),
+            RowSpec("legends", "أساطير السينما", "الأعلى تقييماً في التاريخ", WhIcons.Trophy, ranked = true, source = src(mapOf("vote_count.gte" to "5000", "sort_by" to "vote_average.desc"))),
+        )
+        val order = specs.map { it.id }
+        fun publish() { rows = order.mapNotNull { parts[it] }.filter { it.items.size >= 3 } }
+        viewModelScope.launch {
+            specs.forEach { s ->
+                launch {
+                    val items = (s.fetch?.invoke() ?: s.source?.let { src -> runCatching { api.page(src, 1).results }.getOrDefault(emptyList()) }.orEmpty())
+                        .filter { it.posterPath != null }.map { if (it.mediaType == null) it.copy(mediaType = type.path) else it }.distinctBy { it.id }
+                    parts[s.id] = AnimeRow(s.id, s.title, s.sub, items, s.source, s.ranked, s.icon)
+                    publish()
+                    if (s.id == (if (tv) "airing" else "streaming")) banner = items.filter { it.backdropPath != null }.take(8)
                 }
             }
         }
+    }
+
+    private suspend fun forYou(): List<SearchResult> {
+        val rec = container.recommender
+        if (rec.picks.value == null) runCatching { rec.refresh() }
+        return rec.picks.value.orEmpty().map { it.item }.filter { it.type == type && !(16 in it.genreIds && it.originalLanguage == "ja") }.take(30)
     }
 }
 
@@ -990,9 +1384,10 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
         if (!started.add(movies)) return
         val type = if (movies) MediaType.MOVIE else MediaType.TV
         val today = LocalDate.now()
-        val order = if (movies) listOf("trending", "new", "night", "gems", "legends", "world", "cry", "fights")
-        else listOf("trending", "start", "back", "today", "done", "gems", "legends", "world", "night", "cry", "fights")
-        fun publish() { rows = rows + (movies to order.mapNotNull { parts["$movies:$it"] }.filter { it.items.isNotEmpty() }) }
+        val order = if (movies) listOf("animeify", "trending", "new", "night", "ghibli", "shinkai", "companion", "cry", "fights", "gems", "legends", "world")
+        else listOf("animeify", "trending", "start", "back", "today", "topseason", "soon", "done", "long", "g-isekai", "fights", "g-romance+school", "g-comedy",
+            "g-mystery+psychological", "g-horror+supernatural", "g-sports", "g-slice", "g-scifi+mecha", "cry", "gems", "legends", "world", "night")
+        fun publish() { rows = rows + (movies to order.mapNotNull { parts["$movies:$it"] }.filter { it.items.size >= 3 }) }
         suspend fun put(row: AnimeRow) { parts["$movies:${row.id}"] = row.copy(items = readableNames(container.api, row.items, type)); publish() }
         fun discover(extra: Map<String, String>, t: MediaType = type) = RowSource.Discover(t, ANIME_BASE + extra, false)
         suspend fun page(src: RowSource, n: Int = 1): List<SearchResult> = runCatching { container.api.page(src, n).results.filter { it.posterPath != null } }.getOrDefault(emptyList())
@@ -1025,6 +1420,17 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
                 val named = readableNames(container.api, list.map { it.item }, type)
                 picks = picks + (movies to list.mapIndexed { i, p -> p.copy(item = named[i]) })
             }
+            if (!movies) launch {
+                // The anime of this season that Animeify has, ordered by their MyAnimeList score (each read from MyAnimeList).
+                val titles = buildList {
+                    var from = 0
+                    for (i in 0 until 3) { val pg = runCatching { container.animeify.currentSeason(from) }.getOrNull() ?: break; addAll(pg.items); if (!pg.hasMore) break; from = pg.nextFrom }
+                }.filter { it.malId != null }.distinctBy { it.malId }.take(30)
+                val scored = titles.mapNotNull { t -> runCatching { container.jikan.anime(t.malId!!) }.getOrNull()?.takeIf { (it.score ?: 0.0) > 0 } }
+                    .sortedByDescending { it.score }.map { it.toSearchResult().let { r -> r.copy(title = titles.firstOrNull { t -> t.malId == r.id }?.displayName ?: r.title) } }
+                parts["$movies:animeify"] = AnimeRow("animeify", "الأفضل على أنمي فاي هذا الموسم", "أنميات الموسم الموجودة في أنمي فاي، مرتبة بتقييم MyAnimeList", scored, icon = WhIcons.Trophy)
+                publish()
+            }
             launch {
                 // This week's trending titles on TMDB that are anime (three pages, so the row is not short).
                 val r = (1..3).flatMap { n -> page(RowSource.Trending(type), n) }.filter(::isAnime).distinctBy { it.id }
@@ -1033,9 +1439,33 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
             if (!movies) {
                 launch { row("start", "ابدأ فيه الحين", "أنميات جديدة هذا الموسم ولسه بأول حلقاتها", WhIcons.Sparkle,
                     discover(mapOf("first_air_date.gte" to today.minusDays(60).toString(), "first_air_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
-                launch { row("back", "رجع بموسم جديد", "أعمال قديمة نزلت لها حلقة جديدة خلال ٣ أسابيع", WhIcons.Replay,
-                    discover(mapOf("air_date.gte" to today.minusDays(21).toString(), "air_date.lte" to today.plusDays(3).toString(),
-                        "first_air_date.lte" to today.minusDays(300).toString(), "sort_by" to "popularity.desc"))) }
+                // Checked title by title: the season airing now is the 2nd or later and started within about three months.
+                launch { put(AnimeRow("back", "رجع بموسم جديد", "موسمه الجديد بدأ خلال آخر ٣ شهور", returningSeason(container.api, ANIME_BASE, pages = 5), icon = WhIcons.Replay)) }
+                launch { row("topseason", "الأعلى تقييماً هذا الموسم", "أنميات تُعرض الحين بأعلى تقييم", WhIcons.Trophy,
+                    discover(mapOf("air_date.gte" to today.minusDays(30).toString(), "air_date.lte" to today.toString(), "vote_count.gte" to "20", "sort_by" to "vote_average.desc"))) }
+                launch { row("soon", "قريباً", "يبدأ عرضه خلال الثلاث شهور الجاية", WhIcons.CalendarMonth,
+                    discover(mapOf("first_air_date.gte" to today.plusDays(1).toString(), "first_air_date.lte" to today.plusDays(90).toString(), "sort_by" to "popularity.desc"))) }
+                launch {
+                    // More than 100 episodes: the episode count is read from each title.
+                    val long = checked(container.api, discover(mapOf("vote_count.gte" to "200", "sort_by" to "vote_count.desc")), 3) { (it.numberOfEpisodes ?: 0) >= 100 }
+                    put(AnimeRow("long", "طويل تعيش معه", "أكثر من ١٠٠ حلقة", long, icon = WhIcons.Layers))
+                }
+                // Genre rows, with the same genres and keywords as the «النوع» filter.
+                listOf("isekai" to "إيسيكاي (عالم آخر)", "romance+school" to "رومانسي ومدرسي", "comedy" to "كوميدي يضحكك", "mystery+psychological" to "غموض ونفسي",
+                    "horror+supernatural" to "رعب وخوارق", "sports" to "رياضي", "slice" to "هادئ وشريحة من الحياة", "scifi+mecha" to "خيال علمي وميكا").forEach { (key, title) ->
+                    launch {
+                        val g = ANIME_GENRES.firstOrNull { it.key == key } ?: return@launch
+                        val params = HashMap<String, String>()
+                        params["with_genres"] = (listOf(16) + g.tv).distinct().joinToString(",")
+                        if (g.kw.isNotEmpty()) {
+                            val ids = g.kw.map { c -> runCatching { container.api.keywordIds(c) }.getOrDefault(emptyList()) }
+                            if (ids.any { it.isEmpty() }) return@launch
+                            params["with_keywords"] = ids.joinToString(",") { it.joinToString("|") }
+                        }
+                        params["vote_count.gte"] = "50"; params["sort_by"] = "popularity.desc"
+                        row("g-$key", title, "", WhIcons.Anime, discover(params))
+                    }
+                }
                 launch { row("today", "حلقات اليوم", "الأنمي اللي تنزل له حلقة اليوم", WhIcons.CalendarMonth,
                     discover(mapOf("air_date.gte" to today.toString(), "air_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
                 launch {
@@ -1053,6 +1483,27 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
             } else {
                 launch { row("new", "أحدث أفلام الأنمي", "نزلت خلال السنة", WhIcons.Sparkle,
                     discover(mapOf("primary_release_date.gte" to today.minusDays(365).toString(), "primary_release_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
+                launch {
+                    val ghibli = runCatching { container.api.findCompany("Studio Ghibli") }.getOrNull() ?: return@launch
+                    row("ghibli", "عالم جيبلي", "أفلام استوديو جيبلي", WhIcons.Studio, discover(mapOf("with_companies" to "${ghibli.id}", "sort_by" to "popularity.desc")))
+                }
+                launch {
+                    val shinkai = runCatching { container.api.findPerson("Makoto Shinkai") }.getOrNull() ?: return@launch
+                    row("shinkai", "ماكوتو شينكاي", "مخرج «اسمك» و«سوزومي»", WhIcons.Person, discover(mapOf("with_crew" to "${shinkai.id}", "sort_by" to "popularity.desc")))
+                }
+                launch {
+                    // Films of the most popular anime series: found by the series' name, kept only when the film's name contains it.
+                    val series = page(RowSource.Discover(MediaType.TV, ANIME_BASE + mapOf("sort_by" to "popularity.desc", "vote_count.gte" to "300"), false)).take(14)
+                    val gate = kotlinx.coroutines.sync.Semaphore(4)
+                    val films = kotlinx.coroutines.coroutineScope {
+                        series.map { s -> async { gate.withPermit {
+                            val name = s.displayTitle.substringBefore(":").trim()
+                            if (name.length < 3) emptyList() else runCatching { container.api.searchPage(name).results }.getOrDefault(emptyList())
+                                .filter { it.type == MediaType.MOVIE && isAnime(it) && it.posterPath != null && it.displayTitle.contains(name, ignoreCase = true) }
+                        } } }.awaitAll().flatten().distinctBy { it.id }
+                    }
+                    put(AnimeRow("companion", "أفلام تكمل مسلسلك", "أفلام أنميات مشهورة", films, icon = WhIcons.Collection))
+                }
             }
             launch { row("gems", "جواهر ما يعرفها أحد", "تقييم ٨ أو أكثر من عدد قليل من المشاهدين", WhIcons.Diamond,
                 discover(mapOf("vote_average.gte" to "8", "vote_count.gte" to "60", "vote_count.lte" to "600", "sort_by" to "vote_average.desc"))) }
