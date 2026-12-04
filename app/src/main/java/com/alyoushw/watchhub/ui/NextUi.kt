@@ -1079,17 +1079,18 @@ internal suspend fun firstChecked(factory: () -> (suspend (Int) -> SearchRespons
 
 /**
  * Series that came back with a new season: aired lately and first aired over a year ago, then checked title by title — the season now airing
- * is the second or later and started within about three months (long runners that never stopped are left out). The name says which season.
+ * is the second or later and started within about four months (long runners that never stopped are left out). The name says which season.
  */
 internal fun returningSeason(api: com.alyoushw.watchhub.data.TmdbApi, base: Map<String, String>): () -> (suspend (Int) -> SearchResponse) = {
     val today = LocalDate.now()
-    val src = RowSource.Discover(MediaType.TV, base + mapOf("air_date.gte" to today.minusDays(45).toString(), "air_date.lte" to today.plusDays(3).toString(),
-        "first_air_date.lte" to today.minusDays(365).toString(), "sort_by" to "popularity.desc"), false)
+    // Every series with an episode in the last two months, however old the series is (a first season 4–5 years ago counts too).
+    val src = RowSource.Discover(MediaType.TV, base + mapOf("air_date.gte" to today.minusDays(60).toString(), "air_date.lte" to today.plusDays(3).toString(),
+        "sort_by" to "popularity.desc"), false)
     checkedPager(api, src) { r ->
         val d = api.brief(MediaType.TV, r.id)
         val sn = d.lastEpisodeToAir?.seasonNumber ?: 0
         val start = d.seasons.firstOrNull { it.seasonNumber == sn }?.airDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        if (sn < 2 || start == null || start.isBefore(today.minusDays(100)) || start.isAfter(today.plusDays(3))) null
+        if (sn < 2 || start == null || start.isBefore(today.minusDays(120)) || start.isAfter(today.plusDays(3))) null
         else r.copy(name = "${r.displayTitle} · الموسم $sn")
     }
 }
@@ -1392,6 +1393,29 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
     private val started = HashSet<Boolean>()
     private val parts = java.util.concurrent.ConcurrentHashMap<String, AnimeRow>()
 
+    /** Animeify's anime of this season that are a 2nd (or later) season, each as its TMDB series (else its MyAnimeList page), named with the season. */
+    private suspend fun animeifySequels(): List<SearchResult> {
+        val seasonWord = Regex("""(?i)(season\s*([2-9]|1[0-9])|([2-9])(nd|rd|th)\s+season|part\s*[2-9]|\bII+\b)""")
+        val titles = buildList {
+            var from = 0
+            for (i in 0 until 4) { val pg = runCatching { container.animeify.currentSeason(from) }.getOrNull() ?: break; addAll(pg.items); if (!pg.hasMore) break; from = pg.nextFrom }
+        }.filter { it.season >= 2 || (listOf(it.title) + it.alternativeTitles).any { n -> seasonWord.containsMatchIn(n) } }.distinctBy { it.id }
+        val gate = kotlinx.coroutines.sync.Semaphore(4)
+        return kotlinx.coroutines.coroutineScope {
+            titles.map { t -> async { gate.withPermit {
+                val label = if (t.season >= 2) " · الموسم ${t.season}" else ""
+                val tm = runCatching { container.api.animeDetailsMatches(t).firstOrNull() }.getOrNull()
+                when {
+                    tm != null -> runCatching { container.api.brief(MediaType.TV, tm.id) }.getOrNull()?.let { d ->
+                        tm.copy(name = (d.name ?: tm.displayTitle) + label, posterPath = d.posterPath ?: tm.posterPath, mediaType = MediaType.TV.path)
+                    } ?: tm
+                    t.malId != null -> runCatching { container.jikan.anime(t.malId!!) }.getOrNull()?.toSearchResult()?.let { it.copy(title = t.displayName + label) }
+                    else -> null
+                }
+            } } }.awaitAll().filterNotNull().filter { it.posterPath != null }
+        }
+    }
+
     fun notForMe(movies: Boolean, p: com.alyoushw.watchhub.data.Pick) {
         container.recommender.notForMe(p)
         picks = picks + (movies to picks[movies].orEmpty().filter { it.item.id != p.item.id })
@@ -1457,7 +1481,21 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
                 launch { row("start", "ابدأ فيه الحين", "أنميات جديدة هذا الموسم ولسه بأول حلقاتها", WhIcons.Sparkle,
                     discover(mapOf("first_air_date.gte" to today.minusDays(60).toString(), "first_air_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
                 // Checked title by title: the season airing now is the 2nd or later and started within about three months.
-                launch { val f = returningSeason(container.api, ANIME_BASE); put(AnimeRow("back", "رجع بموسم جديد", "موسمه الجديد بدأ خلال آخر ٣ شهور", firstChecked(f), icon = WhIcons.Replay, pager = f)) }
+                launch {
+                    // Two sources: TMDB (the season airing now is the 2nd or later) and Animeify's anime of this season whose season is the 2nd or
+                    // later (anime that TMDB lists as a new series of their own). Each Animeify one is found on TMDB by its name.
+                    val tmdb = returningSeason(container.api, ANIME_BASE)
+                    val sequels = animeifySequels()
+                    val f: () -> (suspend (Int) -> SearchResponse) = {
+                        val t = tmdb()
+                        val first: suspend (Int) -> SearchResponse = { n ->
+                            val r = t(n)
+                            if (n != 1) r else r.copy(results = (r.results + sequels.filter { s -> r.results.none { it.id == s.id && it.type == s.type } }).distinctBy { "${it.type}:${it.id}" })
+                        }
+                        first
+                    }
+                    put(AnimeRow("back", "رجع بموسم جديد", "أي أنمي نزل له موسم ثاني أو أكثر خلال آخر ٤ شهور", firstChecked(f), icon = WhIcons.Replay, pager = f))
+                }
                 launch { row("topseason", "الأعلى تقييماً هذا الموسم", "أنميات تُعرض الحين بأعلى تقييم", WhIcons.Trophy,
                     discover(mapOf("air_date.gte" to today.minusDays(30).toString(), "air_date.lte" to today.toString(), "vote_count.gte" to "20", "sort_by" to "vote_average.desc"))) }
                 launch { row("soon", "قريباً", "يبدأ عرضه خلال الثلاث شهور الجاية", WhIcons.CalendarMonth,
