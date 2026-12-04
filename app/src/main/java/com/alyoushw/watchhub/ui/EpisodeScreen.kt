@@ -432,9 +432,11 @@ fun EpisodeScreen(
         item(key = "icons") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 if (isSeries) RoundAction(WhIcons.Layers, "المصدر", chosenLabel ?: "اختر", highlight = true) { picking = true }
-                work?.let { (t, i) -> RoundAction(WhIcons.Article, if (isSeries) "صفحة العمل" else "صفحة الفيلم", null) { onOpenTitle(t, i) } }
-                if (work == null && isSeries && entry.seriesId != null) RoundAction(WhIcons.Article, "صفحة المسلسل", "IPTV") {
-                    entry.accountId?.let { container.settings.setActiveXtream(it) }; entry.seriesId?.let(onOpenXtreamSeries)
+                // The platform (TMDB) page, when the work is known.
+                work?.let { (t, i) -> RoundAction(WhIcons.Article, if (isSeries) "صفحة المنصة" else "صفحة الفيلم", null) { onOpenTitle(t, i) } }
+                // The IPTV series page, shown whenever the episode came from an account — beside the platform page, not instead of it.
+                if (isSeries && entry.seriesId != null && entry.accountId != null) RoundAction(WhIcons.LiveTv, "صفحة المسلسل", "IPTV") {
+                    entry.accountId.let { container.settings.setActiveXtream(it) }; entry.seriesId.let(onOpenXtreamSeries)
                 }
                 trailer?.let { RoundAction(WhIcons.Trailer, "الإعلان", null) { context.openUrl("https://www.youtube.com/watch?v=${it.key}") } }
             }

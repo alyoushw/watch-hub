@@ -628,6 +628,8 @@ class XtreamApi(private val settings: SettingsStore) {
         private val yearWord = Regex("""\b(19|20)\d{2}\b""")
         private val nonWord = Regex("""[^\p{L}\p{Nd}]+""")
         private val spaces = Regex("""\s+""")
+        private val latinLetter = Regex("[a-z]")
+        private val nonLatin = Regex("""[^\p{IsLatin}\p{Nd} ]""")
 
         /** "AR| The Batman (2022) 4K" → "the batman"; also folds Arabic letter variants. */
         fun normalizeTitle(raw: String): String {
@@ -641,7 +643,10 @@ class XtreamApi(private val settings: SettingsStore) {
                 .replace('ة', 'ه').replace('ى', 'ي')
                 .replace(nonWord, " ")
                 .trim()
-            return t.replace(spaces, " ")
+            // Bilingual IPTV names ("KRD-S: Djinn Wedding (2026) (KW) ئاهەنگی جن"): when there is a Latin title,
+            // drop the Arabic/Kurdish/other-script part so the clean English name is what we search and match on.
+            if (latinLetter.containsMatchIn(t)) t = t.replace(nonLatin, " ")
+            return t.replace(spaces, " ").trim()
         }
 
         private fun decodeBase64(value: String): String =
