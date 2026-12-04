@@ -57,9 +57,16 @@ object MatchTv {
         return fresh ?: days[key]
     }
 
-    private fun ar(s: String): String = s.replace("ـ", "").replace(Regex("[\\u064B-\\u0652]"), "")
-        .replace(Regex("[أإآ]"), "ا").replace('ى', 'ي').replace('ة', 'ه').lowercase().replace(Regex("[^a-z0-9\\u0621-\\u064a ]"), " ")
-        .trim().replace(Regex("\\s+"), " ").removePrefix("ال").trim()
+    private val ReHarakat = Regex("[\\u064B-\\u0652]")
+    private val ReAlef = Regex("[أإآ]")
+    private val ReNotArSp = Regex("[^a-z0-9\\u0621-\\u064a ]")
+    private val ReSpaces = Regex("\\s+")
+    private val ReHd = Regex("\\bhd\\b")
+    private val ReNotAr = Regex("[^a-z0-9\\u0621-\\u064a]")
+
+    private fun ar(s: String): String = s.replace("ـ", "").replace(ReHarakat, "")
+        .replace(ReAlef, "ا").replace('ى', 'ي').replace('ة', 'ه').lowercase().replace(ReNotArSp, " ")
+        .trim().replace(ReSpaces, " ").removePrefix("ال").trim()
 
     private fun sameTeam(a: String, b: String): Boolean {
         // Spellings differ between sources (هامبورغ/هامبورج, ميونخ/ميونيخ): compare with غ=ج and without ي.
@@ -85,7 +92,7 @@ object MatchTv {
 
     private fun chanKey(s: String): String = s.lowercase()
         .replace("بى ان سبورت", "bein sports").replace("بي ان سبورت", "bein sports").replace("اكسترا", "xtra")
-        .replace(Regex("\\bhd\\b"), "").replace(Regex("[^a-z0-9\\u0621-\\u064a]"), "")
+        .replace(ReHd, "").replace(ReNotAr, "")
 
     private val memo = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<TChannel>>>()
 

@@ -102,19 +102,19 @@ private val SUPER = mapOf(
 
 internal fun deSuper(s: String): String = if (s.none { it in SUPER }) s else buildString { for (c in s) append(SUPER[c] ?: c) }
 
-private fun natKey(s: String): String = Regex("\\d+").replace(s) { it.value.padStart(6, '0') }
+private fun natKey(s: String): String = FlDigits.replace(s) { it.value.padStart(6, '0') }
 
 /** Feeds the owner does not want listed: foreign languages, France (FR), Turkey (TK/TR), Extra. */
 private fun isUnwanted(name: String): Boolean {
     val n = normKey(name)
     if (listOf("english", "anglais", "french", "francais", "franc", "espanol", "deutsch", "italiano", "portugu", "turkish", "turkey", "extra", "xtra").any { it in n }) return true
-    return Regex("\\b(fr|tk|tr)\\b").containsMatchIn(n)
+    return FlUnwanted.containsMatchIn(n)
 }
 
 /** Drops a leading feed prefix like "UHD:", "F:", "NM:", "VIP:", "AR:" so it does not pollute the
  *  quality or the brand (the resolution lives at the end of the name). */
 private fun stripFeedPrefix(name: String): String =
-    name.replaceFirst(Regex("^\\s*[\\p{L}0-9]{1,6}\\s*:\\s*"), "")
+    name.replaceFirst(FlFeedPrefix, "")
 
 /** The top section of a channel from its category and name. */
 private fun sectionOf(text: String): String {
@@ -149,7 +149,7 @@ private fun canonicalBrand(categoryAndName: String): String {
     fun has(vararg k: String) = k.any { it in n }
     return when {
         has("bein", "بين") && has("sport", "سبورت", "رياض") -> "beIN Sport"
-        has("bein", "بين") && Regex("\\bbe?in\\b\\s*\\d").containsMatchIn(n) -> "beIN Sport"
+        has("bein", "بين") && FlBeinNum.containsMatchIn(n) -> "beIN Sport"
         has("bein", "بين") && has("news", "اخبار") -> "beIN News"
         has("bein", "بين") -> "beIN"
         has("الوان", "alwan") -> "ألوان"
@@ -163,8 +163,8 @@ private fun canonicalBrand(categoryAndName: String): String {
 }
 
 private fun cleanBrand(text: String): String {
-    val base = text.replace(Regex("[(\\[{][^)\\]}]*[)\\]}]"), " ").replace("|", " ")
-    val tokens = base.split(Regex("[^\\p{L}\\p{Nd}]+")).filter { it.isNotBlank() }
+    val base = text.replace(FlBrackets, " ").replace("|", " ")
+    val tokens = base.split(FlNonWord).filter { it.isNotBlank() }
     var sawLetter = false
     val kept = tokens.filter { t ->
         val keep = normKey(t) !in BRAND_DECORATORS && !(t.length == 1 && t[0].isLetter()) && !(t.all { it.isDigit() } && sawLetter)
@@ -175,10 +175,10 @@ private fun cleanBrand(text: String): String {
 }
 
 private fun numberOf(name: String): Int? {
-    val cleaned = name.replace(Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr|50fps|60fps)\\b"), " ")
+    val cleaned = name.replace(FlQualNum, " ")
     var seenLetter = false
     var last: Int? = null
-    for (tok in cleaned.split(Regex("[^\\p{L}\\p{Nd}]+")).filter { it.isNotBlank() }) {
+    for (tok in cleaned.split(FlNonWord).filter { it.isNotBlank() }) {
         if (tok.all { it.isDigit() }) { if (seenLetter) last = tok.toIntOrNull() ?: last }
         else if (tok.any { it.isLetter() }) seenLetter = true
     }
@@ -186,9 +186,9 @@ private fun numberOf(name: String): Int? {
 }
 
 private fun cleanTitle(name: String): String = name
-    .replace(Regex("[(\\[{][^)\\]}]*[)\\]}]"), " ")
-    .replace(Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr)\\b"), " ")
-    .replace(Regex("\\s+"), " ").trim().ifBlank { name.trim() }
+    .replace(FlBrackets, " ")
+    .replace(FlQual, " ")
+    .replace(FlSpaces, " ").trim().ifBlank { name.trim() }
 
 private fun brandPriority(label: String): Int = when (label) {
     "beIN Sport" -> 0
@@ -716,3 +716,14 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         }
     }
 }
+
+// Compiled once (used for every channel of every account).
+private val FlDigits = Regex("\\d+")
+private val FlUnwanted = Regex("\\b(fr|tk|tr)\\b")
+private val FlFeedPrefix = Regex("^\\s*[\\p{L}0-9]{1,6}\\s*:\\s*")
+private val FlBeinNum = Regex("\\bbe?in\\b\\s*\\d")
+private val FlQualNum = Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr|50fps|60fps)\\b")
+private val FlNonWord = Regex("[^\\p{L}\\p{Nd}]+")
+private val FlBrackets = Regex("[(\\[{][^)\\]}]*[)\\]}]")
+private val FlQual = Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr)\\b")
+private val FlSpaces = Regex("\\s+")

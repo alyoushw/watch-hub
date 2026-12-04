@@ -71,6 +71,20 @@ private data class SourceGroup(val key: String, val title: String, val sources: 
 private class Source(val account: com.alyoushw.watchhub.data.XtreamAccount, val channel: XtreamItem) {
     val lname: String = channel.name.lowercase()
     val key: String = matchKey(channel.name)
+    /** Quality rank (4K first), worked out once instead of inside every sort. */
+    val order: Int by lazy(LazyThreadSafetyMode.NONE) { channelQualityOrder(channel.name) }
+}
+
+/** The keyed sources of each account, kept while the account's channel list is the same: reopening the sources is instant. */
+private object SourceCache {
+    private val map = java.util.concurrent.ConcurrentHashMap<String, Pair<List<XtreamItem>, List<Source>>>()
+    fun of(acc: com.alyoushw.watchhub.data.XtreamAccount, channels: List<XtreamItem>): List<Source> {
+        val k = "${acc.host}|${acc.username}"
+        map[k]?.let { (list, src) -> if (list === channels) return src }
+        val src = channels.map { Source(acc, it) }
+        map[k] = channels to src
+        return src
+    }
 }
 
 /** Every source of every channel matching the search, gathered from all your accounts, grouped by channel. */
@@ -101,7 +115,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
     LaunchedEffect(Unit) {
         all = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val out = ArrayList<Source>()
-            for (acc in accounts) runCatching { ChannelIndex.channels(container.xtream, acc) }.getOrNull()?.forEach { out += Source(acc, it) }
+            for (acc in accounts) runCatching { ChannelIndex.channels(container.xtream, acc) }.getOrNull()?.let { out += SourceCache.of(acc, it) }
             out
         }
         MatchPrefs.get(context, m.leagueSlug)?.let { openKey = it }
@@ -110,14 +124,14 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
     var groups by remember { mutableStateOf<List<SourceGroup>>(emptyList()) }
     LaunchedEffect(all, query, exact) {
         val src = all ?: return@LaunchedEffect
-        delay(250) // typing: wait for a pause
         val ex = exact
+        if (ex == null) delay(250) // typing: wait for a pause
         if (ex != null) {
             // Search by the broadcasting channel's own number: «beIN SPORTS 5» finds beIN 5 / BN5 / بي ان سبورت 5, never beIN 6.
             val k = matchKey(ex)
             groups = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 src.filter { it.key == k || (it.key.startsWith(k) && !it.key[k.length].isDigit()) }.groupBy { it.key }
-                    .map { (kk, v) -> SourceGroup(kk, v.minByOrNull { channelQualityOrder(it.channel.name) }!!.channel.name, v.sortedBy { channelQualityOrder(it.channel.name) }) }
+                    .map { (kk, v) -> SourceGroup(kk, v.minByOrNull { it.order }!!.channel.name, v.sortedBy { it.order }) }
             }
             // The carrying channel opens at once, with all its qualities (4K, FHD, HD, SD) listed.
             if (groups.size == 1) openKey = groups[0].key
@@ -129,7 +143,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
         groups = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             if (q.isBlank()) emptyList() else src.filter { s -> tokens.any { s.lname.contains(it) } || keys.any { s.key.startsWith(it) } }
                 .groupBy { it.key }
-                .map { (k, v) -> SourceGroup(k, v.minByOrNull { channelQualityOrder(it.channel.name) }!!.channel.name, v.sortedBy { channelQualityOrder(it.channel.name) }) }
+                .map { (k, v) -> SourceGroup(k, v.minByOrNull { it.order }!!.channel.name, v.sortedBy { it.order }) }
                 .sortedBy { it.key }.take(60)
         }
     }
@@ -172,10 +186,10 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
                                     modifier = Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(12.dp)).clickable { openKey = if (openKey == g.key) null else g.key }.padding(12.dp),
                                 )
                                 if (openKey == g.key) g.sources.forEachIndexed { i, s ->
-                                    val order = channelQualityOrder(s.channel.name)
-                                    if (i == 0 || order != channelQualityOrder(g.sources[i - 1].channel.name)) {
+                                    val order = s.order
+                                    if (i == 0 || order != g.sources[i - 1].order) {
                                         val label = when (order) { 0 -> "4K"; 1 -> "FHD"; 2 -> "HD"; 4 -> "SD"; else -> "جودة عادية" }
-                                        Text("$label  (${g.sources.count { channelQualityOrder(it.channel.name) == order }})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
+                                        Text("$label  (${g.sources.count { it.order == order }})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
                                     }
                                     val q = qualityTags(s.channel.name).joinToString(" ") { it.uppercase() }
                                     Text(

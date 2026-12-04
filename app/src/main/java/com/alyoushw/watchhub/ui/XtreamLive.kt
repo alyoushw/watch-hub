@@ -190,6 +190,10 @@ class LiveViewModel(private val api: XtreamApi, private val account: XtreamAccou
         return qualityGroups.firstOrNull { word in it }?.any { name.contains(" $it ") } == true
     }
 
+    private companion object {
+        val indexMemo = java.util.concurrent.ConcurrentHashMap<String, Pair<List<XtreamItem>, List<Indexed>>>()
+    }
+
     private var pool: List<Indexed> = emptyList()
     private var poolFor: List<String> = emptyList()
     private var searchJob: Job? = null
@@ -225,18 +229,21 @@ class LiveViewModel(private val api: XtreamApi, private val account: XtreamAccou
     private suspend fun indexFor(accounts: List<XtreamAccount>): List<Indexed> {
         val ids = accounts.map { it.id }
         if (ids == poolFor && pool.isNotEmpty()) return pool
-        val hits = coroutineScope {
+        // Each account's index is kept for the whole run (while its channel list is the same), so
+        // searching again, or after leaving and coming back, does not rework tens of thousands of names.
+        val parts = coroutineScope {
             accounts.map { acc ->
                 async {
-                    try {
-                        api.all(XtreamKind.LIVE, acc).map { LiveHit(it, acc) }
-                    } catch (e: XtreamException) {
-                        emptyList()
-                    }
+                    val list = try { api.all(XtreamKind.LIVE, acc) } catch (e: XtreamException) { emptyList() }
+                    val k = "${acc.host}|${acc.username}|${acc.id}"
+                    indexMemo[k]?.takeIf { it.first === list }?.second
+                        ?: withContext(Dispatchers.Default) {
+                            list.map { Indexed(LiveHit(it, acc), searchText(it.name), channelKey(deSuper(it.name))) }
+                        }.also { if (list.isNotEmpty()) indexMemo[k] = list to it }
                 }
-            }.awaitAll().flatten()
+            }.awaitAll()
         }
-        pool = withContext(Dispatchers.Default) { hits.map { Indexed(it, searchText(it.channel.name), channelKey(deSuper(it.channel.name))) } }
+        pool = withContext(Dispatchers.Default) { parts.flatten() }
         poolFor = ids
         return pool
     }

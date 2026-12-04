@@ -699,20 +699,24 @@ fun XtreamWatchButton(
     var chooseVersion by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(false) }
     LaunchedEffect(isSeries, tmdbId, titles, year, usable) {
         val kind = if (isSeries) XtreamKind.SERIES else XtreamKind.MOVIE
-        matches = coroutineScope {
-            usable.map { acc ->
-                async {
-                    try {
+        matches = emptyList()
+        // Each account shows its result as soon as it has it (a slow account no longer holds up the others).
+        val parts = arrayOfNulls<List<XtreamWatchChoice>>(usable.size)
+        coroutineScope {
+            usable.forEachIndexed { i, acc ->
+                launch {
+                    parts[i] = try {
                         val found = container.xtream.findMatches(kind, tmdbId, titles, year, acc)
                         val categories = if (found.size > 1) try {
-                            container.xtream.categories(kind, acc).associate { it.id to it.name }
+                            container.xtream.categoryNames(kind, acc)
                         } catch (_: XtreamException) { emptyMap() } else emptyMap()
                         found.map { XtreamWatchChoice(acc, it, categories[it.categoryId]) }
                     } catch (e: XtreamException) {
                         emptyList()
                     }
+                    matches = parts.filterNotNull().flatten()
                 }
-            }.awaitAll().flatten()
+            }
         }
         searching = false
     }
@@ -795,7 +799,7 @@ fun XtreamWatchButton(
 
     val colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206))
     when {
-        searching -> Button(onClick = {}, enabled = false, colors = colors, modifier = Modifier.height(44.dp)) {
+        searching && matches.isEmpty() -> Button(onClick = {}, enabled = false, colors = colors, modifier = Modifier.height(44.dp)) {
             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(8.dp))
             Text(if (usable.size > 1) "نبحث في حساباتك…" else "نبحث في حسابك…")

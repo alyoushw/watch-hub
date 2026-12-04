@@ -139,8 +139,17 @@ object ChannelIndex {
     private val cache = mutableMapOf<String, Map<String, List<XtreamItem>>>()
     private val lock = Mutex()
 
-    /** Every live channel of the account (the index flattened). */
-    suspend fun channels(api: XtreamApi, account: XtreamAccount): List<XtreamItem> = of(api, account).values.flatten()
+    private val flat = java.util.concurrent.ConcurrentHashMap<String, Pair<Map<String, List<XtreamItem>>, List<XtreamItem>>>()
+
+    /** Every live channel of the account (the index flattened), the same list each time while the index is the same. */
+    suspend fun channels(api: XtreamApi, account: XtreamAccount): List<XtreamItem> {
+        val map = of(api, account)
+        val k = "${account.host}|${account.username}"
+        flat[k]?.let { (m, l) -> if (m === map) return l }
+        val l = map.values.flatten()
+        flat[k] = map to l
+        return l
+    }
 
     suspend fun of(api: XtreamApi, account: XtreamAccount): Map<String, List<XtreamItem>> {
         val k = "${account.host}|${account.username}"
@@ -161,9 +170,9 @@ fun matchKey(name: String): String {
     val plain = name.map { c -> if (c in '\u0660'..'\u0669') ('0' + (c - '\u0660')) else if (c in '\u06F0'..'\u06F9') ('0' + (c - '\u06F0')) else c }
         .filter { Character.getType(it) != Character.MODIFIER_LETTER.toInt() }.joinToString("")
     var k = channelKey(plain)
-    k = k.replace(Regex("^بيان"), "bein").replace(Regex("^بين"), "bein").replace(Regex("^bn(?=\\d)"), "bein")
+    k = k.replace(ReBayan, "bein").replace(ReBein, "bein").replace(ReBn, "bein")
     // Thmanyah is written many ways in provider lists: Thmanyah, Thamanya, Thamaniya, ثمانية.
-    k = k.replace(Regex("^th?a?m[ae]?n(?:iy|i|y)a?h?"), "thmanyah").replace("ثمانيه", "thmanyah")
+    k = k.replace(ReThmanyah, "thmanyah").replace("ثمانيه", "thmanyah")
     return k.replace("sports", "").replace("sport", "").replace("سبورتس", "").replace("سبورت", "")
 }
 
@@ -184,7 +193,7 @@ private val QualityWords = listOf("4k", "uhd", "8k", "fhd", "hd", "hdr", "sd", "
 
 /** The quality tags of a channel name, e.g. {"4k"} or {"raw","fhd"}. */
 fun qualityTags(name: String): Set<String> {
-    val words = name.lowercase().split(Regex("[^\\p{L}\\p{Nd}]+")).toSet()
+    val words = name.lowercase().split(ReNonWord).toSet()
     val tags = QualityWords.filter { it in words }.toMutableSet()
     if ("uhd" in tags) { tags.remove("uhd"); tags.add("4k") }
     if ("h265" in tags) { tags.remove("h265"); tags.add("hevc") }
@@ -194,10 +203,19 @@ fun qualityTags(name: String): Set<String> {
 /** The channel itself without prefixes, quality words or symbols: "AR| MBC 1 4K ᴿᴬᵂ" → "mbc1". */
 fun channelKey(name: String): String {
     var t = name.lowercase()
-        .replace(Regex("^\\s*(\\[[^\\]]*\\]|\\|[^|]{1,6}\\||[a-z]{2,3}\\s*[|:]\\s*|[a-z]{2,3}\\s+-\\s+)"), "")
-        .replace(Regex("[(\\[{][^)\\]}]*[)\\]}]"), " ")
-    val words = t.split(Regex("[^\\p{L}\\p{Nd}]+")).filter { it.isNotBlank() && it !in QualityWords }
+        .replace(RePrefix, "")
+        .replace(ReBrackets, " ")
+    val words = t.split(ReNonWord).filter { it.isNotBlank() && it !in QualityWords }
     t = words.joinToString("")
     return t
         .replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا').replace('ة', 'ه').replace('ى', 'ي')
 }
+
+// Compiled once: these run over tens of thousands of channel names.
+private val ReBayan = Regex("^بيان")
+private val ReBein = Regex("^بين")
+private val ReBn = Regex("^bn(?=\\d)")
+private val ReThmanyah = Regex("^th?a?m[ae]?n(?:iy|i|y)a?h?")
+private val ReNonWord = Regex("[^\\p{L}\\p{Nd}]+")
+private val RePrefix = Regex("^\\s*(\\[[^\\]]*\\]|\\|[^|]{1,6}\\||[a-z]{2,3}\\s*[|:]\\s*|[a-z]{2,3}\\s+-\\s+)")
+private val ReBrackets = Regex("[(\\[{][^)\\]}]*[)\\]}]")

@@ -245,6 +245,15 @@ class XtreamApi(private val settings: SettingsStore) {
             }
             .distinctBy { it.id }
 
+    private val categoryNamesMemo = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+
+    /** Category id → name, asked once per account and kind while the app runs. */
+    suspend fun categoryNames(kind: XtreamKind, account: XtreamAccount = active): Map<String, String> {
+        val k = "${account.host}|${account.username}|$kind"
+        categoryNamesMemo[k]?.let { return it }
+        return categories(kind, account).associate { it.id to it.name }.also { if (it.isNotEmpty()) categoryNamesMemo[k] = it }
+    }
+
     suspend fun items(kind: XtreamKind, categoryId: String?, account: XtreamAccount = active): List<XtreamItem> {
         val params = categoryId?.let { mapOf("category_id" to it) }.orEmpty()
         val rows: List<RawItem> = if (account.id == FourU.account.id) {
@@ -564,6 +573,7 @@ class XtreamApi(private val settings: SettingsStore) {
         private val qualityWords = Regex("""\b(4k|8k|uhd|fhd|hd|sd|(?:360|480|576|720|1080|1440|2160|4320)p|hdr10\+?|hdr|hevc|[xh][ .]?26[45]|multi[- ]?sub|vip)\b""")
         private val yearWord = Regex("""\b(19|20)\d{2}\b""")
         private val nonWord = Regex("""[^\p{L}\p{Nd}]+""")
+        private val spaces = Regex("""\s+""")
 
         /** "AR| The Batman (2022) 4K" → "the batman"; also folds Arabic letter variants. */
         fun normalizeTitle(raw: String): String {
@@ -577,7 +587,7 @@ class XtreamApi(private val settings: SettingsStore) {
                 .replace('ة', 'ه').replace('ى', 'ي')
                 .replace(nonWord, " ")
                 .trim()
-            return t.replace(Regex("""\s+"""), " ")
+            return t.replace(spaces, " ")
         }
 
         private fun decodeBase64(value: String): String =
