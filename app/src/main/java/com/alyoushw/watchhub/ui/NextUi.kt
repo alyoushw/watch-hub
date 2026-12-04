@@ -273,6 +273,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 }
                 composable("watchlist") { WatchlistScreen(onOpen = { t, i -> nav.openDetail(t, i) }) }
                 composable("subscriptions") { SubscriptionsScreen() }
+                composable("devices") { DevicesScreen() }
                 composable("settings") { SettingsScreen(onOpenXtream = { nav.navigate("xtream") }, onOpenHistory = { nav.navigate("watch-history") }, onOpenTitle = { t, i -> nav.openDetail(t, i) }) }
                 composable("watch-history") { WatchHistoryScreen(onBack = { nav.popBackStack() }) }
                 composable("xtream") {
@@ -1890,6 +1891,8 @@ private fun MoreScreen(nav: NavHostController) {
     val container = appContainer()
     val xtream by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     val subscriptions by container.settings.subscriptionsTab.collectAsStateWithLifecycle()
+    val cloudState by container.cloud.state.collectAsStateWithLifecycle()
+    val signedIn = cloudState is com.alyoushw.watchhub.data.CloudSync.State.SignedIn
     val tiles = buildList {
         add(MoreTile(WhIcons.Sports, "المباريات", "matches"))
         add(MoreTile(WhIcons.LiveTv, "القنوات المباشرة", "live"))
@@ -1901,6 +1904,7 @@ private fun MoreScreen(nav: NavHostController) {
         add(MoreTile(WhIcons.Download, "التنزيلات", "downloads"))
         add(MoreTile(WhIcons.Schedule, "سجل المشاهدة", "watch-history"))
         if (subscriptions) add(MoreTile(WhIcons.Account, "اشتراكاتي", "subscriptions"))
+        if (signedIn) add(MoreTile(WhIcons.Tv, "أجهزتي", "devices"))
         add(MoreTile(Icons.Filled.Settings, "الإعدادات", "settings"))
     }
     var showDownloads by remember { mutableStateOf(false) }

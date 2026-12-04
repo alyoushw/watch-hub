@@ -195,6 +195,9 @@ private fun AdminUserPage(user: CloudSync.AdminUser, onOpenTitle: (MediaType, In
     var error by remember { mutableStateOf<String?>(null) }
     var confirmAll by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
+    var addAcc by remember { mutableStateOf(false) }
+    var removeAcc by remember { mutableStateOf<com.alyoushw.watchhub.data.XtreamAccount?>(null) }
+    var accMsg by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(user.uid, reload) {
         runCatching { cloud.adminHistory(user.uid) }.onSuccess { history = it }.onFailure { error = "ما قدرنا نقرأ السجل (${it.message?.take(80)})" }
@@ -309,11 +312,70 @@ private fun AdminUserPage(user: CloudSync.AdminUser, onOpenTitle: (MediaType, In
             }
             p.accounts.forEach { a ->
                 Card {
-                    Text(a.name.ifBlank { a.host }, fontWeight = FontWeight.Bold)
-                    Text("${a.host} · ${a.username} / ${if (showPass) a.password else "••••••"}", fontSize = 12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(a.name.ifBlank { a.host }, fontWeight = FontWeight.Bold)
+                            Text("${a.host} · ${a.username} / ${if (showPass) a.password else "••••••"}", fontSize = 12.sp)
+                        }
+                        TextButton(modifier = Modifier.focusFrame(), onClick = { removeAcc = a }) { Text("حذف", color = MaterialTheme.colorScheme.error) }
+                    }
                 }
             }
-            TextButton(modifier = Modifier.focusFrame(), onClick = { showPass = !showPass }) { Text(if (showPass) "أخفِ كلمات المرور" else "أظهر كلمات المرور") }
+            accMsg?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.OutlinedButton(modifier = Modifier.focusFrame(), onClick = { addAcc = true }) { Text("＋ أضف حساب IPTV") }
+                TextButton(modifier = Modifier.focusFrame(), onClick = { showPass = !showPass }) { Text(if (showPass) "أخفِ كلمات المرور" else "أظهر كلمات المرور") }
+            }
+            if (addAcc) {
+                var name by remember { mutableStateOf("") }
+                var host by remember { mutableStateOf("") }
+                var userName by remember { mutableStateOf("") }
+                var pass by remember { mutableStateOf("") }
+                var saving by remember { mutableStateOf(false) }
+                AlertDialog(
+                    onDismissRequest = { if (!saving) addAcc = false },
+                    title = { Text("حساب IPTV جديد لـ ${user.name ?: user.email ?: ""}") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            androidx.compose.material3.OutlinedTextField(name, { name = it }, label = { Text("الاسم (اختياري)") }, singleLine = true)
+                            androidx.compose.material3.OutlinedTextField(host, { host = it }, label = { Text("الرابط (http://…)") }, singleLine = true)
+                            androidx.compose.material3.OutlinedTextField(userName, { userName = it }, label = { Text("اسم المستخدم") }, singleLine = true)
+                            androidx.compose.material3.OutlinedTextField(pass, { pass = it }, label = { Text("كلمة المرور") }, singleLine = true)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(modifier = Modifier.focusFrame(), enabled = !saving && host.isNotBlank() && userName.isNotBlank() && pass.isNotBlank(), onClick = {
+                            saving = true
+                            scope.launch {
+                                val added = com.alyoushw.watchhub.data.XtreamAccount(host, userName, pass, name = name.ifBlank { "حساب ${p.accounts.size + 1}" })
+                                runCatching { cloud.adminSetAccounts(user.uid, p.accounts + added) }
+                                    .onSuccess { accMsg = null; addAcc = false; reload++ }
+                                    .onFailure { accMsg = "ما قدرنا نضيف الحساب (${it.message?.take(80)})"; addAcc = false }
+                                saving = false
+                            }
+                        }) { Text("أضف") }
+                    },
+                    dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { addAcc = false }) { Text("إلغاء") } },
+                )
+            }
+            removeAcc?.let { a ->
+                AlertDialog(
+                    onDismissRequest = { removeAcc = null },
+                    title = { Text("حذف ${a.name.ifBlank { a.host }}؟") },
+                    text = { Text("بينحذف الحساب من عنده ومن كل أجهزته.") },
+                    confirmButton = {
+                        TextButton(modifier = Modifier.focusFrame(), onClick = {
+                            removeAcc = null
+                            scope.launch {
+                                runCatching { cloud.adminSetAccounts(user.uid, p.accounts.filter { it.id != a.id }) }
+                                    .onSuccess { accMsg = null; reload++ }
+                                    .onFailure { accMsg = "ما قدرنا نحذف الحساب (${it.message?.take(80)})" }
+                            }
+                        }) { Text("احذف", color = MaterialTheme.colorScheme.error) }
+                    },
+                    dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { removeAcc = null }) { Text("إلغاء") } },
+                )
+            }
         }
     }
 

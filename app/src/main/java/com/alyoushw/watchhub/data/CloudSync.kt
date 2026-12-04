@@ -241,7 +241,10 @@ class CloudSync(
         val mine = "u:${user.uid}"
         scope.launch {
             // Another account's copy (signed in without signing out) is not kept either.
-            if (profile != mine) switchProfile(mine, discardCurrent = !isGuest)
+            if (profile != mine) {
+                switchProfile(mine, discardCurrent = !isGuest)
+                prefs.edit().putLong(KEY_SIGNIN_AT, System.currentTimeMillis()).apply()
+            }
             if (uid == user.uid) startSyncing(user.uid)
         }
     }
@@ -462,6 +465,8 @@ class CloudSync(
             historyJobs.remove(key)?.cancel()
             sendHistory(key)
         }
+        // This device leaves «أجهزتي» (best effort: it is also hidden once its session is ended from another device).
+        userDoc()?.collection("devices")?.document(myDeviceId)?.delete()
         auth?.signOut()
         scope.launch {
             runCatching { androidx.credentials.CredentialManager.create(context).clearCredentialState(androidx.credentials.ClearCredentialStateRequest()) }
@@ -486,6 +491,40 @@ class CloudSync(
         val ref = userDoc()?.collection("stats")?.document(s.deviceId) ?: return
         ref.set(mapOf("json" to s.exportMine(), "updatedAt" to System.currentTimeMillis(), "device" to deviceName))
             .addOnFailureListener { Log.w(TAG, "stats push failed", it) }
+    }
+
+    // ---------- my devices ----------
+
+    /** A device signed in to this account (it reports itself each time the app starts). */
+    data class Device(val id: String, val name: String, val tv: Boolean, val lastSeen: Long, val since: Long, val mine: Boolean, val version: String?)
+
+    private val _devices = MutableStateFlow<List<Device>>(emptyList())
+    /** «أجهزتي»: every device still signed in to this account, this one first. */
+    val devices: StateFlow<List<Device>> = _devices.asStateFlow()
+
+    private val myDeviceId: String by lazy {
+        prefs.getString(KEY_DEVICE_ID, null) ?: java.util.UUID.randomUUID().toString().also { prefs.edit().putString(KEY_DEVICE_ID, it).apply() }
+    }
+
+    /** When this device signed in (its own clock): a sign-out sent from another device names this value, so it never hits a later sign-in. */
+    private fun mySince(): Long = prefs.getLong(KEY_SIGNIN_AT, 0L).takeIf { it > 0 }
+        ?: System.currentTimeMillis().also { prefs.edit().putLong(KEY_SIGNIN_AT, it).apply() }
+
+    private fun pushDevice(base: com.google.firebase.firestore.DocumentReference) {
+        val pm = context.packageManager
+        val tv = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) || !pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
+        base.collection("devices").document(myDeviceId).set(
+            mapOf("name" to deviceName, "tv" to tv, "lastSeen" to System.currentTimeMillis(), "since" to mySince(),
+                "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME),
+            SetOptions.merge(),
+        ).addOnFailureListener { Log.w(TAG, "device push failed", it) }
+    }
+
+    /** Ends [d]'s session: it signs out by itself as soon as it is online (this device: right now). */
+    suspend fun signOutDevice(d: Device) {
+        if (d.id == myDeviceId) { signOut(); return }
+        userDoc()?.collection("devices")?.document(d.id)?.update("signOutFor", d.since)?.await()
+            ?: throw CloudException("سجّل دخول أول")
     }
 
     // ---------- syncing ----------
@@ -557,6 +596,16 @@ class CloudSync(
         )
     }
 
+    /** Replaces that person's IPTV accounts (their devices take the new list on the next sync). */
+    suspend fun adminSetAccounts(uid: String, accounts: List<XtreamAccount>) {
+        val ref = db?.collection("users")?.document(uid)?.collection("meta")?.document("xtream") ?: error("no db")
+        val clean = accounts.map { a ->
+            val host = XtreamApi.normalizeHost(a.host.trim()); val user = a.username.trim()
+            a.copy(host = host, username = user, password = a.password.trim(), name = a.name.trim(), id = XtreamAccount.stableId(host, user))
+        }.distinctBy { it.id }
+        ref.set(mapOf("accounts" to clean.map { it.toMap() }, "updatedAt" to System.currentTimeMillis())).await()
+    }
+
     /** Removes entries from that person's account (their devices drop them on the next sync). */
     suspend fun adminRemove(uid: String, keys: List<String>) {
         val col = db?.collection("users")?.document(uid)?.collection("history") ?: return
@@ -614,6 +663,7 @@ class CloudSync(
         stopListening()
         val base = db?.collection("users")?.document(uid) ?: return
         pushProfile(base)
+        pushDevice(base)
         scope.launch {
             try {
                 // 1) First meeting: send what only this device has (or has newer), take the rest.
@@ -648,6 +698,19 @@ class CloudSync(
                     }
                     if (fresh > 0) android.widget.Toast.makeText(context, "📨 وصلك بلاغ جديد من مستخدم (لوحة المدير)", android.widget.Toast.LENGTH_LONG).show()
                 }.let { listOfNotNull(it) }.orEmpty()
+            }
+            listeners += base.collection("devices").addSnapshotListener { snap, e ->
+                if (e != null || snap == null) return@addSnapshotListener
+                val since = mySince()
+                // Signed out from another device: this one ends its session too.
+                snap.documents.firstOrNull { it.id == myDeviceId }?.let { d ->
+                    if (d.getLong("signOutFor") == since) { scope.launch(Dispatchers.Main) { signOut() }; return@addSnapshotListener }
+                }
+                _devices.value = snap.documents.filter { d -> d.getLong("signOutFor").let { it == null || it != d.getLong("since") } }
+                    .map { d ->
+                        Device(d.id, d.getString("name").orEmpty().ifBlank { "جهاز" }, d.getBoolean("tv") == true, d.getLong("lastSeen") ?: 0,
+                            d.getLong("since") ?: 0, d.id == myDeviceId, d.getString("version"))
+                    }.sortedWith(compareByDescending<Device> { it.mine }.thenByDescending { it.lastSeen })
             }
             listeners += base.collection("stats").addSnapshotListener { snap, e ->
                 if (e != null || snap == null) return@addSnapshotListener
@@ -1069,6 +1132,8 @@ class CloudSync(
         const val KEY_CONFIG = "config"
         const val KEY_PROFILE = "profile"
         const val STATS_EVERY_MS = 20_000L
+        const val KEY_DEVICE_ID = "deviceId"
+        const val KEY_SIGNIN_AT = "signedInAt"
         const val GUEST = "guest"
         const val PROGRESS_EVERY_MS = 10_000L
     }
