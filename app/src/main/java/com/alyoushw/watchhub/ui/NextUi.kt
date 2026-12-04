@@ -992,17 +992,20 @@ private fun CatalogScreen(type: MediaType, nav: NavHostController) {
     LazyColumn(Modifier.fillMaxSize().tvScrollAssist(state), state = state, contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item(key = "banner") { banner() }
         item(key = "head") { header() }
-        rowsVm.rows.forEach { r ->
-            item(key = "row-${r.id}") {
-                TitleRow(title = r.title, items = r.items, subtitle = r.sub.ifBlank { null }, ranked = r.ranked, cardWidth = cardW, icon = r.icon,
-                    onSeeAll = r.seeAll(container, nav),
-                    onOpen = { nav.openTitle(it) })
-            }
-        }
-        if (rowsVm.rows.size < 3) items(4) {
-            Column(verticalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
-                Skeleton(Modifier.padding(start = WhDimens.gutter).width(160.dp).height(16.dp), RoundedCornerShape(4.dp))
-                PosterRowSkeleton()
+        // A row is read when it comes on screen; a row with fewer than 3 titles takes no room.
+        rowsVm.order.forEach { id ->
+            item(key = "row-$id") {
+                LaunchedEffect(id) { rowsVm.ensure(id) }
+                val r = rowsVm.loaded[id]
+                when {
+                    r == null -> Column(verticalArrangement = Arrangement.spacedBy(WhDimens.sm)) {
+                        Skeleton(Modifier.padding(start = WhDimens.gutter).width(160.dp).height(16.dp), RoundedCornerShape(4.dp))
+                        PosterRowSkeleton()
+                    }
+                    r.items.size >= 3 -> TitleRow(title = r.title, items = r.items, subtitle = r.sub.ifBlank { null }, ranked = r.ranked, cardWidth = cardW, icon = r.icon,
+                        onSeeAll = r.seeAll(container, nav),
+                        onOpen = { nav.openTitle(it) })
+                }
             }
         }
     }
@@ -1071,10 +1074,10 @@ internal fun checkedPager(api: com.alyoushw.watchhub.data.TmdbApi, src: RowSourc
     }
 }
 
-/** The first titles of a checked list (for its row): two calls, about 20 titles. */
+/** The first titles of a checked list (for its row): one call, about 10 titles. */
 internal suspend fun firstChecked(factory: () -> (suspend (Int) -> SearchResponse)): List<SearchResult> {
     val p = factory()
-    return runCatching { p(1).results + p(2).results }.getOrDefault(emptyList()).distinctBy { it.id }
+    return runCatching { p(1).results }.getOrDefault(emptyList()).distinctBy { it.id }
 }
 
 /**
@@ -1109,12 +1112,35 @@ internal suspend fun saudiTop(api: com.alyoushw.watchhub.data.TmdbApi, type: Med
 
 /** The curated rows of the films or series page, all asked at once; each shows as it arrives, in the agreed order, if it has 3 titles or more. */
 class CatalogRowsViewModel(private val container: AppContainer, private val type: MediaType) : ViewModel() {
-    var rows by mutableStateOf<List<AnimeRow>>(emptyList())
+    /** The rows in their order; each is read only when it comes on screen (a weak TV is not asked for 23 lists at once). */
+    var order by mutableStateOf<List<String>>(emptyList())
         private set
+    val loaded = androidx.compose.runtime.mutableStateMapOf<String, AnimeRow>()
     var banner by mutableStateOf<List<SearchResult>>(emptyList())
         private set
     private var started = false
-    private val parts = java.util.concurrent.ConcurrentHashMap<String, AnimeRow>()
+    private var specs: Map<String, RowSpec> = emptyMap()
+    private val asked = HashSet<String>()
+    private val gate = kotlinx.coroutines.sync.Semaphore(3)
+    private val bannerRow get() = if (type == MediaType.TV) "airing" else "streaming"
+
+    /** Reads one row (once), at most three at a time. */
+    fun ensure(id: String) {
+        val s = specs[id] ?: return
+        if (!asked.add(id)) return
+        viewModelScope.launch {
+            gate.withPermit {
+                val api = container.api
+                val source = s.source ?: s.resolve?.let { r -> runCatching { r() }.getOrNull() }
+                // One page in the row; «الكل» opens the whole list.
+                val items = (s.fetch?.invoke() ?: s.pager?.let { f -> runCatching { f()(1).results }.getOrDefault(emptyList()) }
+                    ?: source?.let { src -> runCatching { api.page(src, 1).results }.getOrDefault(emptyList()) }.orEmpty())
+                    .filter { it.posterPath != null }.map { if (it.mediaType == null) it.copy(mediaType = type.path) else it }.distinctBy { it.id }
+                loaded[id] = AnimeRow(s.id, s.title, s.sub, items, source, s.ranked, s.icon, s.pager)
+                if (id == bannerRow) banner = items.filter { it.backdropPath != null }.take(8)
+            }
+        }
+    }
 
     fun load() {
         if (started) return
@@ -1200,22 +1226,10 @@ class CatalogRowsViewModel(private val container: AppContainer, private val type
                 source = src(mapOf("vote_average.gte" to "7.8", "vote_count.gte" to "150", "vote_count.lte" to "1200", "sort_by" to "vote_average.desc"))),
             RowSpec("legends", "أساطير السينما", "الأعلى تقييماً في التاريخ", WhIcons.Trophy, ranked = true, source = src(mapOf("vote_count.gte" to "5000", "sort_by" to "vote_average.desc"))),
         )
-        val order = specs.map { it.id }
-        fun publish() { rows = order.mapNotNull { parts[it] }.filter { it.items.size >= 3 } }
-        viewModelScope.launch {
-            specs.forEach { s ->
-                launch {
-                    val source = s.source ?: s.resolve?.let { r -> runCatching { r() }.getOrNull() }
-                    // Two pages (about 40 titles) in the row; «الكل» opens the whole list.
-                    val items = (s.fetch?.invoke() ?: s.pager?.let { firstChecked(it) }
-                        ?: source?.let { src -> (1..2).flatMap { n -> runCatching { api.page(src, n).results }.getOrDefault(emptyList()) } }.orEmpty())
-                        .filter { it.posterPath != null }.map { if (it.mediaType == null) it.copy(mediaType = type.path) else it }.distinctBy { it.id }
-                    parts[s.id] = AnimeRow(s.id, s.title, s.sub, items, source, s.ranked, s.icon, s.pager)
-                    publish()
-                    if (s.id == (if (tv) "airing" else "streaming")) banner = items.filter { it.backdropPath != null }.take(8)
-                }
-            }
-        }
+        this.specs = specs.associateBy { it.id }
+        order = specs.map { it.id }
+        ensure(bannerRow)
+        specs.take(3).forEach { ensure(it.id) }
     }
 
     private suspend fun forYou(): List<SearchResult> {
@@ -1433,12 +1447,15 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
         fun discover(extra: Map<String, String>, t: MediaType = type) = RowSource.Discover(t, ANIME_BASE + extra, false)
         suspend fun page(src: RowSource, n: Int = 1): List<SearchResult> = runCatching { container.api.page(src, n).results.filter { it.posterPath != null } }.getOrDefault(emptyList())
         suspend fun row(id: String, title: String, sub: String, icon: androidx.compose.ui.graphics.vector.ImageVector, src: RowSource, ranked: Boolean = false) =
-            put(AnimeRow(id, title, sub, (page(src) + page(src, 2)).distinctBy { it.id }, src, ranked, icon))
+            put(AnimeRow(id, title, sub, page(src), src, ranked, icon))
         fun isAnime(r: SearchResult) = 16 in r.genreIds && r.originalLanguage == "ja"
+        // At most three rows are read at a time: a weak TV is not asked for every list at once.
+        val gate = kotlinx.coroutines.sync.Semaphore(3)
+        fun kotlinx.coroutines.CoroutineScope.gated(block: suspend () -> Unit) = launch { gate.withPermit { block() } }
         viewModelScope.launch {
             // «اخترنا لك»: anime like the ones you watched (TMDB's own «if you liked this» for each), with the reason; then the
             // general suggestions that are anime. Already watched and «مو لي» titles are left out.
-            launch {
+            gated {
                 val history = container.history.entries.value
                 val watched = history.mapNotNull { it.tmdbId }.toSet()
                 val seeds = history.filter { it.tmdbId != null && (if (movies) it.kind == WatchEntry.MOVIE else it.kind != WatchEntry.MOVIE && it.kind != WatchEntry.LIVE) }
@@ -1461,7 +1478,7 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
                 val named = readableNames(container.api, list.map { it.item }, type)
                 picks = picks + (movies to list.mapIndexed { i, p -> p.copy(item = named[i]) })
             }
-            if (!movies) launch {
+            if (!movies) gated {
                 // The anime of this season that Animeify has, ordered by their MyAnimeList score (each read from MyAnimeList).
                 val titles = buildList {
                     var from = 0
@@ -1472,16 +1489,16 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
                 parts["$movies:animeify"] = AnimeRow("animeify", "الأفضل على أنمي فاي هذا الموسم", "أنميات الموسم الموجودة في أنمي فاي، مرتبة بتقييم MyAnimeList", scored, icon = WhIcons.Trophy)
                 publish()
             }
-            launch {
+            gated {
                 // This week's trending titles on TMDB that are anime (three pages, so the row is not short).
                 val r = (1..3).flatMap { n -> page(RowSource.Trending(type), n) }.filter(::isAnime).distinctBy { it.id }
                 put(AnimeRow("trending", "الأكثر رواجاً هذا الأسبوع", "حسب TMDB", r, ranked = true, icon = WhIcons.Whatshot))
             }
             if (!movies) {
-                launch { row("start", "ابدأ فيه الحين", "أنميات جديدة هذا الموسم ولسه بأول حلقاتها", WhIcons.Sparkle,
+                gated { row("start", "ابدأ فيه الحين", "أنميات جديدة هذا الموسم ولسه بأول حلقاتها", WhIcons.Sparkle,
                     discover(mapOf("first_air_date.gte" to today.minusDays(60).toString(), "first_air_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
                 // Checked title by title: the season airing now is the 2nd or later and started within about three months.
-                launch {
+                gated {
                     // Two sources: TMDB (the season airing now is the 2nd or later) and Animeify's anime of this season whose season is the 2nd or
                     // later (anime that TMDB lists as a new series of their own). Each Animeify one is found on TMDB by its name.
                     val tmdb = returningSeason(container.api, ANIME_BASE)
@@ -1496,11 +1513,11 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
                     }
                     put(AnimeRow("back", "رجع بموسم جديد", "أي أنمي نزل له موسم ثاني أو أكثر خلال آخر ٤ شهور", firstChecked(f), icon = WhIcons.Replay, pager = f))
                 }
-                launch { row("topseason", "الأعلى تقييماً هذا الموسم", "أنميات تُعرض الحين بأعلى تقييم", WhIcons.Trophy,
+                gated { row("topseason", "الأعلى تقييماً هذا الموسم", "أنميات تُعرض الحين بأعلى تقييم", WhIcons.Trophy,
                     discover(mapOf("air_date.gte" to today.minusDays(30).toString(), "air_date.lte" to today.toString(), "vote_count.gte" to "20", "sort_by" to "vote_average.desc"))) }
-                launch { row("soon", "قريباً", "يبدأ عرضه خلال الثلاث شهور الجاية", WhIcons.CalendarMonth,
+                gated { row("soon", "قريباً", "يبدأ عرضه خلال الثلاث شهور الجاية", WhIcons.CalendarMonth,
                     discover(mapOf("first_air_date.gte" to today.plusDays(1).toString(), "first_air_date.lte" to today.plusDays(90).toString(), "sort_by" to "popularity.desc"))) }
-                launch {
+                gated {
                     // More than 100 episodes: the episode count is read from each title.
                     val f = checked(container.api, discover(mapOf("vote_count.gte" to "100", "sort_by" to "vote_count.desc"))) { (it.numberOfEpisodes ?: 0) >= 100 }
                     put(AnimeRow("long", "طويل تعيش معه", "أكثر من ١٠٠ حلقة", firstChecked(f), icon = WhIcons.Layers, pager = f))
@@ -1508,38 +1525,38 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
                 // Genre rows, with the same genres and keywords as the «النوع» filter.
                 listOf("isekai" to "إيسيكاي (عالم آخر)", "romance+school" to "رومانسي ومدرسي", "comedy" to "كوميدي يضحكك", "mystery+psychological" to "غموض ونفسي",
                     "horror+supernatural" to "رعب وخوارق", "sports" to "رياضي", "slice" to "هادئ وشريحة من الحياة", "scifi+mecha" to "خيال علمي وميكا").forEach { (key, title) ->
-                    launch {
-                        val g = ANIME_GENRES.firstOrNull { it.key == key } ?: return@launch
+                    gated {
+                        val g = ANIME_GENRES.firstOrNull { it.key == key } ?: return@gated
                         val params = HashMap<String, String>()
                         params["with_genres"] = (listOf(16) + g.tv).distinct().joinToString(",")
                         if (g.kw.isNotEmpty()) {
                             val ids = g.kw.map { c -> runCatching { container.api.keywordIds(c) }.getOrDefault(emptyList()) }
-                            if (ids.any { it.isEmpty() }) return@launch
+                            if (ids.any { it.isEmpty() }) return@gated
                             params["with_keywords"] = ids.joinToString(",") { it.joinToString("|") }
                         }
                         params["vote_count.gte"] = "50"; params["sort_by"] = "popularity.desc"
                         row("g-$key", title, "", WhIcons.Anime, discover(params))
                     }
                 }
-                launch { row("today", "حلقات اليوم", "الأنمي اللي تنزل له حلقة اليوم", WhIcons.CalendarMonth,
+                gated { row("today", "حلقات اليوم", "الأنمي اللي تنزل له حلقة اليوم", WhIcons.CalendarMonth,
                     discover(mapOf("air_date.gte" to today.toString(), "air_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
-                launch {
+                gated {
                     // Finished, short (26 episodes or fewer) and well rated: the episode count is read from each title.
                     val f = checked(container.api, discover(mapOf("with_status" to "3", "vote_average.gte" to "7.5", "vote_count.gte" to "50", "sort_by" to "vote_count.desc"))) { (it.numberOfEpisodes ?: 0) in 1..26 }
                     put(AnimeRow("done", "مكتمل وتخلصه بأسبوع", "منتهي، ٢٦ حلقة أو أقل، وتقييمه ٧٫٥ أو أكثر", firstChecked(f), icon = WhIcons.CheckCircle, pager = f))
                 }
             } else {
-                launch { row("new", "أحدث أفلام الأنمي", "نزلت خلال السنة", WhIcons.Sparkle,
+                gated { row("new", "أحدث أفلام الأنمي", "نزلت خلال السنة", WhIcons.Sparkle,
                     discover(mapOf("primary_release_date.gte" to today.minusDays(365).toString(), "primary_release_date.lte" to today.toString(), "sort_by" to "popularity.desc"))) }
-                launch {
-                    val ghibli = runCatching { container.api.findCompany("Studio Ghibli") }.getOrNull() ?: return@launch
+                gated {
+                    val ghibli = runCatching { container.api.findCompany("Studio Ghibli") }.getOrNull() ?: return@gated
                     row("ghibli", "عالم جيبلي", "أفلام استوديو جيبلي", WhIcons.Studio, discover(mapOf("with_companies" to "${ghibli.id}", "sort_by" to "popularity.desc")))
                 }
-                launch {
-                    val shinkai = runCatching { container.api.findPerson("Makoto Shinkai") }.getOrNull() ?: return@launch
+                gated {
+                    val shinkai = runCatching { container.api.findPerson("Makoto Shinkai") }.getOrNull() ?: return@gated
                     row("shinkai", "ماكوتو شينكاي", "مخرج «اسمك» و«سوزومي»", WhIcons.Person, discover(mapOf("with_crew" to "${shinkai.id}", "sort_by" to "popularity.desc")))
                 }
-                launch {
+                gated {
                     // Films of the most popular anime series: found by the series' name, kept only when the film's name contains it.
                     val series = page(RowSource.Discover(MediaType.TV, ANIME_BASE + mapOf("sort_by" to "popularity.desc", "vote_count.gte" to "300"), false)).take(14)
                     val gate = kotlinx.coroutines.sync.Semaphore(4)
@@ -1553,16 +1570,16 @@ class AnimeRowsViewModel(private val container: AppContainer) : ViewModel() {
                     put(AnimeRow("companion", "أفلام تكمل مسلسلك", "أفلام أنميات مشهورة", films, icon = WhIcons.Collection))
                 }
             }
-            launch { row("gems", "جواهر ما يعرفها أحد", "تقييم ٨ أو أكثر من عدد قليل من المشاهدين", WhIcons.Diamond,
+            gated { row("gems", "جواهر ما يعرفها أحد", "تقييم ٨ أو أكثر من عدد قليل من المشاهدين", WhIcons.Diamond,
                 discover(mapOf("vote_average.gte" to "8", "vote_count.gte" to "60", "vote_count.lte" to "600", "sort_by" to "vote_average.desc"))) }
-            launch { row("legends", "أساطير لازم تشوفها", "الأعلى تقييماً في التاريخ", WhIcons.Trophy,
+            gated { row("legends", "أساطير لازم تشوفها", "الأعلى تقييماً في التاريخ", WhIcons.Trophy,
                 discover(mapOf("vote_count.gte" to if (movies) "800" else "1500", "sort_by" to "vote_average.desc")), ranked = true) }
-            launch { row("world", "الأكثر متابعة في العالم", "الأكثر تقييماً من الجمهور", WhIcons.Public, discover(mapOf("sort_by" to "vote_count.desc"))) }
-            launch { row("night", "فيلم أنمي لليلة", "ساعة إلى ساعتين وتقييمه عالي", WhIcons.Movie,
+            gated { row("world", "الأكثر متابعة في العالم", "الأكثر تقييماً من الجمهور", WhIcons.Public, discover(mapOf("sort_by" to "vote_count.desc"))) }
+            gated { row("night", "فيلم أنمي لليلة", "ساعة إلى ساعتين وتقييمه عالي", WhIcons.Movie,
                 discover(mapOf("with_runtime.lte" to "120", "with_runtime.gte" to "60", "vote_average.gte" to "7.5", "vote_count.gte" to "200", "sort_by" to "popularity.desc"), MediaType.MOVIE)) }
-            launch { row("cry", "قصص تبكيك", "دراما بتقييم عالي", WhIcons.Heart,
+            gated { row("cry", "قصص تبكيك", "دراما بتقييم عالي", WhIcons.Heart,
                 discover(mapOf("with_genres" to "16,18", "vote_average.gte" to "7.8", "vote_count.gte" to "200", "sort_by" to "popularity.desc"))) }
-            launch { row("fights", "قتالات أسطورية", "أكشن بتقييم عالي وشعبية كبيرة", WhIcons.Bolt,
+            gated { row("fights", "قتالات أسطورية", "أكشن بتقييم عالي وشعبية كبيرة", WhIcons.Bolt,
                 discover(mapOf("with_genres" to if (movies) "16,28" else "16,10759", "vote_average.gte" to "7.6", "vote_count.gte" to "400", "sort_by" to "popularity.desc"))) }
         }
     }
