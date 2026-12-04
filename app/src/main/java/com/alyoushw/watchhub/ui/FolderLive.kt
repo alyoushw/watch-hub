@@ -438,7 +438,7 @@ fun FolderLiveScreen() {
     val context = LocalContext.current
     val savedAccounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     val favorites by container.settings.folderFavorites.collectAsStateWithLifecycle()
-    val accounts = remember(savedAccounts) { savedAccounts.filter { it.isComplete } + FourU.account }
+    val accounts = remember(savedAccounts) { savedAccounts.filter { it.isComplete } + (if (FourU.HIDDEN) emptyList() else listOf(FourU.account)) }
     val colorOf = remember(accounts) { accounts.mapIndexed { i, a -> a.id to SERVER_COLORS[i % SERVER_COLORS.size] }.toMap() }
     val vm: FolderLiveViewModel = viewModel(key = "folderlive:${accounts.joinToString { it.id }}") {
         FolderLiveViewModel(container.xtream, accounts, container.liveFolderCache)
@@ -667,7 +667,7 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
     val container = appContainer()
     val context = LocalContext.current
     val saved by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
-    val accounts = remember(saved) { saved.filter { it.isComplete } + FourU.account }
+    val accounts = remember(saved) { saved.filter { it.isComplete } + (if (FourU.HIDDEN) emptyList() else listOf(FourU.account)) }
     val colorOf = remember(accounts) { accounts.mapIndexed { i, a -> a.id to SERVER_COLORS[i % SERVER_COLORS.size] }.toMap() }
     var loaded by remember(carrier, accounts) { mutableStateOf(false) }
     var node by remember(carrier, accounts) { mutableStateOf<ChannelNode?>(null) }

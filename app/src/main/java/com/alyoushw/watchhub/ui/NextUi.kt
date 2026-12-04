@@ -186,7 +186,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
     UpdateNotice()
     val savedXtream by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     LaunchedEffect(savedXtream) {
-        warmFolderCache(container.xtream, savedXtream.filter { it.isComplete } + com.alyoushw.watchhub.data.FourU.account, this, container.liveFolderCache)
+        warmFolderCache(container.xtream, savedXtream.filter { it.isComplete } + (if (com.alyoushw.watchhub.data.FourU.HIDDEN) emptyList() else listOf(com.alyoushw.watchhub.data.FourU.account)), this, container.liveFolderCache)
     }
     val backStack by nav.currentBackStackEntryAsState()
     val current = backStack?.destination?.route

@@ -121,7 +121,8 @@ class CloudSync(
     private var db: FirebaseFirestore? = null
     private var uid: String? = null
     private val listeners = mutableListOf<ListenerRegistration>()
-    private val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+    private val defaultDeviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+    private val deviceName get() = prefs.getString(KEY_DEVICE_NAME, null)?.takeIf { it.isNotBlank() } ?: defaultDeviceName
 
     // ---------- start-up and configuration ----------
 
@@ -465,8 +466,8 @@ class CloudSync(
             historyJobs.remove(key)?.cancel()
             sendHistory(key)
         }
-        // This device leaves «أجهزتي» (best effort: it is also hidden once its session is ended from another device).
-        userDoc()?.collection("devices")?.document(myDeviceId)?.delete()
+        // This device stays in «أجهزتي» as a past device (marked signed-out), so it can be seen and removed later.
+        userDoc()?.collection("devices")?.document(myDeviceId)?.update(mapOf("signedOut" to true, "lastSeen" to System.currentTimeMillis()))
         auth?.signOut()
         scope.launch {
             runCatching { androidx.credentials.CredentialManager.create(context).clearCredentialState(androidx.credentials.ClearCredentialStateRequest()) }
@@ -496,7 +497,7 @@ class CloudSync(
     // ---------- my devices ----------
 
     /** A device signed in to this account (it reports itself each time the app starts). */
-    data class Device(val id: String, val name: String, val tv: Boolean, val lastSeen: Long, val since: Long, val mine: Boolean, val version: String?)
+    data class Device(val id: String, val name: String, val tv: Boolean, val lastSeen: Long, val since: Long, val mine: Boolean, val version: String?, val signedOut: Boolean = false)
 
     private val _devices = MutableStateFlow<List<Device>>(emptyList())
     /** «أجهزتي»: every device still signed in to this account, this one first. */
@@ -515,7 +516,7 @@ class CloudSync(
         val tv = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) || !pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
         base.collection("devices").document(myDeviceId).set(
             mapOf("name" to deviceName, "tv" to tv, "lastSeen" to System.currentTimeMillis(), "since" to mySince(),
-                "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME),
+                "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME, "signedOut" to false),
             SetOptions.merge(),
         ).addOnFailureListener { Log.w(TAG, "device push failed", it) }
     }
@@ -525,6 +526,18 @@ class CloudSync(
         if (d.id == myDeviceId) { signOut(); return }
         userDoc()?.collection("devices")?.document(d.id)?.update("signOutFor", d.since)?.await()
             ?: throw CloudException("سجّل دخول أول")
+    }
+
+    /** Removes a device from «أجهزتي» entirely (a past, signed-out device). */
+    suspend fun removeDevice(d: Device) {
+        userDoc()?.collection("devices")?.document(d.id)?.delete()?.await() ?: throw CloudException("سجّل دخول أول")
+    }
+
+    /** Renames this device as it shows in «أجهزتي» (kept on this device and pushed to the account). */
+    fun renameThisDevice(name: String) {
+        val clean = name.trim().take(40)
+        prefs.edit().putString(KEY_DEVICE_NAME, clean.ifBlank { null }).apply()
+        userDoc()?.collection("devices")?.document(myDeviceId)?.update("name", deviceName)
     }
 
     // ---------- syncing ----------
@@ -706,11 +719,11 @@ class CloudSync(
                 snap.documents.firstOrNull { it.id == myDeviceId }?.let { d ->
                     if (d.getLong("signOutFor") == since) { scope.launch(Dispatchers.Main) { signOut() }; return@addSnapshotListener }
                 }
-                _devices.value = snap.documents.filter { d -> d.getLong("signOutFor").let { it == null || it != d.getLong("since") } }
-                    .map { d ->
+                _devices.value = snap.documents.map { d ->
+                        val out = d.getBoolean("signedOut") == true || (d.id != myDeviceId && d.getLong("signOutFor") != null && d.getLong("signOutFor") == d.getLong("since"))
                         Device(d.id, d.getString("name").orEmpty().ifBlank { "جهاز" }, d.getBoolean("tv") == true, d.getLong("lastSeen") ?: 0,
-                            d.getLong("since") ?: 0, d.id == myDeviceId, d.getString("version"))
-                    }.sortedWith(compareByDescending<Device> { it.mine }.thenByDescending { it.lastSeen })
+                            d.getLong("since") ?: 0, d.id == myDeviceId, d.getString("version"), out)
+                    }.sortedWith(compareByDescending<Device> { it.mine }.thenBy { it.signedOut }.thenByDescending { it.lastSeen })
             }
             listeners += base.collection("stats").addSnapshotListener { snap, e ->
                 if (e != null || snap == null) return@addSnapshotListener
@@ -1133,6 +1146,7 @@ class CloudSync(
         const val KEY_PROFILE = "profile"
         const val STATS_EVERY_MS = 20_000L
         const val KEY_DEVICE_ID = "deviceId"
+        const val KEY_DEVICE_NAME = "deviceName"
         const val KEY_SIGNIN_AT = "signedInAt"
         const val GUEST = "guest"
         const val PROGRESS_EVERY_MS = 10_000L

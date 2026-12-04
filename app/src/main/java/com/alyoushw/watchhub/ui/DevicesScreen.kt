@@ -17,6 +17,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,7 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alyoushw.watchhub.data.CloudSync
 import kotlinx.coroutines.launch
 
-/** «أجهزتي»: every device signed in to your account, with a button to sign any of them out from here. */
+/** «أجهزتي»: every device signed in to your account (past ones too), with sign-out, rename and remove. */
 @Composable
 fun DevicesScreen() {
     val cloud = appContainer().cloud
@@ -43,6 +44,9 @@ fun DevicesScreen() {
     val devices by cloud.devices.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf<CloudSync.Device?>(null) }
+    var removing by remember { mutableStateOf<CloudSync.Device?>(null) }
+    var renaming by remember { mutableStateOf<CloudSync.Device?>(null) }
+    var howTo by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
     LazyColumn(
@@ -54,7 +58,10 @@ fun DevicesScreen() {
             item { Text("سجّل دخولك من الإعدادات عشان تشوف أجهزتك.") }
             return@LazyColumn
         }
-        item { Text("الأجهزة المسجّل فيها دخول بحسابك. تقدر تطلّع أي جهاز من هنا، ويطلع بروحه أول ما يتصل بالنت.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { Text("كل الأجهزة اللي سبق سجّلت دخولك فيها بحسابك. تقدر تطلّع أي جهاز، تغيّر اسم جهازك، أو تحذف جهاز قديم من القائمة.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item {
+            OutlinedButton(onClick = { howTo = true }, modifier = Modifier.focusFrame()) { Text("➕ سجّل دخول جهاز جديد بالمسح") }
+        }
         message?.let { m -> item { Text(m, color = Gold) } }
         if (devices.isEmpty()) item { Text("ما فيه أجهزة ظاهرة بعد. الأجهزة تظهر هنا بعد ما تفتح عليها آخر نسخة من التطبيق.") }
         items(devices, key = { it.id }) { d ->
@@ -62,15 +69,24 @@ fun DevicesScreen() {
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(if (d.tv) WhIcons.Tv else WhIcons.Person, contentDescription = null, tint = Gold, modifier = Modifier.size(30.dp))
+                Icon(if (d.tv) WhIcons.Tv else WhIcons.Person, contentDescription = null, tint = if (d.signedOut) MaterialTheme.colorScheme.onSurfaceVariant else Gold, modifier = Modifier.size(30.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(d.name + if (d.mine) "  (هذا الجهاز)" else "", fontWeight = FontWeight.Bold)
+                    Text(
+                        d.name + when { d.mine -> "  (هذا الجهاز)"; d.signedOut -> "  (خرج)"; else -> "" },
+                        fontWeight = FontWeight.Bold,
+                        color = if (d.signedOut && !d.mine) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    )
                     Text("آخر استخدام: ${shortWhen(d.lastSeen)}" + (d.version?.let { " · نسخة $it" } ?: ""), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                OutlinedButton(onClick = { confirm = d }, modifier = Modifier.focusFrame()) { Text("تسجيل خروج") }
+                if (d.mine) OutlinedButton(onClick = { renaming = d }, modifier = Modifier.focusFrame()) { Text("اسم الجهاز") }
+                when {
+                    d.signedOut && !d.mine -> OutlinedButton(onClick = { removing = d }, modifier = Modifier.focusFrame()) { Text("حذف") }
+                    else -> OutlinedButton(onClick = { confirm = d }, modifier = Modifier.focusFrame()) { Text("تسجيل خروج") }
+                }
             }
         }
     }
+
     confirm?.let { d ->
         AlertDialog(
             onDismissRequest = { confirm = null },
@@ -87,6 +103,58 @@ fun DevicesScreen() {
             dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { confirm = null }) { Text("إلغاء") } },
         )
     }
+
+    removing?.let { d ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("حذف ${d.name} من القائمة؟") },
+            text = { Text("بينحذف الجهاز من قائمة أجهزتك. لو فتحت التطبيق عليه ودخلت مرة ثانية بيرجع يظهر.") },
+            confirmButton = {
+                TextButton(modifier = Modifier.focusFrame(), onClick = {
+                    removing = null
+                    scope.launch { message = runCatching { cloud.removeDevice(d) }.fold({ null }, { "ما قدرنا: ${it.message?.take(80)}" }) }
+                }) { Text("احذف", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { removing = null }) { Text("إلغاء") } },
+        )
+    }
+
+    renaming?.let { d ->
+        var name by remember(d.id) { mutableStateOf(d.name) }
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("اسم هذا الجهاز") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("يظهر هذا الاسم لك في «أجهزتي» على كل أجهزتك.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(name, { name = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(modifier = Modifier.focusFrame(), enabled = name.isNotBlank(), onClick = {
+                    cloud.renameThisDevice(name)
+                    renaming = null
+                    message = "تم تغيير اسم الجهاز."
+                }) { Text("حفظ") }
+            },
+            dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { renaming = null }) { Text("إلغاء") } },
+        )
+    }
+
+    if (howTo) AlertDialog(
+        onDismissRequest = { howTo = false },
+        title = { Text("تسجيل دخول جهاز جديد بالمسح") },
+        text = {
+            Text(
+                "تقدر تدخّل حسابك في أي جهاز جديد (تلفزيون أو جوال) بدون ما تكتب كلمة المرور فيه:\n\n" +
+                    "١. على الجهاز الجديد: افتح Watch Hub ← الإعدادات ← حسابك ← «دخول بالمسح»، بيطلع رمز QR.\n" +
+                    "٢. من هذا الجوال (المسجّل دخولك فيه): صوّر الرمز بالكاميرا، بيفتح التطبيق ويسألك تسمح.\n" +
+                    "٣. اضغط «اسمح»، والجهاز الجديد يدخل حسابك على طول.",
+                fontSize = 14.sp, lineHeight = 22.sp,
+            )
+        },
+        confirmButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { howTo = false }) { Text("تمام") } },
+    )
 }
 
 private fun shortWhen(ms: Long): String =
