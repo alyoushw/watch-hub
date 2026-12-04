@@ -113,7 +113,9 @@ class AppContainer(context: Context) {
 }
 
 @Serializable
-data class BrowseRequest(val title: String, val source: RowSource, val ranked: Boolean)
+/** A «عرض الكل» list: a TMDB list, or [pager] for lists checked title by title (each call makes a fresh one that reads page after page). */
+data class BrowseRequest(val title: String, val source: RowSource, val ranked: Boolean,
+    val pager: (() -> (suspend (Int) -> com.alyoushw.watchhub.data.SearchResponse))? = null)
 
 const val CRASH_FILE = "last_crash.txt"
 
