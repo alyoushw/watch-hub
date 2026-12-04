@@ -980,6 +980,7 @@ fun PlayerScreen(
                             .build()
                         menu = null
                     },
+                    onMoreAudio = session.moreAudio?.let { f -> { menu = null; f() } },
                     onSpeed = {
                         speed = it
                         player.setPlaybackSpeed(it)
@@ -1205,6 +1206,7 @@ private fun MenuPanel(
     onPickTrack: (Tracks.Group, Int) -> Unit,
     onSubtitlesOff: () -> Unit,
     onSpeed: (Float) -> Unit,
+    onMoreAudio: (() -> Unit)? = null,
 ) {
     val type = if (menu == Menu.AUDIO) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
     val options = buildList {
@@ -1281,7 +1283,8 @@ private fun MenuPanel(
                                 modifier = if (n == 0) Modifier.focusRequester(firstFocus) else Modifier,
                             ) { onPickTrack(g, i) }
                         }
-                        if (options.size <= 1) item { Hint("هذا الملف فيه صوت واحد بس") }
+                        if (onMoreAudio != null) item { MenuRow("ما لقيت كل الأصوات؟ اعرض أصوات القناة كلها", selected = false, onClick = onMoreAudio) }
+                        if (options.size <= 1 && onMoreAudio == null) item { Hint("هذا الملف فيه صوت واحد بس") }
                         item { SectionLabel("خيارات") }
                         item { MenuRow("تعزيز الصوت (للأفلام الهادية)", selected = boost, modifier = if (options.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier, onClick = onBoost) }
                         item { MenuRow("ما فيه صوت؟ استخدم قارئ الصوت الداخلي", selected = softwareAudio, onClick = onSoftwareAudio) }

@@ -405,11 +405,15 @@ class PlayerActivity : ComponentActivity() {
         session.title = e.title
         session.subtitle = e.subtitle
         session.live = e.isLive
+        session.moreAudio = if (e.isLive) ::showAllLiveAudio else null
         session.number = item.number
         session.hasPrevious = i > 0
         session.hasNext = i < queue.lastIndex
         if (e.isLive && item.recordHistory) preloadIndexes()
         loadJob?.cancel()
+        // A channel whose other audio tracks were asked for opens on its direct .ts link from then on.
+        if (e.isLive && !continueLive) item.urls.indexOfFirst { it.substringBefore('?').endsWith(".ts") }
+            .takeIf { it > 0 && e.key in liveTsKeys() }?.let { urlIndex = it }
         if (continueLive && e.isLive) {
             val uri = player.currentMediaItem?.localConfiguration?.uri?.toString()
             urlIndex = item.urls.indexOf(uri).coerceAtLeast(0)
@@ -431,6 +435,23 @@ class PlayerActivity : ComponentActivity() {
             started = true
             if (resumeAt > 0) Toast.makeText(this@PlayerActivity, "نكمل من ${formatTime(resumeAt)}", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun liveTsKeys(): Set<String> = getSharedPreferences("player", MODE_PRIVATE).getStringSet("liveTs", emptySet()).orEmpty()
+
+    /** «اعرض أصوات القناة كلها»: the same channel from its .ts link, where every audio track it carries shows; remembered for this channel. */
+    private fun showAllLiveAudio() {
+        val urls = current?.urls.orEmpty()
+        val ts = urls.indexOfFirst { it.substringBefore('?').endsWith(".ts") }
+        if (ts < 0 || ts == urlIndex) {
+            Toast.makeText(this, "هذي القناة تشتغل بالرابط المباشر، والأصوات اللي فوق هي كل اللي فيها", Toast.LENGTH_LONG).show()
+            return
+        }
+        entry?.key?.let { k -> getSharedPreferences("player", MODE_PRIVATE).edit().putStringSet("liveTs", liveTsKeys() + k).apply() }
+        urlIndex = ts
+        retries = 0
+        Toast.makeText(this, "نعيد تشغيل القناة بالرابط المباشر عشان تظهر كل الأصوات…", Toast.LENGTH_SHORT).show()
+        setMedia(0)
     }
 
     private fun setMedia(startAt: Long) {

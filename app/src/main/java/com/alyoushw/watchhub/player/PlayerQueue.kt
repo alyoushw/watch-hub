@@ -70,6 +70,8 @@ class PlayerSession {
     var sourceQualities by mutableStateOf<List<Pair<String, String>>>(emptyList())
     var sourceQuality by mutableStateOf<String?>(null)
     var sourceMessage by mutableStateOf<String?>(null)
+    /** Live channels: play the direct .ts link instead of .m3u8 (HLS shows only one audio track of each kind; the .ts link shows them all). */
+    var moreAudio by mutableStateOf<(() -> Unit)?>(null)
 }
 
 /**
