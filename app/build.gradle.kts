@@ -66,8 +66,9 @@ android {
     buildTypes {
         release {
             // R8 shrinks code and resources: the app was installing at ~100 MB mostly because unused library code stayed in.
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // TEMP (diagnostics): shrinking turned off to check whether R8 is what breaks the app on some devices.
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
