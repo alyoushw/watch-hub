@@ -632,14 +632,21 @@ private fun XtreamSection(onOpen: () -> Unit) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "الصق حساباتك ويُضاف الكل دفعة. تقدر تكتبها بأي طريقة:\n" +
-                            "• سطر لكل حساب: الاسم | الهوست | المستخدم | المرور\n" +
-                            "• أو كل خانة بسطر مع اسمها (بأي ترتيب)، وافصل بين الحسابات بسطر فاضي:\n" +
-                            "   الاسم: سترونج\n   الهوست: http://...\n   المستخدم: ...\n   المرور: ...\n" +
-                            "• أو رابط Xtream (get.php).",
+                        "الصق بياناتك بأي شكل جاك (نسخ من واتساب أو تيليقرام)، والتطبيق يطلّع الهوست والمستخدم والمرور بروحه. مثال:\n" +
+                            "   Username : 123456789\n   Password : abcdef123\n   http://example-server.tv\n" +
+                            "ويقبل كذلك رابط Xtream (get.php)، أو سطر: الاسم | الهوست | المستخدم | المرور. افصل بين الحسابات بسطر فاضي.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    OutlinedButton(
+                        modifier = Modifier.focusFrame(),
+                        onClick = {
+                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                            val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            if (text.isBlank()) android.widget.Toast.makeText(context, "الحافظة فاضية", android.widget.Toast.LENGTH_SHORT).show()
+                            else importText = if (importText.isBlank()) text else importText + "\n\n" + text
+                        },
+                    ) { Text("📋 الصق من الحافظة") }
                     OutlinedTextField(
                         value = importText,
                         onValueChange = { importText = it },
@@ -647,18 +654,24 @@ private fun XtreamSection(onOpen: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().tvTextField(),
                         minLines = 4,
                     )
-                    Text(
-                        if (importText.isBlank()) "" else "جاهز للإضافة: ${parsed.size} حساب",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    if (importText.isNotBlank()) {
+                        if (parsed.isEmpty()) Text("ما قدرت أتعرّف على حساب. تأكد إن فيه هوست ومستخدم ومرور.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                        else {
+                            Text("تعرّفت على ${parsed.size} حساب:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            parsed.forEach { a ->
+                                Text("• ${a.name.ifBlank { a.host.substringAfter("://") }} — ${a.host.substringAfter("://")} · ${a.username}",
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     modifier = Modifier.focusFrame(),
+                    enabled = parsed.isNotEmpty(),
                     onClick = {
-                        parsed.forEach { container.settings.saveXtreamAccount(it) }
+                        parsed.forEachIndexed { i, a -> container.settings.saveXtreamAccount(a.copy(name = a.name.ifBlank { "حساب ${container.settings.xtreamAccounts.value.size + i + 1}" })) }
                         importOpen = false
                         importText = ""
                         android.widget.Toast.makeText(context, "تمت إضافة ${parsed.size} حساب", android.widget.Toast.LENGTH_SHORT).show()
@@ -694,6 +707,20 @@ private fun XtreamSection(onOpen: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
+                    // Enabled accounts show how many channels, films and series they carry (counted once, then kept).
+                    if (!acc.off && acc.isComplete) {
+                        var counts by remember(acc.id) { mutableStateOf<Triple<Int, Int, Int>?>(null) }
+                        LaunchedEffect(acc.id) { counts = runCatching { container.xtream.counts(acc) }.getOrNull() }
+                        counts?.let { (live, movie, series) ->
+                            fun n(v: Int) = "%,d".format(v)
+                            Text(
+                                "📺 ${n(live)} قناة   ·   🎬 ${n(movie)} فيلم   ·   🎞 ${n(series)} مسلسل",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                            )
+                        } ?: Text("…نحسب المحتوى", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 TextButton(modifier = Modifier.focusFrame(), onClick = { editing = acc }) { Text("تعديل") }
                 // Switch an account off (it stays in the list, nothing uses it) or on again.

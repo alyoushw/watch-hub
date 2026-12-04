@@ -99,6 +99,7 @@ import kotlinx.coroutines.launch
 
 /** Channels, films and series of the user's Xtream Codes account, one category at a time. */
 class XtreamViewModel(private val api: XtreamApi, start: XtreamKind = XtreamKind.LIVE) : ViewModel() {
+    companion object { const val ALL = "__all__" }
     var kind by mutableStateOf(start)
         private set
     var categories by mutableStateOf<List<XtreamCategory>>(emptyList())
@@ -147,10 +148,11 @@ class XtreamViewModel(private val api: XtreamApi, start: XtreamKind = XtreamKind
                 return@launch
             }
             try {
-                if (reloadCategories) categories = api.categories(k)
-                val id = categoryId ?: categories.firstOrNull()?.id
+                // «الكل» sits on top: one tap lists every film (or series) of the account, to search across them all.
+                if (reloadCategories) categories = listOf(XtreamCategory(ALL, "🔍 الكل")) + api.categories(k)
+                val id = categoryId ?: categories.firstOrNull { it.id != ALL }?.id ?: ALL
                 selected = id
-                items = api.items(k, id)
+                items = if (id == ALL) api.all(k) else api.items(k, id)
             } catch (e: XtreamException) {
                 error = e.message
             }

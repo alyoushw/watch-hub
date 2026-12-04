@@ -97,21 +97,49 @@ data class XtreamAccount(
             }
         }
 
+        private val labelRe = Regex("^([\p{L} ]{2,}?)\s*[:=]\s*(.+)$")
+        private val bareHostRe = Regex("^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d{2,5})?(?:/.*)?$")
+
+        /**
+         * One pasted record (the lines of one account) -> an account, however it was copied:
+         *  - a full Xtream/M3U link (get.php / player_api / ?username=...),
+         *  - a single line "name | host | user | pass",
+         *  - labelled lines in any order (Username:/_user_:/Password:/_host_:...),
+         *  - and a mix: some labelled, the host (or the user/pass) on their own bare lines.
+         */
         private fun parseRecord(lines: List<String>): List<XtreamAccount> {
-            val fields = linkedMapOf<String, String>()
-            lines.forEach { line ->
-                val m = Regex("^([\\p{L} ]+?)\\s*[:=]\\s*(.+)$").find(line)
-                val key = m?.let { labelKey(it.groupValues[1]) }
-                if (key != null && key !in fields) fields[key] = m!!.groupValues[2].trim()
-            }
-            fields["host"]?.let { return listOfNotNull(build(fields["name"].orEmpty(), it, fields["user"].orEmpty(), fields["pass"].orEmpty())) }
             if (lines.size == 1) return listOfNotNull(parseOne(lines[0]))
-            // Bare values, one per line: find the host, then user and pass follow it.
-            val hostIdx = lines.indexOfFirst { it.contains("://") || Regex("\\.[A-Za-z]{2,}").containsMatchIn(it) }
-            if (hostIdx in 0..(lines.size - 3)) {
-                return listOfNotNull(build(lines.take(hostIdx).joinToString(" "), lines[hostIdx], lines[hostIdx + 1], lines[hostIdx + 2]))
+            // A full login link on any line carries everything by itself.
+            lines.forEach { l ->
+                if (l.contains("://") && (l.contains("username=", true) || l.contains("get.php", true) || l.contains("player_api", true)))
+                    parseOne(l)?.let { return listOf(it) }
             }
-            return emptyList()
+            val fields = linkedMapOf<String, String>()
+            val rest = mutableListOf<String>()
+            lines.forEach { line ->
+                val m = labelRe.find(line)
+                val key = m?.let { labelKey(it.groupValues[1]) }
+                // "http://host" matches the label regex with key = "http": keep it as a bare line, not a field.
+                if (key != null && !m!!.groupValues[2].trim().contains("://")) {
+                    if (key !in fields) fields[key] = m.groupValues[2].trim()
+                } else rest += line.trim()
+            }
+            // The host may be a bare URL or domain on its own line.
+            if (fields["host"].isNullOrBlank()) {
+                val i = rest.indexOfFirst { it.contains("://") || bareHostRe.matches(it) }
+                if (i >= 0) fields["host"] = rest.removeAt(i)
+            }
+            // What is left and looks like a credential (no spaces, has a digit or is plain ASCII) fills the
+            // still-empty user/pass, in the order written.
+            val creds = rest.filter { it.isNotBlank() && !it.contains(' ') && !it.contains("://") && it.length in 2..64 &&
+                (it.any { c -> c.isDigit() } || it.all { c -> c.code < 128 && c.isLetterOrDigit() }) }
+            val need = buildList { if (fields["user"].isNullOrBlank()) add("user"); if (fields["pass"].isNullOrBlank()) add("pass") }
+            need.forEachIndexed { i, k -> creds.getOrNull(i)?.let { fields[k] = it } }
+            // A leftover with spaces or letters, not used elsewhere, is the account's name.
+            if (fields["name"].isNullOrBlank())
+                rest.firstOrNull { it != fields["host"] && it !in creds && it.any { c -> c.isLetter() } }?.let { fields["name"] = it }
+            val host = fields["host"] ?: return emptyList()
+            return listOfNotNull(build(fields["name"].orEmpty(), host, fields["user"].orEmpty(), fields["pass"].orEmpty()))
         }
 
         private fun parseOne(line: String): XtreamAccount? {
@@ -244,6 +272,18 @@ class XtreamApi(private val settings: SettingsStore) {
                 XtreamCategory(id, c.text("category_name") ?: id)
             }
             .distinctBy { it.id }
+
+    private val countsMemo = java.util.concurrent.ConcurrentHashMap<String, Triple<Int, Int, Int>>()
+
+    /** How many channels, films and series an account has (asked once, then kept). */
+    suspend fun counts(account: XtreamAccount): Triple<Int, Int, Int> {
+        val k = "${account.host}|${account.username}"
+        countsMemo[k]?.let { return it }
+        val live = runCatching { all(XtreamKind.LIVE, account).size }.getOrDefault(0)
+        val movie = runCatching { all(XtreamKind.MOVIE, account).size }.getOrDefault(0)
+        val series = runCatching { all(XtreamKind.SERIES, account).size }.getOrDefault(0)
+        return Triple(live, movie, series).also { countsMemo[k] = it }
+    }
 
     private val categoryNamesMemo = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
 
