@@ -97,17 +97,31 @@ data class XtreamAccount(
             }
         }
 
-        private val labelRe = Regex("""^([\p{L} ]{2,}?)\s*[:=]\s*(.+)$""")
-        private val bareHostRe = Regex("""^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d{2,5})?(?:/.*)?$""")
+        // A chat app (WhatsApp/Telegram) puts a timestamp and sender before each line; drop it so the data shows through.
+        private val chatPrefix = Regex("""^\s*(?:\[[^\]]*\]|\d{1,2}[/.]\d{1,2}[/.]\d{2,4},?\s+\d{1,2}:\d{2}(?:\s*[APap]\.?[Mm]\.?)?\s*[-–])\s*""")
+        // A known field label (Arabic or English) found anywhere in a line, with its value after the colon.
+        private val labelAny = Regex("""(?i)(username|user|password|pass|host|url|server|portal|اسم المستخدم|المستخدم|مستخدم|كلمة المرور|المرور|باسورد|الباسورد|الهوست|هوست|الرابط|رابط|السيرفر|سيرفر|الاسم)\s*[:=]\s*(\S.*)$""")
+        private val urlRe = Regex("""https?://[^\s]+""", RegexOption.IGNORE_CASE)
+        private val domainRe = Regex("""[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d{2,5})?(?:/\S*)?""")
+
+        private fun fieldOf(label: String): String {
+            val s = label.lowercase()
+            return when {
+                "user" in s || "مستخدم" in s -> "user"
+                "pass" in s || "مرور" in s || "باسورد" in s -> "pass"
+                "host" in s || "url" in s || "server" in s || "portal" in s || "هوست" in s || "رابط" in s || "سيرفر" in s -> "host"
+                else -> "name"
+            }
+        }
 
         /**
-         * One pasted record (the lines of one account) -> an account, however it was copied:
-         *  - a full Xtream/M3U link (get.php / player_api / ?username=...),
-         *  - a single line "name | host | user | pass",
-         *  - labelled lines in any order (Username:/_user_:/Password:/_host_:...),
-         *  - and a mix: some labelled, the host (or the user/pass) on their own bare lines.
+         * One pasted record (the lines of one account) -> an account, however it was copied: a full Xtream/M3U link,
+         * a single "name | host | user | pass" line, labelled lines in any order, bare host/user/pass lines, and even
+         * text copied straight from WhatsApp or Telegram (the "[time] sender:" before each line is ignored).
          */
-        private fun parseRecord(lines: List<String>): List<XtreamAccount> {
+        private fun parseRecord(raw: List<String>): List<XtreamAccount> {
+            val lines = raw.map { it.replaceFirst(chatPrefix, "").trim() }.filter { it.isNotEmpty() }
+            if (lines.isEmpty()) return emptyList()
             if (lines.size == 1) return listOfNotNull(parseOne(lines[0]))
             // A full login link on any line carries everything by itself.
             lines.forEach { l ->
@@ -117,30 +131,30 @@ data class XtreamAccount(
             val fields = linkedMapOf<String, String>()
             val rest = mutableListOf<String>()
             lines.forEach { line ->
-                val m = labelRe.find(line)
-                val key = m?.let { labelKey(it.groupValues[1]) }
-                // "http://host" matches the label regex with key = "http": keep it as a bare line, not a field.
-                if (key != null && !m!!.groupValues[2].trim().contains("://")) {
-                    if (key !in fields) fields[key] = m.groupValues[2].trim()
-                } else rest += line.trim()
+                val m = labelAny.find(line)
+                if (m != null) {
+                    val key = fieldOf(m.groupValues[1])
+                    var v = m.groupValues[2].trim()
+                    if (key == "host") v = urlRe.find(v)?.value ?: domainRe.find(v)?.value ?: v
+                    if (key !in fields) fields[key] = v
+                } else rest += line
             }
-            // The host may be a bare URL or domain on its own line.
+            // Host may be a bare URL or domain on its own line (no label).
             if (fields["host"].isNullOrBlank()) {
-                val i = rest.indexOfFirst { it.contains("://") || bareHostRe.matches(it) }
-                if (i >= 0) fields["host"] = rest.removeAt(i)
+                for (l in rest) {
+                    val h = urlRe.find(l)?.value ?: domainRe.find(l)?.value
+                    if (h != null) { fields["host"] = h; rest.remove(l); break }
+                }
             }
-            // What is left and looks like a credential (no spaces, has a digit or is plain ASCII) fills the
-            // still-empty user/pass, in the order written.
+            // What is left and looks like a credential (no spaces, has a digit or plain ASCII) fills the empty user/pass.
             val creds = rest.filter { it.isNotBlank() && !it.contains(' ') && !it.contains("://") && it.length in 2..64 &&
                 (it.any { c -> c.isDigit() } || it.all { c -> c.code < 128 && c.isLetterOrDigit() }) }
             val need = buildList { if (fields["user"].isNullOrBlank()) add("user"); if (fields["pass"].isNullOrBlank()) add("pass") }
             need.forEachIndexed { i, k -> creds.getOrNull(i)?.let { fields[k] = it } }
-            // A leftover with spaces or letters, not used elsewhere, is the account's name.
-            if (fields["name"].isNullOrBlank())
-                rest.firstOrNull { it != fields["host"] && it !in creds && it.any { c -> c.isLetter() } }?.let { fields["name"] = it }
             val host = fields["host"] ?: return emptyList()
             return listOfNotNull(build(fields["name"].orEmpty(), host, fields["user"].orEmpty(), fields["pass"].orEmpty()))
         }
+
 
         private fun parseOne(line: String): XtreamAccount? {
             if (line.isBlank()) return null
