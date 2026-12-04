@@ -66,9 +66,8 @@ android {
     buildTypes {
         release {
             // R8 shrinks code and resources: the app was installing at ~100 MB mostly because unused library code stayed in.
-            // TEMP (diagnostics): shrinking turned off to check whether R8 is what breaks the app on some devices.
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
@@ -162,3 +161,52 @@ dependencies {
     implementation(libs.zxing.core)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
+
+// ---------------------------------------------------------------------------
+// Old-Android safety net (permanent): a regex that uses a Unicode *script* or
+// *block* property (e.g. \p{IsLatin}, \p{Hiragana}) compiles fine on modern
+// Android but throws at runtime on Android 9 and older TV boxes (Sony, some
+// Xiaomi), crashing the app at startup before anything can catch it. We hit
+// this twice. This check fails the build — every build, debug and release,
+// local and CI — if such a property appears in the source, naming the file and
+// line, so it can never reach a device again. General categories like \p{L},
+// \p{N}, \p{Nd}, \p{Mn} are fine and stay allowed; use plain character ranges
+// (A-Za-z, \u3040-\u30FF, …) instead of script names.
+val checkUnsupportedRegex by tasks.registering {
+    group = "verification"
+    description = "Fails if a regex uses a Unicode script/block property that crashes on old Android."
+    val srcDir = file("src/main")
+    doLast {
+        // One- and two-letter Unicode general categories + POSIX classes that old Android DOES support.
+        val okNames = setOf(
+            "L", "Lu", "Ll", "Lt", "Lm", "Lo", "M", "Mn", "Mc", "Me", "N", "Nd", "Nl", "No",
+            "P", "Pc", "Pd", "Ps", "Pe", "Pi", "Pf", "Po", "S", "Sm", "Sc", "Sk", "So",
+            "Z", "Zs", "Zl", "Zp", "C", "Cc", "Cf", "Cs", "Co", "Cn",
+            "Alpha", "Digit", "Alnum", "Space", "Punct", "Upper", "Lower", "Blank",
+            "Cntrl", "Graph", "Print", "XDigit", "ASCII", "javaLetter", "javaLetterOrDigit",
+        )
+        // Matches \p{...} or \P{...} with one or two leading backslashes (normal or raw string).
+        val prop = Regex("""\\{1,2}[pP]\{([^}]*)}""")
+        val offenders = mutableListOf<String>()
+        srcDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { f ->
+            f.readLines().forEachIndexed { idx, line ->
+                prop.findAll(line).forEach { m ->
+                    val name = m.groupValues[1].trim().removePrefix("^")
+                    val bad = name.startsWith("Is") || name.startsWith("In") ||
+                        name.startsWith("sc=") || name.startsWith("script=") ||
+                        name.startsWith("blk=") || name.startsWith("block=") ||
+                        (name.length > 2 && name !in okNames)
+                    if (bad) offenders += "  ${f.relativeTo(projectDir)}:${idx + 1}  ->  \\p{$name}"
+                }
+            }
+        }
+        if (offenders.isNotEmpty()) {
+            throw GradleException(
+                "Regex uses a Unicode script/block property that CRASHES on Android 9 / old TV boxes.\n" +
+                    "Replace it with a plain character range (see XtreamApi.kt / NextUi.kt). Found:\n" +
+                    offenders.joinToString("\n"),
+            )
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(checkUnsupportedRegex) }

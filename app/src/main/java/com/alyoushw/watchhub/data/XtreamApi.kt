@@ -629,7 +629,8 @@ class XtreamApi(private val settings: SettingsStore) {
         private val nonWord = Regex("""[^\p{L}\p{Nd}]+""")
         private val spaces = Regex("""\s+""")
         private val latinLetter = Regex("[a-z]")
-        private val nonLatin = Regex("""[^\p{IsLatin}\p{Nd} ]""")
+        // Plain ranges (basic + accented Latin): Unicode script properties crash on Android 9 / old TV boxes.
+        private val nonLatin = Regex("""[^A-Za-zÀ-ɏ\p{Nd} ]""")
 
         /** "AR| The Batman (2022) 4K" → "the batman"; also folds Arabic letter variants. */
         fun normalizeTitle(raw: String): String {
