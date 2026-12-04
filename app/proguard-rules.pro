@@ -1,5 +1,9 @@
 # Watch Hub R8 rules (release builds shrink code and resources to keep the installed size small).
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,SourceFile,LineNumberTable
+
+# Keep class/method names readable so a crash report from a release build names the real
+# source location (R8 still shrinks unused code; only the renaming is turned off).
+-dontobfuscate
 
 # kotlinx.serialization: keep generated serializers of every @Serializable class
 -keepclassmembers class **$$serializer { *; }

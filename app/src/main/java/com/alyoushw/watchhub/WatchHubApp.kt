@@ -123,6 +123,13 @@ class WatchHubApp : Application() {
     lateinit var container: AppContainer
         private set
 
+    // The crash handler is installed as early as possible — before any init below — so a crash at
+    // startup is still written and sent. (A crash before this point can't be caught by the app.)
+    override fun attachBaseContext(base: android.content.Context) {
+        super.attachBaseContext(base)
+        runCatching { installCrashReporter() }
+    }
+
     override fun onCreate() {
         super.onCreate()
         // Last run's crash goes to the site (once), so it can be fixed without asking for a screenshot.
@@ -144,17 +151,6 @@ class WatchHubApp : Application() {
                 }
             }
         }.start()
-        // A crash leaves its reason in a file; the next start shows it (see CrashNotice) and sends it.
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            val stamp = System.currentTimeMillis()
-            val text = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}\n" +
-                error.stackTraceToString().take(6000)
-            runCatching { File(filesDir, CRASH_FILE).writeText(text) }
-            // Send it right away too (short timeout), so a crash at startup still reaches the site.
-            runCatching { postCrash(text, stamp, 5_000) }
-            previous?.uncaughtException(thread, error)
-        }
         com.alyoushw.watchhub.data.FourU.initialize(this)
         com.alyoushw.watchhub.data.FourU.warm()
         container = AppContainer(this)
@@ -165,6 +161,19 @@ class WatchHubApp : Application() {
         runCatching { com.alyoushw.watchhub.data.NewEpisodesWorker.schedule(this) }
         runCatching { com.alyoushw.watchhub.data.AdminReportsWorker.schedule(this) }
         runCatching { com.alyoushw.watchhub.data.MatchReminders.schedule(this) }
+    }
+
+    /** Writes every uncaught crash to a file and sends it to the site right away (startup crashes included). */
+    private fun installCrashReporter() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            val stamp = System.currentTimeMillis()
+            val text = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}\n" +
+                error.stackTraceToString().take(6000)
+            runCatching { File(filesDir, CRASH_FILE).writeText(text) }
+            runCatching { postCrash(text, stamp, 8_000) }
+            previous?.uncaughtException(thread, error)
+        }
     }
 
     /** On the next start, sends last_crash.txt to the site if it wasn't sent yet. */
