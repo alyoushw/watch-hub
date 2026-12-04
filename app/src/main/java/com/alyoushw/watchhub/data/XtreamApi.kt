@@ -97,8 +97,8 @@ data class XtreamAccount(
             }
         }
 
-        private val labelRe = Regex("^([\p{L} ]{2,}?)\s*[:=]\s*(.+)$")
-        private val bareHostRe = Regex("^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d{2,5})?(?:/.*)?$")
+        private val labelRe = Regex("""^([\p{L} ]{2,}?)\s*[:=]\s*(.+)$""")
+        private val bareHostRe = Regex("""^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d{2,5})?(?:/.*)?$""")
 
         /**
          * One pasted record (the lines of one account) -> an account, however it was copied:
