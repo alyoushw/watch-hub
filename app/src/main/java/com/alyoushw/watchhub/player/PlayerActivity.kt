@@ -161,6 +161,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }
     private var retries = 0
+    private var tracksNoticeFor: String? = null
     private var started = false
     private var loadJob: Job? = null
 
@@ -222,6 +223,19 @@ class PlayerActivity : ComponentActivity() {
             .setPreferredTextLanguages("ar")
             .build()
         player.addListener(object : Player.Listener {
+            /** A live channel with several audio tracks or with subtitles says so once when it starts. */
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                if (entry?.isLive != true) return
+                val key = "${entry?.key}|$urlIndex"
+                if (tracksNoticeFor == key) return
+                val audio = tracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO }.sumOf { g -> (0 until g.length).count { g.isTrackSupported(it) } }
+                val text = tracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_TEXT }.sumOf { g -> (0 until g.length).count { g.isTrackSupported(it) } }
+                if (audio == 0) return
+                tracksNoticeFor = key
+                val parts = listOfNotNull(if (audio > 1) "$audio أصوات" else null, if (text > 0) "$text ترجمات" else null)
+                if (parts.isNotEmpty()) Toast.makeText(this@PlayerActivity, "هذي القناة فيها ${parts.joinToString(" و ")} — تختارها من زر الصوت والترجمة", Toast.LENGTH_LONG).show()
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (phoneCast?.relaying == true) return
                 if (session.preparingSource || stoppedSourcePosition != null || isFinishing) return
