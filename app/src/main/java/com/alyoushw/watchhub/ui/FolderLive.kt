@@ -54,6 +54,7 @@ import com.alyoushw.watchhub.data.XtreamKind
 import com.alyoushw.watchhub.player.PlayerActivity
 import com.alyoushw.watchhub.player.QueueItem
 import com.alyoushw.watchhub.player.qualityTags
+import com.alyoushw.watchhub.AppContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -113,7 +114,7 @@ private fun isUnwanted(name: String): Boolean {
 
 /** Drops a leading feed prefix like "UHD:", "F:", "NM:", "VIP:", "AR:" so it does not pollute the
  *  quality or the brand (the resolution lives at the end of the name). */
-private fun stripFeedPrefix(name: String): String =
+internal fun stripFeedPrefix(name: String): String =
     name.replaceFirst(FlFeedPrefix, "")
 
 /** The top section of a channel from its category and name. */
@@ -121,6 +122,7 @@ private fun sectionOf(text: String): String {
     val t = normKey(text)
     fun has(vararg k: String) = k.any { it in t }
     return when {
+        has("شاهد", "shahid") && has("sport", "سبورت", "رياض") -> "رياضة"
         has("news", "اخبار", "jazeera", "الجزير", "alarabiya", "العربيه", "الحدث", "sky news", "cnn", "bbc", "euronews") -> "أخبار"
         has("kids", "cartoon", "atfal", "اطفال", "spacetoon", "سبيستون", "baraem", "براعم", "jeem", "جيم", "majid", "ماجد", "disney", "nick") -> "أطفال"
         has("aflam", "افلam", "افلام", "movie", "cinema", "سينما", "film", "box office", "mbc2", "mbc max", "rotana cinema", "osn movies", "action") -> "أفلام"
@@ -144,7 +146,7 @@ private fun qualityRank(label: String): Int =
 
 private val BRAND_DECORATORS = setOf("ar", "en", "eng", "عربي", "عربيه", "vip", "hd", "fhd", "uhd", "sd", "4k", "8k", "hevc", "raw", "h265", "hdr", "tv", "plus", "backup", "new")
 
-private fun canonicalBrand(categoryAndName: String): String {
+internal fun canonicalBrand(categoryAndName: String): String {
     val n = normKey(categoryAndName)
     fun has(vararg k: String) = k.any { it in n }
     return when {
@@ -153,6 +155,7 @@ private fun canonicalBrand(categoryAndName: String): String {
         has("bein", "بين") && has("news", "اخبار") -> "beIN News"
         has("bein", "بين") -> "beIN"
         has("الوان", "alwan") -> "ألوان"
+        has("شاهد", "shahid") && has("sport", "سبورت", "رياض") -> "شاهد سبورت"
         has("ثماني", "ثمانيه", "thmany", "thamany", "thamanya") -> "الثمانية"
         has("سولو", "solo") -> "سولو"
         has("ssc") -> "SSC"
@@ -174,7 +177,7 @@ private fun cleanBrand(text: String): String {
     return kept.joinToString(" ").trim().ifBlank { text.trim() }
 }
 
-private fun numberOf(name: String): Int? {
+internal fun numberOf(name: String): Int? {
     val cleaned = name.replace(FlQualNum, " ")
     var seenLetter = false
     var last: Int? = null
@@ -194,6 +197,7 @@ private fun brandPriority(label: String): Int = when (label) {
     "beIN Sport" -> 0
     "الثمانية" -> 10
     "ألوان" -> 20
+    "شاهد سبورت" -> 22
     "سولو" -> 30
     "SSC" -> 40
     "الكأس" -> 50
@@ -220,7 +224,7 @@ private val folderJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = t
 @kotlinx.serialization.Serializable
 private class FolderDisk(val key: String, val at: Long, val sections: List<Section>)
 
-private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }
+private fun accountsKey(accounts: List<XtreamAccount>) = "v2|" + accounts.filter { it.isComplete }.joinToString { it.id }
 
 /** The lookup map is derived from the tree, so only the tree itself is stored on disk. */
 private fun rebuildAll(sections: List<Section>): Map<String, ChannelNode> {
@@ -680,8 +684,9 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
             ?: runCatching { loadFolderTree(container.xtream, accounts, container.liveFolderCache)?.second }.getOrNull()
         val num = numberOf(stripFeedPrefix(deSuper(carrier)))
         val brand = canonicalBrand(carrier)
-        node = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == brand }
-            ?.maxByOrNull { n -> n.qualities.sumOf { it.hits.size } }
+        val same = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == brand }.orEmpty()
+        node = (same.filter { it.key.startsWith("رياضة\u0001") }.ifEmpty { same })
+            .maxByOrNull { n -> n.qualities.sumOf { it.hits.size } }
         loaded = true
     }
 
@@ -703,9 +708,9 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         !loaded -> Text("نجمع قنواتك…")
         n == null -> fallback()
         else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(n.title + (picked?.let { "  ‹  ${it.label}" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            picked?.let { Text(n.title + "  ‹  ${it.label}", fontWeight = FontWeight.Bold, fontSize = 15.sp) }
             val q = picked
-            LazyColumn(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.6f).coerceIn(150f, 520f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.55f).coerceIn(150f, 520f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (q == null) {
                     items(n.qualities) { ql -> QualityRow(ql, colorOf, accent) { if (ql.hits.size <= 1) play(ql.hits.first(), ql.hits) else picked = ql } }
                 } else {
@@ -727,3 +732,20 @@ private val FlNonWord = Regex("[^\\p{L}\\p{Nd}]+")
 private val FlBrackets = Regex("[(\\[{][^)\\]}]*[)\\]}]")
 private val FlQual = Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr)\\b")
 private val FlSpaces = Regex("\\s+")
+
+
+/**
+ * The sports brands of your accounts with the channel numbers each one has (beIN Sport 1..8, ألوان 1..3, شاهد سبورت…),
+ * read from the same folder tree as the live folders, so «ألوان أفلام» and the like never mix in.
+ */
+internal suspend fun sportBrandNumbers(container: AppContainer, accounts: List<XtreamAccount>): List<Pair<String, List<Int>>> {
+    val key = accountsKey(accounts)
+    val sections = (folderCache?.takeIf { it.key == key }
+        ?: withContext(Dispatchers.IO) { loadFolderDisk(container.liveFolderCache, key) }
+        ?: runCatching { loadFolderTree(container.xtream, accounts, container.liveFolderCache) }.getOrNull()?.let { folderCache?.takeIf { c -> c.key == key } })
+        ?.sections ?: return emptyList()
+    return sections.firstOrNull { it.label == "رياضة" }?.brands.orEmpty()
+        .filter { b -> brandPriority(b.label) < 900 }
+        .map { b -> b.label to b.channels.mapNotNull { it.number }.distinct().sorted() }
+        .filter { it.second.isNotEmpty() }
+}

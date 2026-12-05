@@ -16,6 +16,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -89,6 +92,7 @@ private object SourceCache {
 }
 
 /** Every source of every channel matching the search, gathered from all your accounts, grouped by channel. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
     val container = appContainer()
@@ -122,6 +126,12 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
         MatchPrefs.get(context, m.leagueSlug)?.let { openKey = it }
     }
 
+    // The sports brands of your accounts with the numbers each has (from the live folders): beIN 1..8, ألوان 1..3, شاهد سبورت…
+    var sportOptions by remember { mutableStateOf<List<Pair<String, List<Int>>>>(emptyList()) }
+    LaunchedEffect(accounts) {
+        if (accounts.isNotEmpty()) sportOptions = runCatching { sportBrandNumbers(container, accounts) }.getOrDefault(emptyList())
+    }
+    var showSearch by remember { mutableStateOf(false) }
     var groups by remember { mutableStateOf<List<SourceGroup>>(emptyList()) }
     LaunchedEffect(all, query, exact) {
         val src = all ?: return@LaunchedEffect
@@ -154,19 +164,38 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
     // A wide screen (TV): the dialog takes most of the width instead of the narrow default.
     val wideScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
     AlertDialog(
-        modifier = if (wideScreen) Modifier.fillMaxWidth(0.8f) else Modifier,
+        modifier = if (wideScreen) Modifier.fillMaxWidth(0.55f).fillMaxHeight(0.94f) else Modifier,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = !wideScreen),
         onDismissRequest = onClose,
         title = { Text("${m.home} - ${m.away}") },
         text = {
             Column(Modifier.steeringKeys(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (m.broadcasts.isNotEmpty()) Text("الناقلة حسب المصدر: ${m.broadcasts.joinToString("، ")}", fontSize = 12.sp)
-                if (carriers.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (sportOptions.isNotEmpty()) {
+                    val exBrand = exact?.let { canonicalBrand(it) }
+                    val exNum = exact?.let { numberOf(stripFeedPrefix(deSuper(it))) }
+                    val carrierNums = carriers.filter { canonicalBrand(it) == exBrand }.mapNotNull { numberOf(stripFeedPrefix(deSuper(it))) }
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        sportOptions.forEach { (brand, nums) ->
+                            val carried = carriers.firstOrNull { canonicalBrand(it) == brand }?.let { numberOf(stripFeedPrefix(deSuper(it))) }
+                            FilterChip(modifier = Modifier.focusFrame(), selected = exBrand == brand,
+                                onClick = { exact = "$brand ${carried?.takeIf { it in nums } ?: nums.first()}"; query = ""; showSearch = false },
+                                label = { Text(if (brand == "beIN Sport") "beIN SPORTS" else brand) })
+                        }
+                    }
+                    // The numbers this brand has in your accounts; the gold ones carry this match.
+                    sportOptions.firstOrNull { it.first == exBrand }?.second?.let { nums ->
+                        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            nums.forEach { n ->
+                                FilterChip(modifier = Modifier.focusFrame().then(if (n in carrierNums) Modifier.border(2.dp, Color(0xFFFFD36B), RoundedCornerShape(8.dp)) else Modifier), selected = exNum == n,
+                                    onClick = { exact = "$exBrand $n"; query = ""; showSearch = false }, label = { Text("$n") })
+                            }
+                        }
+                    }
+                } else if (carriers.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     carriers.forEach { c -> FilterChip(modifier = Modifier.focusFrame(), selected = exact == c, onClick = { exact = c; query = "" }, label = { Text(c) }) }
                 }
                 // With the carrying channel chosen, the search box and league chips stay folded away so the qualities get the room
                 // (a car screen is very short); «بحث آخر» opens them.
-                var showSearch by remember { mutableStateOf(false) }
                 if (exact == null || showSearch) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         // The channels that carry this competition here (Thmanyah: the Saudi league; beIN: the European leagues), then your own search.
@@ -174,15 +203,13 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
                     }
                     OutlinedTextField(value = query, onValueChange = { exact = null; query = it }, label = { Text("بحث آخر عن قناة (اختياري)") },
                         modifier = Modifier.fillMaxWidth().tvTextField(), keyboardOptions = tvKeyboard(), singleLine = true)
-                } else {
-                    TextButton(modifier = Modifier.focusFrame(), onClick = { showSearch = true }) { Text("🔍 بحث آخر") }
                 }
                 val searchList: @Composable () -> Unit = {
                 when {
                     accounts.isEmpty() -> Text("أضف حساب IPTV من الإعدادات أول.")
                     all == null -> Text("نجمع قنواتك…")
                     ordered.isEmpty() -> Text(if (exact != null) "ما لقينا ${exact} في حساباتك. جرّب بحثاً آخر أو اختر قناة ثانية." else "ما لقينا قناة بهذا الاسم في حساباتك.")
-                    else -> LazyColumn(Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).coerceIn(150f, 520f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    else -> LazyColumn(Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.55f).coerceIn(150f, 520f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(ordered, key = { it.key }) { g ->
                             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
                                 Text(
@@ -218,7 +245,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
                 if (ex != null && accounts.isNotEmpty()) CarrierFolder(ex, onPlayed = onClose, fallback = searchList) else searchList()
             }
         },
-        confirmButton = {},
+        confirmButton = { if (exact != null && !showSearch) TextButton(modifier = Modifier.focusFrame(), onClick = { showSearch = true }) { Text("🔍 بحث آخر") } },
         dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = onClose) { Text("إغلاق") } },
     )
 }
