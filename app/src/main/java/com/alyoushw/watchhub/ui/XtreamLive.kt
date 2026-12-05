@@ -368,9 +368,14 @@ fun LiveChannels(showAccounts: Boolean = true, accountOverride: XtreamAccount? =
 
     fun openFull(hit: LiveHit) {
         container.settings.addXtreamRecent(hit.channel.id)
-        val list = shown.ifEmpty { listOf(hit) }
+        val full = shown.ifEmpty { listOf(hit) }
+        // A TV with 30,000 channels must not build 30,000 queue items on tap (it froze and closed the app):
+        // there only the 150 channels on each side are kept for zapping. Phones and fast TVs keep all.
+        val at = full.indexOfFirst { it.key == hit.key }.coerceAtLeast(0)
+        val from = if (container.weakDevice) (at - 150).coerceAtLeast(0) else 0
+        val list = if (container.weakDevice) full.subList(from, (at + 151).coerceAtMost(full.size)) else full
         val items = list.mapIndexed { i, h ->
-            QueueItem(container.xtream.playUrls(h.channel, h.account), WatchEntry.live(h.channel, h.account), h.channel.num ?: (i + 1), h.channel, httpHeaders = if (h.account.id == com.alyoushw.watchhub.data.FourU.account.id) com.alyoushw.watchhub.data.FourU.channelHeaders(h.channel.id) else emptyMap())
+            QueueItem(container.xtream.playUrls(h.channel, h.account), WatchEntry.live(h.channel, h.account), h.channel.num ?: (from + i + 1), h.channel, httpHeaders = if (h.account.id == com.alyoushw.watchhub.data.FourU.account.id) com.alyoushw.watchhub.data.FourU.channelHeaders(h.channel.id) else emptyMap())
         }
         val index = list.indexOfFirst { it.key == hit.key }.coerceAtLeast(0)
         val lease = previewLease?.takeIf { previewing?.key == hit.key && it.readyFor(WatchEntry.live(hit.channel, hit.account).key) }

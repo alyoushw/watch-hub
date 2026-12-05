@@ -593,8 +593,8 @@ class XtreamApi(private val settings: SettingsStore) {
 
     /** Links to try in order for a channel or a film (live: HLS first, then MPEG-TS). */
     fun playUrls(item: XtreamItem, account: XtreamAccount = active): List<String> = if (account.id == FourU.account.id) listOfNotNull(item.directUrl) else when (item.kind) {
-        // The direct .ts link first: it shows every audio and subtitle track the channel carries (.m3u8 shows one audio of each kind); .m3u8 if it fails.
-        XtreamKind.LIVE -> listOf(streamUrl(account, "live", "${item.id}.ts"), streamUrl(account, "live", "${item.id}.m3u8"))
+        // Weak devices (every TV) keep the lighter .m3u8 first; the audio menu can still replay from .ts. The direct .ts link first: it shows every audio and subtitle track the channel carries (.m3u8 shows one audio of each kind); .m3u8 if it fails.
+        XtreamKind.LIVE -> listOf(streamUrl(account, "live", "${item.id}.ts"), streamUrl(account, "live", "${item.id}.m3u8")).let { if (lowRam) it.reversed() else it }
         XtreamKind.MOVIE -> listOf(streamUrl(account, "movie", "${item.id}.${item.extension ?: "mp4"}"))
         XtreamKind.SERIES -> emptyList()
     }
@@ -603,7 +603,7 @@ class XtreamApi(private val settings: SettingsStore) {
     fun playUrls(entry: WatchEntry): List<String> {
         val a = settings.xtreamAccount(entry.accountId) ?: active
         return when (entry.kind) {
-            WatchEntry.LIVE -> listOf(streamUrl(a, "live", "${entry.itemId}.ts"), streamUrl(a, "live", "${entry.itemId}.m3u8"))
+            WatchEntry.LIVE -> listOf(streamUrl(a, "live", "${entry.itemId}.ts"), streamUrl(a, "live", "${entry.itemId}.m3u8")).let { if (lowRam) it.reversed() else it }
             WatchEntry.MOVIE -> listOf(streamUrl(a, "movie", "${entry.itemId}.${entry.ext ?: "mp4"}"))
             else -> listOf(streamUrl(a, "series", "${entry.itemId}.${entry.ext ?: "mp4"}"))
         }
