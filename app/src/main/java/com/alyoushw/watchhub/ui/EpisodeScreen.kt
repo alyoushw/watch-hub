@@ -176,9 +176,9 @@ fun EpisodeScreen(
     val lodynetOn by container.settings.lodynetEnabled.collectAsStateWithLifecycle()
     val isAnime = entry.animeRef != null || entry.kind == WatchEntry.ANIME ||
         (details?.genres.orEmpty().any { it.id == 16 } && details?.originalLanguage == "ja")
-    val options = remember(accounts, lodynetOn, isAnime) {
+    val options = remember(accounts, lodynetOn, isAnime, isSeries) {
         buildList {
-            if (isAnime) add("anime:animeify" to "أنمي فاي")
+            if (isAnime && isSeries) add("anime:animeify" to "أنمي فاي")
             accounts.filter { it.isComplete }.forEach { add("xt:${it.id}" to it.label) }
             if (!isAnime) {
                 add("prov:tuktuk" to "TukTuk")
@@ -286,6 +286,51 @@ fun EpisodeScreen(
     }
     fun playEpisode(ep: AiredEpisodeDto) = withEpisode(ep, false)
 
+    /** A film from the chosen source (an IPTV account, or one of the sites); it continues from where this one stopped. */
+    fun playMovie() {
+        val src = chosen ?: run { picking = true; return }
+        val tmdb = work?.second ?: return
+        val d = details
+        val query = com.alyoushw.watchhub.data.SourceQuery(MediaType.MOVIE, tmdb, d?.originalTitle ?: d?.title ?: entry.title, d?.year?.toIntOrNull() ?: 0,
+            imdbId = d?.imdbId ?: d?.externalIds?.imdbId, searchTitle = englishName ?: d?.title,
+            country = d?.originCountry?.firstOrNull(), language = d?.originalLanguage)
+        if (src == "prov:tuktuk") { tukFor = query; return }
+        scope.launch {
+            busyEpisode = 0
+            val r: Pair<WatchEntry, List<String>?>? = try {
+                when {
+                    src.startsWith("xt:") -> {
+                        val account = accounts.firstOrNull { it.id == src.removePrefix("xt:") }
+                        val item = account?.let { a ->
+                            container.xtream.findMatches(com.alyoushw.watchhub.data.XtreamKind.MOVIE, tmdb,
+                                listOfNotNull(d?.title, d?.originalTitle, entry.title), d?.year, a).firstOrNull()?.let { m -> a to m }
+                        }
+                        item?.let { (acc, xi) -> WatchEntry.movie(xi, acc, tmdb) to container.xtream.playUrls(xi, acc) }
+                    }
+                    else -> {
+                        val repo = when (src.removePrefix("prov:")) {
+                            "egybest" -> container.egyBestSources; "topcinema" -> container.topCinemaSources
+                            "moviz-time" -> container.movizTimeSources; "lodynet" -> container.lodyNetSources; else -> null
+                        }
+                        val found = repo?.search(query)?.sources?.firstOrNull { it.variants.isNotEmpty() }
+                        found?.let {
+                            val ref = com.alyoushw.watchhub.data.WatchSourceRef(it.providerId, it.id, query, it.variants.first().id, it.providerName)
+                            sourceEntry(SourceLookup(query, entry.title, poster = stillUrl), ref) to null
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            busyEpisode = null
+            if (r == null) {
+                android.widget.Toast.makeText(context, "ما لقينا الفيلم في «$chosenLabel». غيّر المصدر وجرّب.", android.widget.Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val (e0, urls) = r
+            val e = if (e0.positionMs == 0L) e0.copy(positionMs = entry.positionMs, durationMs = entry.durationMs) else e0
+            if (urls != null) PlayerActivity.start(context, urls, e) else PlayerActivity.start(context, listOf(QueueItem(emptyList(), e)), 0)
+        }
+    }
+
     // Watched / not watched, by hand (long press on an episode): stored in the history like a real view.
     val workId = work?.second
     fun sameEpisode(e: WatchEntry, s: Int, n: Int): Boolean {
@@ -318,6 +363,7 @@ fun EpisodeScreen(
     }
     val switched = chosen != null && chosen != originalSource
     fun play() {
+        if (switched && !isSeries) { playMovie(); return }
         if (switched && target != null) { withEpisode(current ?: AiredEpisodeDto(episodeNumber = target.second), false, target.first); return }
         when {
             // A TukTuk link expires: its servers are looked up again and the first one plays.
@@ -432,7 +478,7 @@ fun EpisodeScreen(
         // 3 · the source, the work's page, the trailer: round icons with a short label each.
         item(key = "icons") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                if (isSeries) RoundAction(WhIcons.Layers, "المصدر", chosenLabel ?: "اختر", highlight = true) { picking = true }
+                RoundAction(WhIcons.Layers, "المصدر", chosenLabel ?: "اختر", highlight = true) { picking = true }
                 // The platform (TMDB) page, when the work is known.
                 work?.let { (t, i) -> RoundAction(WhIcons.Article, if (isSeries) "صفحة المنصة" else "صفحة الفيلم", null) { onOpenTitle(t, i) } }
                 // The IPTV series page, shown whenever the episode came from an account — beside the platform page, not instead of it.
