@@ -292,6 +292,18 @@ class XtreamApi(private val settings: SettingsStore) {
     private val countsMemo = java.util.concurrent.ConcurrentHashMap<String, Triple<Int, Int, Int>>()
 
     /** How many channels, films and series an account has (asked once, then kept). */
+    private fun countsFile(account: XtreamAccount): java.io.File? =
+        diskDir?.let { java.io.File(it, "c-" + Integer.toHexString("${account.host}|${account.username}".hashCode()) + ".txt") }
+
+    /** The numbers counted before (kept in a tiny file); never touches the network or loads a list. */
+    fun cachedCounts(account: XtreamAccount): Triple<Int, Int, Int>? {
+        val k = "${account.host}|${account.username}"
+        countsMemo[k]?.let { return it }
+        val p = runCatching { countsFile(account)?.takeIf { it.exists() }?.readText()?.split(",")?.map { it.trim().toInt() } }.getOrNull()
+        return p?.takeIf { it.size == 3 }?.let { Triple(it[0], it[1], it[2]) }?.also { countsMemo[k] = it }
+    }
+
+    /** Counting needs every list of the account (tens of thousands of items), so it is only done when asked. */
     suspend fun counts(account: XtreamAccount): Triple<Int, Int, Int> {
         val k = "${account.host}|${account.username}"
         countsMemo[k]?.let { return it }
@@ -299,7 +311,10 @@ class XtreamApi(private val settings: SettingsStore) {
         // does not show «0» until the app restarts; it is simply asked again next time.
         suspend fun n(kind: XtreamKind) = runCatching { all(kind, account).size }.getOrDefault(-1).takeIf { it > 0 } ?: -1
         val t = Triple(n(XtreamKind.LIVE), n(XtreamKind.MOVIE), n(XtreamKind.SERIES))
-        if (t.first > 0 && t.second > 0 && t.third > 0) countsMemo[k] = t
+        if (t.first > 0 && t.second > 0 && t.third > 0) {
+            countsMemo[k] = t
+            runCatching { countsFile(account)?.writeText("${t.first},${t.second},${t.third}") }
+        }
         return t
     }
 

@@ -709,10 +709,19 @@ private fun XtreamSection(onOpen: () -> Unit) {
                     )
                     // Enabled accounts show how many channels, films and series they carry (counted once, then kept).
                     if (!acc.off && acc.isComplete) {
-                        var counts by remember(acc.id) { mutableStateOf<Triple<Int, Int, Int>?>(null) }
+                        // Counting loads every list of the account (tens of thousands of items): it is never done
+                        // on its own when this page opens (that made the TV freeze), only when asked, one at a time.
+                        var counts by remember(acc.id) { mutableStateOf(container.xtream.cachedCounts(acc)) }
+                        var busy by remember(acc.id) { mutableStateOf(false) }
                         var retry by remember(acc.id) { mutableStateOf(0) }
-                        LaunchedEffect(acc.id, retry) { counts = null; counts = runCatching { container.xtream.counts(acc) }.getOrNull() }
-                        counts?.let { (live, movie, series) ->
+                        LaunchedEffect(acc.id, retry) {
+                            if (retry > 0) { busy = true; counts = runCatching { container.xtream.counts(acc) }.getOrNull(); busy = false }
+                        }
+                        if (busy) Text("…نحسب المحتوى", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else if (counts == null) Text(
+                            "اضغط لحساب عدد القنوات والأفلام", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.focusFrame().clickable { retry++ },
+                        ) else counts?.let { (live, movie, series) ->
                             fun n(v: Int) = if (v < 0) "؟" else "%,d".format(v)
                             val partial = live < 0 || movie < 0 || series < 0
                             Text(
