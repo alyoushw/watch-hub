@@ -5,7 +5,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -418,24 +420,34 @@ class XtreamApi(private val settings: SettingsStore) {
             cacheLock.withLock { cache[key] }?.let { return it }
             // Saved copy from the last run: served at once (so search and lists open instantly), and
             // refreshed quietly in the background once it is a few hours old.
-            val saved = readDisk(key)
+            val saved = gated { readDisk(key) }
             if (saved != null) {
                 cacheLock.withLock { putCache(key, saved.first) }
                 if (System.currentTimeMillis() - saved.second > DISK_FRESH_MS && refreshing.add(key)) {
                     refreshScope.launch {
                         try {
-                            val fresh = items(kind, null, account)
+                            val fresh = gated { items(kind, null, account) }
                             if (fresh.isNotEmpty()) { cacheLock.withLock { putCache(key, fresh) }; writeDisk(key, fresh) }
                         } catch (_: Exception) { /* keep the saved copy */ } finally { refreshing.remove(key) }
                     }
                 }
                 return saved.first
             }
-            val list = items(kind, null, account)
+            val list = gated { items(kind, null, account) }
             if (list.isNotEmpty()) { cacheLock.withLock { putCache(key, list) }; writeDisk(key, list) }
             list
         }
     }
+
+    /**
+     * On weak devices, only one account's full list is built/parsed at a time. Signing in restores
+     * several IPTV accounts and the home page then asks for them all at once; letting them all load
+     * together spiked memory and crashed small-heap TV boxes. Capable devices skip the gate and keep
+     * loading in parallel, so they stay fast.
+     */
+    private val heavyLoad = Semaphore(1)
+    private suspend fun <T> gated(block: suspend () -> T): T =
+        if (lowRam) heavyLoad.withPermit { block() } else block()
 
     /** Folder for the saved lists (set once at start); null in tests, which then skip the disk. */
     @Volatile var diskDir: java.io.File? = null
