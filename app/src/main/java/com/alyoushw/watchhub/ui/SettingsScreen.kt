@@ -710,14 +710,17 @@ private fun XtreamSection(onOpen: () -> Unit) {
                     // Enabled accounts show how many channels, films and series they carry (counted once, then kept).
                     if (!acc.off && acc.isComplete) {
                         var counts by remember(acc.id) { mutableStateOf<Triple<Int, Int, Int>?>(null) }
-                        LaunchedEffect(acc.id) { counts = runCatching { container.xtream.counts(acc) }.getOrNull() }
+                        var retry by remember(acc.id) { mutableStateOf(0) }
+                        LaunchedEffect(acc.id, retry) { counts = null; counts = runCatching { container.xtream.counts(acc) }.getOrNull() }
                         counts?.let { (live, movie, series) ->
-                            fun n(v: Int) = "%,d".format(v)
+                            fun n(v: Int) = if (v < 0) "؟" else "%,d".format(v)
+                            val partial = live < 0 || movie < 0 || series < 0
                             Text(
-                                "📺 ${n(live)} قناة   ·   🎬 ${n(movie)} فيلم   ·   🎞 ${n(series)} مسلسل",
+                                "📺 ${n(live)} قناة   ·   🎬 ${n(movie)} فيلم   ·   🎞 ${n(series)} مسلسل" + if (partial) "   ·   اضغط للإعادة" else "",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = if (partial) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
+                                modifier = if (partial) Modifier.focusFrame().clickable { retry++ } else Modifier,
                             )
                         } ?: Text("…نحسب المحتوى", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

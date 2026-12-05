@@ -295,10 +295,12 @@ class XtreamApi(private val settings: SettingsStore) {
     suspend fun counts(account: XtreamAccount): Triple<Int, Int, Int> {
         val k = "${account.host}|${account.username}"
         countsMemo[k]?.let { return it }
-        val live = runCatching { all(XtreamKind.LIVE, account).size }.getOrDefault(0)
-        val movie = runCatching { all(XtreamKind.MOVIE, account).size }.getOrDefault(0)
-        val series = runCatching { all(XtreamKind.SERIES, account).size }.getOrDefault(0)
-        return Triple(live, movie, series).also { countsMemo[k] = it }
+        // A failed or empty read is -1 (not 0) and is never kept, so one slow answer from the server
+        // does not show «0» until the app restarts; it is simply asked again next time.
+        suspend fun n(kind: XtreamKind) = runCatching { all(kind, account).size }.getOrDefault(-1).takeIf { it > 0 } ?: -1
+        val t = Triple(n(XtreamKind.LIVE), n(XtreamKind.MOVIE), n(XtreamKind.SERIES))
+        if (t.first > 0 && t.second > 0 && t.third > 0) countsMemo[k] = t
+        return t
     }
 
     private val categoryNamesMemo = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
