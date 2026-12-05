@@ -60,6 +60,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 // Structure: section (رياضة/أخبار/أفلام…) ▸ brand (beIN Sport, ألوان, الثمانية…) ▸ channel number ▸
@@ -224,7 +225,7 @@ private val folderJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = t
 @kotlinx.serialization.Serializable
 private class FolderDisk(val key: String, val at: Long, val sections: List<Section>)
 
-private fun accountsKey(accounts: List<XtreamAccount>) = "v2|" + accounts.filter { it.isComplete }.joinToString { it.id }
+private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v2|$it" }
 
 /** The lookup map is derived from the tree, so only the tree itself is stored on disk. */
 private fun rebuildAll(sections: List<Section>): Map<String, ChannelNode> {
@@ -259,7 +260,16 @@ private fun writeFolderDisk(file: java.io.File?, cache: FolderCache) {
 
 /** Fetch the live channels for every account and build the folder tree; caches a complete result
  *  both in memory and on disk so a later cold start opens instantly. */
-private suspend fun loadFolderTree(api: XtreamApi, accounts: List<XtreamAccount>, cacheFile: java.io.File?): Pair<List<Section>, Map<String, ChannelNode>>? {
+private val folderBuildLock = kotlinx.coroutines.sync.Mutex()
+
+/** Only one tree is built at a time (two builds together doubled the memory on a TV); a caller that waited reuses the fresh result. */
+private suspend fun loadFolderTree(api: XtreamApi, accounts: List<XtreamAccount>, cacheFile: java.io.File?): Pair<List<Section>, Map<String, ChannelNode>>? =
+    folderBuildLock.withLock {
+        val ready = folderCache?.takeIf { it.key == accountsKey(accounts) && System.currentTimeMillis() - it.at < 60_000L }
+        if (ready != null) ready.sections to ready.all else buildAndCacheFolderTree(api, accounts, cacheFile)
+    }
+
+private suspend fun buildAndCacheFolderTree(api: XtreamApi, accounts: List<XtreamAccount>, cacheFile: java.io.File?): Pair<List<Section>, Map<String, ChannelNode>>? {
     val usable = accounts.filter { it.isComplete }
     if (usable.isEmpty()) return null
     // Accounts side by side; within one account the two calls go one after the other, since many
@@ -295,6 +305,8 @@ private suspend fun loadFolderTree(api: XtreamApi, accounts: List<XtreamAccount>
 fun warmFolderCache(api: XtreamApi, accounts: List<XtreamAccount>, scope: kotlinx.coroutines.CoroutineScope, cacheFile: java.io.File?) {
     val key = accountsKey(accounts)
     if (key.isBlank()) return
+    // A TV does not rebuild tens of thousands of channels at every start: the saved tree is used, and it is rebuilt when you open the folders.
+    if (api.lowRam) return
     if (!folderWarming.compareAndSet(false, true)) return
     scope.launch {
         try {
