@@ -393,6 +393,14 @@ class SettingsStore(context: Context) {
         _webUrl.value = v.ifEmpty { DEFAULT_WEB_URL }
     }
 
+    /** Kora as its own tab between the channels and the favourites: off until switched on in the Kora settings. */
+    private val _koraTab = MutableStateFlow(prefs.getBoolean("kora_tab", false))
+    val koraTab: StateFlow<Boolean> = _koraTab.asStateFlow()
+    fun setKoraTab(value: Boolean) {
+        prefs.edit().putBoolean("kora_tab", value).apply()
+        _koraTab.value = value
+    }
+
     /** LodyNet as an extra watch source: off until the owner switches it on (experimental). */
     private val _lodynetEnabled = MutableStateFlow(prefs.getBoolean("lodynet_enabled", false))
     val lodynetEnabled: StateFlow<Boolean> = _lodynetEnabled.asStateFlow()

@@ -139,7 +139,8 @@ private enum class NextTab(val route: String, val label: String, val icon: Image
     LIVE("live", "القنوات", WhIcons.LiveTv),
     FAVS("watchlist", "المفضلة", Icons.Filled.Favorite),
     MORE("n-more", "المزيد", Icons.Filled.Menu),
-    // not in the bottom bar: reached from the top tabs
+    // not in the bottom bar: reached from the top tabs (Kora: a tab of its own only when switched on in settings)
+    KORA("kora", "كوره", com.alyoushw.watchhub.player.PlayerIcons.Football),
     SERIES("n-series", "مسلسلات", WhIcons.Tv),
     MOVIES("n-movies", "أفلام", WhIcons.Movie),
     EPISODES("n-episodes", "الحلقات", WhIcons.CalendarMonth),
@@ -147,7 +148,8 @@ private enum class NextTab(val route: String, val label: String, val icon: Image
 
 /** The top tabs of the home area: لك · مسلسلات · أفلام · أنمي · مباريات. */
 private val TOP_TABS = listOf("n-home" to "لك", "n-series" to "مسلسلات", "n-movies" to "أفلام", "anime" to "أنمي", "matches" to "مباريات")
-private val BOTTOM_TABS get() = NextTab.entries.take(5)
+private fun bottomTabs(kora: Boolean): List<NextTab> =
+    NextTab.entries.take(5).toMutableList().also { if (kora) it.add(it.indexOf(NextTab.FAVS), NextTab.KORA) }
 
 private fun NavHostController.goTab(route: String) = navigate(route) {
     popUpTo(graph.findStartDestination().id)
@@ -191,6 +193,8 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
     }
     val backStack by nav.currentBackStackEntryAsState()
     val current = backStack?.destination?.route
+    val koraTab by container.settings.koraTab.collectAsStateWithLifecycle()
+    val tabsList = remember(koraTab) { bottomTabs(koraTab) }
     val tv = isTv()
     val rail = tv || isWideShort()
     // Live channels take the whole screen on phones.
@@ -200,7 +204,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
         bottomBar = {
             if (!rail && !full) {
                 NavigationBar {
-                    BOTTOM_TABS.forEach { tab ->
+                    tabsList.forEach { tab ->
                         NavigationBarItem(
                             selected = current == tab.route,
                             onClick = { nav.goTab(tab.route) },
@@ -224,7 +228,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
             if (rail) {
                 // TV / car: the tabs in a side rail, plus search, always one press away.
                 NavigationRail(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    BOTTOM_TABS.map { Triple(it.route, it.label, it.icon) }.forEach { (route, label, icon) ->
+                    tabsList.map { Triple(it.route, it.label, it.icon) }.forEach { (route, label, icon) ->
                         NavigationRailItem(
                             modifier = Modifier.focusFrame(),
                             selected = current == route,
@@ -252,6 +256,15 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 composable(NextTab.MOVIES.route) { CatalogScreen(MediaType.MOVIE, nav) }
                 composable(NextTab.EPISODES.route) { EpisodesScreen(nav) }
                 composable(NextTab.MORE.route) { MoreScreen(nav) }
+                composable(NextTab.KORA.route) {
+                    val st = container.settings
+                    val koraUrl by st.koraUrl.collectAsStateWithLifecycle()
+                    val vipUser by st.koraVipUser.collectAsStateWithLifecycle()
+                    val vipPass by st.koraVipPass.collectAsStateWithLifecycle()
+                    val resolved = koraUrl.ifBlank { KORA_HOME }
+                    val autoLogin = if (resolved == KORA_VIP && vipUser.isNotBlank()) vipUser to vipPass else null
+                    KoraScreen(homeUrl = resolved, kora = true, autoLogin = autoLogin, onBack = { nav.goTab(NextTab.HOME.route) })
+                }
                 composable("anime") { AnimeHub(nav) }
                 composable("schedule") { ScheduleScreen(nav) }
                 composable("matches") { SportsHub(onOpenMatchSettings = { container.openMatchSettings.value = true }) }

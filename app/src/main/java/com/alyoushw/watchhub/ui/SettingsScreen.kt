@@ -447,7 +447,15 @@ private fun KoraLinkSection() {
     var vUser by remember(vipEditing) { mutableStateOf(vipUser) }
     var vPass by remember(vipEditing) { mutableStateOf("") }
 
+    val koraTab by settings.koraTab.collectAsStateWithLifecycle()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("كوره في التبويبات الرئيسية", fontWeight = FontWeight.Bold)
+                Text("يطلع تبويب «كوره» تحت القنوات وقبل المفضلة", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            androidx.compose.material3.Switch(checked = koraTab, onCheckedChange = settings::setKoraTab, modifier = Modifier.focusFrame())
+        }
         Text(active, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         KoraChoiceRow("الرابط الأصلي", KORA_HOME, selected = onOriginal) { settings.setKoraUrl(""); editing = false }
         KoraChoiceRow("رابط VIP", KORA_VIP, selected = onVip) { settings.setKoraUrl(KORA_VIP); editing = false }
