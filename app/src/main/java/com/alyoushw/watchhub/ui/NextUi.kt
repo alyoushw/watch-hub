@@ -566,14 +566,16 @@ class NextHomeViewModel(private val container: AppContainer) : ViewModel() {
                         // Films and series together, the most watched first.
                         trending = (m.await() + t.await()).filter { it.posterPath != null }.sortedByDescending { it.popularity ?: 0.0 }.take(10)
                     }
-                    val defs = homeRows()
-                    val loaded = defs.map { d ->
-                        async {
-                            val src = RowSource.Discover(d.type, d.params, streamableOnly = false)
-                            val items = runCatching { container.api.page(src, 1).results.filter { it.posterPath != null } }.getOrDefault(emptyList())
-                            d.title to (src as RowSource to items)
-                        }
-                    }.awaitAll()
+                    // Weak TV boxes: fewer rows, loaded one at a time, so their posters don't all decode
+                    // at once and run the device out of memory. Capable devices load every row in parallel.
+                    val weak = container.weakDevice
+                    val defs = if (weak) homeRows().take(5) else homeRows()
+                    suspend fun loadDef(d: HomeRowDef): Pair<String, Pair<RowSource, List<SearchResult>>> {
+                        val src = RowSource.Discover(d.type, d.params, streamableOnly = false)
+                        val items = runCatching { container.api.page(src, 1).results.filter { it.posterPath != null } }.getOrDefault(emptyList())
+                        return d.title to (src as RowSource to items)
+                    }
+                    val loaded = if (weak) defs.map { loadDef(it) } else defs.map { async { loadDef(it) } }.awaitAll()
                     rows = loaded.filter { it.second.second.size >= 3 }
                 }
                 if (rows.isEmpty() && trending.isEmpty()) error = "تعذّر تحميل المحتوى، تأكد من الإنترنت"

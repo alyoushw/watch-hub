@@ -59,11 +59,13 @@ class AppContainer(context: Context) {
     val playbackEngines = com.alyoushw.watchhub.data.PlaybackEngines(listOf(
         com.alyoushw.watchhub.data.DirectPlaybackEngine(), com.alyoushw.watchhub.data.TorrentPlaybackEngine(context)))
     val assistant = ClaudeAssistant(settings)
+    /** True on old/small-heap devices (see [isWeakDevice]); the one place the rest of the app reads it. */
+    val weakDevice: Boolean = isWeakDevice(context)
     val xtream = XtreamApi(settings).also {
         it.diskDir = File(context.filesDir, "xtream-lists")
         // Weak TV boxes have a tiny app heap; cap their in-memory caching so huge lists don't crash them.
         // Phones and fast TVs have plenty of heap, so they stay uncapped and keep full speed.
-        it.lowRam = isWeakDevice(context)
+        it.lowRam = weakDevice
     }
     val history = WatchHistory(context).also { it.remapAccounts(settings.accountIdChanges) }
     val cloud = CloudSync(context, settings, history, store)
@@ -125,13 +127,19 @@ data class BrowseRequest(val title: String, val source: RowSource, val ranked: B
 const val CRASH_FILE = "last_crash.txt"
 
 /**
- * A device with a small app heap (old TV boxes like the Sony BRAVIA / Xiaomi box). On these the app
- * caches less and loads lighter images so it never runs out of memory; phones and fast TVs are not
- * weak, so they keep full caching and full-quality images.
+ * A device with a small app heap (old TV boxes like the Sony BRAVIA 4K / Xiaomi box). On these the
+ * app caches less and loads lighter images so it never runs out of memory; phones and fast TVs are
+ * not weak, so they keep full caching and full-quality images.
+ *
+ * Android 9 and older counts as weak outright: those are the old TV boxes that crash, and some (the
+ * Sony BRAVIA 4K) report a heap larger than 128 MB yet still run out while rendering 4K, so the heap
+ * number alone missed them. Newer devices are judged by their app heap.
  */
-internal fun isWeakDevice(context: Context): Boolean =
-    (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)
-        ?.let { am -> am.isLowRamDevice || am.memoryClass <= 128 } ?: false
+internal fun isWeakDevice(context: Context): Boolean {
+    if (android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.P) return true
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return false
+    return am.isLowRamDevice || am.memoryClass <= 192
+}
 
 class WatchHubApp : Application(), coil.ImageLoaderFactory {
     /**
