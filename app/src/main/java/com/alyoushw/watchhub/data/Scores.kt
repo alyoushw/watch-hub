@@ -99,6 +99,9 @@ data class StandingRow(
 
 /** Matches, tables and teams from ESPN's public football feed (unofficial, no key). */
 object ScoresApi {
+    /** Set once at startup. On weak devices the matches boards are fetched a few at a time, not all at once. */
+    @Volatile var lowRam: Boolean = false
+
     val leagues = listOf(
         LeagueInfo("ksa.1", "الدوري السعودي", listOf("ثمانية")),
         LeagueInfo("uefa.champions", "دوري أبطال أوروبا", listOf("bein")),
@@ -245,7 +248,10 @@ object ScoresApi {
     suspend fun fetchMonths(days: Int, leagueList: List<LeagueInfo>): List<LiveMatch> = coroutineScope {
         val today = LocalDate.now()
         val months = listOf(today.minusDays(1), today.plusDays(days.toLong())).map { it.format(ym) }.distinct()
-        val tasks = leagueList.flatMap { l -> months.map { m -> async { runCatching { board(l, m) } } } }
+        // Weak TV boxes choke if every league's board is fetched and parsed at once; let only a couple run
+        // together. Capable devices fetch them all in parallel, so they stay fast.
+        val gate = kotlinx.coroutines.sync.Semaphore(if (lowRam) 2 else 32)
+        val tasks = leagueList.flatMap { l -> months.map { m -> async { gate.withPermit { runCatching { board(l, m) } } } } }
         val results = tasks.map { it.await() }
         // Every request failing means the feed itself is unreachable: say so instead of showing "no matches".
         if (results.isNotEmpty() && results.all { it.isFailure }) throw (results.first().exceptionOrNull() ?: java.io.IOException("scores"))

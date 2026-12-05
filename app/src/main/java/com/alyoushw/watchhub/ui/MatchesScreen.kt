@@ -174,7 +174,9 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit, initialSub: Int = 0, showStri
                 }
             }
             round++
-            delay(60_000)
+            // Weak devices: refresh the boards less often so re-sorting hundreds of matches doesn't keep
+            // the device busy. Capable devices refresh every minute for near-live scores.
+            delay(if (container.weakDevice) 150_000 else 60_000)
         }
     }
 

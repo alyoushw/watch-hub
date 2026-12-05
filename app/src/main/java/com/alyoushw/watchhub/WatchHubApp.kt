@@ -78,6 +78,8 @@ class AppContainer(context: Context) {
 
 
     init {
+        // Weak devices fetch the matches boards a few at a time instead of all at once.
+        com.alyoushw.watchhub.data.ScoresApi.lowRam = weakDevice
         // A new person on the device: the YouTube sign-in (kept by the in-app browser) goes too.
         cloud.onProfileChange = {
             android.os.Handler(android.os.Looper.getMainLooper()).post {
