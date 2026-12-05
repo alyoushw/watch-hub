@@ -192,6 +192,7 @@ class LiveViewModel(private val api: XtreamApi, private val account: XtreamAccou
 
     private companion object {
         val indexMemo = java.util.concurrent.ConcurrentHashMap<String, Pair<List<XtreamItem>, List<Indexed>>>()
+        init { com.alyoushw.watchhub.data.MemoryTrim.register { indexMemo.clear() } }
     }
 
     private var pool: List<Indexed> = emptyList()

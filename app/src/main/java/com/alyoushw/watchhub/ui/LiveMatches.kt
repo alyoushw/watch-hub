@@ -78,6 +78,7 @@ private class Source(val account: com.alyoushw.watchhub.data.XtreamAccount, val 
 /** The keyed sources of each account, kept while the account's channel list is the same: reopening the sources is instant. */
 private object SourceCache {
     private val map = java.util.concurrent.ConcurrentHashMap<String, Pair<List<XtreamItem>, List<Source>>>()
+    init { com.alyoushw.watchhub.data.MemoryTrim.register { map.clear() } }
     fun of(acc: com.alyoushw.watchhub.data.XtreamAccount, channels: List<XtreamItem>): List<Source> {
         val k = "${acc.host}|${acc.username}"
         map[k]?.let { (list, src) -> if (list === channels) return src }

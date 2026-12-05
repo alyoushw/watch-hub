@@ -371,6 +371,40 @@ class XtreamApi(private val settings: SettingsStore) {
     private val keyLocks = mutableMapOf<String, Mutex>()
 
     /**
+     * True only on weak devices (old TV boxes with a small app heap). Set once at startup. On these,
+     * the in-memory list cache is capped so several huge lists never pile up and crash the app; the
+     * rest stay on disk and reload instantly. Phones and fast TVs leave this false and cache everything.
+     */
+    @Volatile var lowRam: Boolean = false
+    private val lowRamCacheCap = 3 // one account's live + films + series
+
+    init { MemoryTrim.register { releaseMemory() } }
+
+    /** Caches [list] under [key]; on weak devices keeps only the few most-recently loaded lists in memory. */
+    private fun putCache(key: String, list: List<XtreamItem>) {
+        cache[key] = list
+        if (lowRam) {
+            while (cache.size > lowRamCacheCap) {
+                val oldest = cache.keys.firstOrNull() ?: break
+                if (oldest == key) break
+                cache.remove(oldest)
+            }
+        }
+    }
+
+    /**
+     * Drops the big in-memory caches when the device is low on memory (weak TV boxes). The lists stay
+     * on disk and reload when next needed, so this never loses data — it only trades a little speed for
+     * staying alive. The small counts/category memos are kept (they are tiny and save re-fetching).
+     */
+    fun releaseMemory() {
+        refreshScope.launch {
+            cacheLock.withLock { cache.clear() }
+            matchLock.withLock { matchIndexes.clear() }
+        }
+    }
+
+    /**
      * Every item of [kind] in the account, loaded once per login and kept in memory. One lock per
      * account, so several accounts load side by side instead of one after another.
      */
@@ -386,19 +420,19 @@ class XtreamApi(private val settings: SettingsStore) {
             // refreshed quietly in the background once it is a few hours old.
             val saved = readDisk(key)
             if (saved != null) {
-                cacheLock.withLock { cache[key] = saved.first }
+                cacheLock.withLock { putCache(key, saved.first) }
                 if (System.currentTimeMillis() - saved.second > DISK_FRESH_MS && refreshing.add(key)) {
                     refreshScope.launch {
                         try {
                             val fresh = items(kind, null, account)
-                            if (fresh.isNotEmpty()) { cacheLock.withLock { cache[key] = fresh }; writeDisk(key, fresh) }
+                            if (fresh.isNotEmpty()) { cacheLock.withLock { putCache(key, fresh) }; writeDisk(key, fresh) }
                         } catch (_: Exception) { /* keep the saved copy */ } finally { refreshing.remove(key) }
                     }
                 }
                 return saved.first
             }
             val list = items(kind, null, account)
-            if (list.isNotEmpty()) { cacheLock.withLock { cache[key] = list }; writeDisk(key, list) }
+            if (list.isNotEmpty()) { cacheLock.withLock { putCache(key, list) }; writeDisk(key, list) }
             list
         }
     }

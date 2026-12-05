@@ -59,7 +59,12 @@ class AppContainer(context: Context) {
     val playbackEngines = com.alyoushw.watchhub.data.PlaybackEngines(listOf(
         com.alyoushw.watchhub.data.DirectPlaybackEngine(), com.alyoushw.watchhub.data.TorrentPlaybackEngine(context)))
     val assistant = ClaudeAssistant(settings)
-    val xtream = XtreamApi(settings).also { it.diskDir = File(context.filesDir, "xtream-lists") }
+    val xtream = XtreamApi(settings).also {
+        it.diskDir = File(context.filesDir, "xtream-lists")
+        // Weak TV boxes have a tiny app heap; cap their in-memory caching so huge lists don't crash them.
+        // Phones and fast TVs have plenty of heap, so they stay uncapped and keep full speed.
+        it.lowRam = isWeakDevice(context)
+    }
     val history = WatchHistory(context).also { it.remapAccounts(settings.accountIdChanges) }
     val cloud = CloudSync(context, settings, history, store)
     val statusCache = StatusCache(context, api)
@@ -119,9 +124,56 @@ data class BrowseRequest(val title: String, val source: RowSource, val ranked: B
 
 const val CRASH_FILE = "last_crash.txt"
 
-class WatchHubApp : Application() {
+/**
+ * A device with a small app heap (old TV boxes like the Sony BRAVIA / Xiaomi box). On these the app
+ * caches less and loads lighter images so it never runs out of memory; phones and fast TVs are not
+ * weak, so they keep full caching and full-quality images.
+ */
+internal fun isWeakDevice(context: Context): Boolean =
+    (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)
+        ?.let { am -> am.isLowRamDevice || am.memoryClass <= 128 } ?: false
+
+class WatchHubApp : Application(), coil.ImageLoaderFactory {
+    /**
+     * One shared image loader for the whole app, sized to the device. Weak TV boxes crashed when fast
+     * scrolling loaded many full-quality posters at once: there we use a small memory cache and RGB_565
+     * (half the memory per image). Phones and fast TVs get a large cache and full-quality images, so
+     * scrolling stays fast and sharp — the speed you liked stays, the crash on weak devices goes.
+     */
+    override fun newImageLoader(): coil.ImageLoader {
+        val weak = isWeakDevice(this)
+        return coil.ImageLoader.Builder(this)
+            .crossfade(!weak)
+            .allowRgb565(weak)
+            .memoryCache {
+                coil.memory.MemoryCache.Builder(this)
+                    .maxSizePercent(if (weak) 0.12 else 0.25)
+                    .build()
+            }
+            .build()
+    }
+
     lateinit var container: AppContainer
         private set
+
+    /**
+     * Frees the big in-memory caches only when the device is genuinely short on memory (weak TV boxes):
+     * foreground pressure (RUNNING_LOW/CRITICAL), or, while backgrounded, when the system is about to
+     * start killing apps (MODERATE/COMPLETE). We deliberately ignore the plain "went to background"
+     * levels (UI_HIDDEN/BACKGROUND) so a phone keeps its caches and resumes instantly — that is the
+     * whole point: fast devices stay fast, weak devices stay alive.
+     */
+    private val memoryCallbacks = object : android.content.ComponentCallbacks2 {
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {}
+        override fun onLowMemory() { com.alyoushw.watchhub.data.MemoryTrim.release() }
+        override fun onTrimMemory(level: Int) {
+            val pressure = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+            if (pressure) com.alyoushw.watchhub.data.MemoryTrim.release()
+        }
+    }
 
     // The crash handler is installed as early as possible — before any init below — so a crash at
     // startup is still written and sent. (A crash before this point can't be caught by the app.)
@@ -154,6 +206,7 @@ class WatchHubApp : Application() {
         com.alyoushw.watchhub.data.FourU.initialize(this)
         com.alyoushw.watchhub.data.FourU.warm()
         container = AppContainer(this)
+        registerComponentCallbacks(memoryCallbacks)
         com.alyoushw.watchhub.tv.WatchNextPublisher(this, container).start()
         com.alyoushw.watchhub.data.Net.watch(this)
         container.cloud.start()
