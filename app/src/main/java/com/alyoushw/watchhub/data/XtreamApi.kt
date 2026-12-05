@@ -1,10 +1,13 @@
 package com.alyoushw.watchhub.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -31,8 +34,13 @@ data class XtreamAccount(
     val password: String,
     val id: String = "",
     val name: String = "",
+    /** Switched off by the owner: kept (to edit or switch on again) but not used anywhere. */
+    val off: Boolean = false,
 ) {
-    val isComplete: Boolean get() = host.isNotBlank() && username.isNotBlank() && password.isNotBlank()
+    /** The three login fields are filled in. */
+    val hasLogin: Boolean get() = host.isNotBlank() && username.isNotBlank() && password.isNotBlank()
+    /** Usable: filled in and not switched off. */
+    val isComplete: Boolean get() = hasLogin && !off
 
     /** What to call it on buttons: the user's name for it, else the server's host. */
     val label: String get() = name.ifBlank { host.substringAfter("://").substringBefore("/") }
@@ -91,22 +99,64 @@ data class XtreamAccount(
             }
         }
 
-        private fun parseRecord(lines: List<String>): List<XtreamAccount> {
-            val fields = linkedMapOf<String, String>()
-            lines.forEach { line ->
-                val m = Regex("^([\\p{L} ]+?)\\s*[:=]\\s*(.+)$").find(line)
-                val key = m?.let { labelKey(it.groupValues[1]) }
-                if (key != null && key !in fields) fields[key] = m!!.groupValues[2].trim()
+        // A chat app (WhatsApp/Telegram) puts a timestamp and sender before each line; drop it so the data shows through.
+        private val chatPrefix = Regex("""^\s*(?:\[[^\]]*\]|\d{1,2}[/.]\d{1,2}[/.]\d{2,4},?\s+\d{1,2}:\d{2}(?:\s*[APap]\.?[Mm]\.?)?\s*[-–])\s*""")
+        // A known field label (Arabic or English) found anywhere in a line, with its value after the colon.
+        private val labelAny = Regex("""(?i)(username|user|password|pass|host|url|server|portal|اسم المستخدم|المستخدم|مستخدم|كلمة المرور|المرور|باسورد|الباسورد|الهوست|هوست|الرابط|رابط|السيرفر|سيرفر|الاسم)\s*[:=]\s*(\S.*)$""")
+        private val urlRe = Regex("""https?://[^\s]+""", RegexOption.IGNORE_CASE)
+        private val domainRe = Regex("""[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d{2,5})?(?:/\S*)?""")
+
+        private fun fieldOf(label: String): String {
+            val s = label.lowercase()
+            return when {
+                "user" in s || "مستخدم" in s -> "user"
+                "pass" in s || "مرور" in s || "باسورد" in s -> "pass"
+                "host" in s || "url" in s || "server" in s || "portal" in s || "هوست" in s || "رابط" in s || "سيرفر" in s -> "host"
+                else -> "name"
             }
-            fields["host"]?.let { return listOfNotNull(build(fields["name"].orEmpty(), it, fields["user"].orEmpty(), fields["pass"].orEmpty())) }
-            if (lines.size == 1) return listOfNotNull(parseOne(lines[0]))
-            // Bare values, one per line: find the host, then user and pass follow it.
-            val hostIdx = lines.indexOfFirst { it.contains("://") || Regex("\\.[A-Za-z]{2,}").containsMatchIn(it) }
-            if (hostIdx in 0..(lines.size - 3)) {
-                return listOfNotNull(build(lines.take(hostIdx).joinToString(" "), lines[hostIdx], lines[hostIdx + 1], lines[hostIdx + 2]))
-            }
-            return emptyList()
         }
+
+        /**
+         * One pasted record (the lines of one account) -> an account, however it was copied: a full Xtream/M3U link,
+         * a single "name | host | user | pass" line, labelled lines in any order, bare host/user/pass lines, and even
+         * text copied straight from WhatsApp or Telegram (the "[time] sender:" before each line is ignored).
+         */
+        private fun parseRecord(raw: List<String>): List<XtreamAccount> {
+            val lines = raw.map { it.replaceFirst(chatPrefix, "").trim() }.filter { it.isNotEmpty() }
+            if (lines.isEmpty()) return emptyList()
+            if (lines.size == 1) return listOfNotNull(parseOne(lines[0]))
+            // A full login link on any line carries everything by itself.
+            lines.forEach { l ->
+                if (l.contains("://") && (l.contains("username=", true) || l.contains("get.php", true) || l.contains("player_api", true)))
+                    parseOne(l)?.let { return listOf(it) }
+            }
+            val fields = linkedMapOf<String, String>()
+            val rest = mutableListOf<String>()
+            lines.forEach { line ->
+                val m = labelAny.find(line)
+                if (m != null) {
+                    val key = fieldOf(m.groupValues[1])
+                    var v = m.groupValues[2].trim()
+                    if (key == "host") v = urlRe.find(v)?.value ?: domainRe.find(v)?.value ?: v
+                    if (key !in fields) fields[key] = v
+                } else rest += line
+            }
+            // Host may be a bare URL or domain on its own line (no label).
+            if (fields["host"].isNullOrBlank()) {
+                for (l in rest) {
+                    val h = urlRe.find(l)?.value ?: domainRe.find(l)?.value
+                    if (h != null) { fields["host"] = h; rest.remove(l); break }
+                }
+            }
+            // What is left and looks like a credential (no spaces, has a digit or plain ASCII) fills the empty user/pass.
+            val creds = rest.filter { it.isNotBlank() && !it.contains(' ') && !it.contains("://") && it.length in 2..64 &&
+                (it.any { c -> c.isDigit() } || it.all { c -> c.code < 128 && c.isLetterOrDigit() }) }
+            val need = buildList { if (fields["user"].isNullOrBlank()) add("user"); if (fields["pass"].isNullOrBlank()) add("pass") }
+            need.forEachIndexed { i, k -> creds.getOrNull(i)?.let { fields[k] = it } }
+            val host = fields["host"] ?: return emptyList()
+            return listOfNotNull(build(fields["name"].orEmpty(), host, fields["user"].orEmpty(), fields["pass"].orEmpty()))
+        }
+
 
         private fun parseOne(line: String): XtreamAccount? {
             if (line.isBlank()) return null
@@ -136,6 +186,7 @@ data class XtreamAccountInfo(
 )
 
 /** The three kinds of content an Xtream Codes account has. */
+@kotlinx.serialization.Serializable
 enum class XtreamKind(val label: String, val categoriesAction: String, val listAction: String, val pathSegment: String) {
     LIVE("مباشر", "get_live_categories", "get_live_streams", "live"),
     MOVIE("الأفلام", "get_vod_categories", "get_vod_streams", "movie"),
@@ -145,6 +196,7 @@ enum class XtreamKind(val label: String, val categoriesAction: String, val listA
 data class XtreamCategory(val id: String, val name: String)
 
 /** A channel, a film or a series in the account. */
+@kotlinx.serialization.Serializable
 data class XtreamItem(
     val kind: XtreamKind,
     val id: String,
@@ -237,6 +289,44 @@ class XtreamApi(private val settings: SettingsStore) {
             }
             .distinctBy { it.id }
 
+    private val countsMemo = java.util.concurrent.ConcurrentHashMap<String, Triple<Int, Int, Int>>()
+
+    /** How many channels, films and series an account has (asked once, then kept). */
+    private fun countsFile(account: XtreamAccount): java.io.File? =
+        diskDir?.let { java.io.File(it, "c-" + Integer.toHexString("${account.host}|${account.username}".hashCode()) + ".txt") }
+
+    /** The numbers counted before (kept in a tiny file); never touches the network or loads a list. */
+    fun cachedCounts(account: XtreamAccount): Triple<Int, Int, Int>? {
+        val k = "${account.host}|${account.username}"
+        countsMemo[k]?.let { return it }
+        val p = runCatching { countsFile(account)?.takeIf { it.exists() }?.readText()?.split(",")?.map { it.trim().toInt() } }.getOrNull()
+        return p?.takeIf { it.size == 3 }?.let { Triple(it[0], it[1], it[2]) }?.also { countsMemo[k] = it }
+    }
+
+    /** Counting needs every list of the account (tens of thousands of items), so it is only done when asked. */
+    suspend fun counts(account: XtreamAccount): Triple<Int, Int, Int> {
+        val k = "${account.host}|${account.username}"
+        countsMemo[k]?.let { return it }
+        // A failed or empty read is -1 (not 0) and is never kept, so one slow answer from the server
+        // does not show «0» until the app restarts; it is simply asked again next time.
+        suspend fun n(kind: XtreamKind) = runCatching { all(kind, account).size }.getOrDefault(-1).takeIf { it > 0 } ?: -1
+        val t = Triple(n(XtreamKind.LIVE), n(XtreamKind.MOVIE), n(XtreamKind.SERIES))
+        if (t.first > 0 && t.second > 0 && t.third > 0) {
+            countsMemo[k] = t
+            runCatching { countsFile(account)?.writeText("${t.first},${t.second},${t.third}") }
+        }
+        return t
+    }
+
+    private val categoryNamesMemo = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+
+    /** Category id → name, asked once per account and kind while the app runs. */
+    suspend fun categoryNames(kind: XtreamKind, account: XtreamAccount = active): Map<String, String> {
+        val k = "${account.host}|${account.username}|$kind"
+        categoryNamesMemo[k]?.let { return it }
+        return categories(kind, account).associate { it.id to it.name }.also { if (it.isNotEmpty()) categoryNamesMemo[k] = it }
+    }
+
     suspend fun items(kind: XtreamKind, categoryId: String?, account: XtreamAccount = active): List<XtreamItem> {
         val params = categoryId?.let { mapOf("category_id" to it) }.orEmpty()
         val rows: List<RawItem> = if (account.id == FourU.account.id) {
@@ -300,6 +390,40 @@ class XtreamApi(private val settings: SettingsStore) {
     private val keyLocks = mutableMapOf<String, Mutex>()
 
     /**
+     * True only on weak devices (old TV boxes with a small app heap). Set once at startup. On these,
+     * the in-memory list cache is capped so several huge lists never pile up and crash the app; the
+     * rest stay on disk and reload instantly. Phones and fast TVs leave this false and cache everything.
+     */
+    @Volatile var lowRam: Boolean = false
+    private val lowRamCacheCap = 3 // one account's live + films + series
+
+    init { MemoryTrim.register { releaseMemory() } }
+
+    /** Caches [list] under [key]; on weak devices keeps only the few most-recently loaded lists in memory. */
+    private fun putCache(key: String, list: List<XtreamItem>) {
+        cache[key] = list
+        if (lowRam) {
+            while (cache.size > lowRamCacheCap) {
+                val oldest = cache.keys.firstOrNull() ?: break
+                if (oldest == key) break
+                cache.remove(oldest)
+            }
+        }
+    }
+
+    /**
+     * Drops the big in-memory caches when the device is low on memory (weak TV boxes). The lists stay
+     * on disk and reload when next needed, so this never loses data — it only trades a little speed for
+     * staying alive. The small counts/category memos are kept (they are tiny and save re-fetching).
+     */
+    fun releaseMemory() {
+        refreshScope.launch {
+            cacheLock.withLock { cache.clear() }
+            matchLock.withLock { matchIndexes.clear() }
+        }
+    }
+
+    /**
      * Every item of [kind] in the account, loaded once per login and kept in memory. One lock per
      * account, so several accounts load side by side instead of one after another.
      */
@@ -311,9 +435,60 @@ class XtreamApi(private val settings: SettingsStore) {
         }
         return lock.withLock {
             cacheLock.withLock { cache[key] }?.let { return it }
-            val list = items(kind, null, account)
-            if (list.isNotEmpty()) cacheLock.withLock { cache[key] = list }
+            // Saved copy from the last run: served at once (so search and lists open instantly), and
+            // refreshed quietly in the background once it is a few hours old.
+            val saved = gated { withContext(Dispatchers.IO) { readDisk(key) } }
+            if (saved != null) {
+                cacheLock.withLock { putCache(key, saved.first) }
+                if (System.currentTimeMillis() - saved.second > DISK_FRESH_MS && refreshing.add(key)) {
+                    refreshScope.launch {
+                        try {
+                            val fresh = gated { items(kind, null, account) }
+                            if (fresh.isNotEmpty()) { cacheLock.withLock { putCache(key, fresh) }; writeDisk(key, fresh) }
+                        } catch (_: Exception) { /* keep the saved copy */ } finally { refreshing.remove(key) }
+                    }
+                }
+                return saved.first
+            }
+            val list = gated { withContext(Dispatchers.IO) { items(kind, null, account) } }
+            if (list.isNotEmpty()) { cacheLock.withLock { putCache(key, list) }; withContext(Dispatchers.IO) { writeDisk(key, list) } }
             list
+        }
+    }
+
+    /**
+     * On weak devices, only one account's full list is built/parsed at a time. Signing in restores
+     * several IPTV accounts and the home page then asks for them all at once; letting them all load
+     * together spiked memory and crashed small-heap TV boxes. Capable devices skip the gate and keep
+     * loading in parallel, so they stay fast.
+     */
+    private val heavyLoad = Semaphore(1)
+    private suspend fun <T> gated(block: suspend () -> T): T =
+        if (lowRam) heavyLoad.withPermit { block() } else block()
+
+    /** Folder for the saved lists (set once at start); null in tests, which then skip the disk. */
+    @Volatile var diskDir: java.io.File? = null
+    private val refreshScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val refreshing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val listSerializer = kotlinx.serialization.builtins.ListSerializer(XtreamItem.serializer())
+
+    private fun diskFile(key: String): java.io.File? = diskDir?.let { java.io.File(it, "x-" + Integer.toHexString(key.hashCode()) + ".json.gz") }
+
+    private fun readDisk(key: String): Pair<List<XtreamItem>, Long>? {
+        val f = diskFile(key)?.takeIf { it.exists() } ?: return null
+        return runCatching {
+            val list = java.util.zip.GZIPInputStream(f.inputStream().buffered(64 * 1024)).use { json.decodeFromString(listSerializer, it.readBytes().decodeToString()) }
+            if (list.isEmpty()) null else list to f.lastModified()
+        }.getOrNull()
+    }
+
+    private fun writeDisk(key: String, list: List<XtreamItem>) {
+        val f = diskFile(key) ?: return
+        runCatching {
+            f.parentFile?.mkdirs()
+            val tmp = java.io.File(f.parentFile, f.name + ".tmp")
+            java.util.zip.GZIPOutputStream(tmp.outputStream().buffered(64 * 1024)).use { it.write(json.encodeToString(listSerializer, list).encodeToByteArray()) }
+            if (!tmp.renameTo(f)) tmp.delete()
         }
     }
 
@@ -418,7 +593,8 @@ class XtreamApi(private val settings: SettingsStore) {
 
     /** Links to try in order for a channel or a film (live: HLS first, then MPEG-TS). */
     fun playUrls(item: XtreamItem, account: XtreamAccount = active): List<String> = if (account.id == FourU.account.id) listOfNotNull(item.directUrl) else when (item.kind) {
-        XtreamKind.LIVE -> listOf(streamUrl(account, "live", "${item.id}.m3u8"), streamUrl(account, "live", "${item.id}.ts"))
+        // Weak devices (every TV) keep the lighter .m3u8 first; the audio menu can still replay from .ts. The direct .ts link first: it shows every audio and subtitle track the channel carries (.m3u8 shows one audio of each kind); .m3u8 if it fails.
+        XtreamKind.LIVE -> listOf(streamUrl(account, "live", "${item.id}.ts"), streamUrl(account, "live", "${item.id}.m3u8")).let { if (lowRam) it.reversed() else it }
         XtreamKind.MOVIE -> listOf(streamUrl(account, "movie", "${item.id}.${item.extension ?: "mp4"}"))
         XtreamKind.SERIES -> emptyList()
     }
@@ -427,7 +603,7 @@ class XtreamApi(private val settings: SettingsStore) {
     fun playUrls(entry: WatchEntry): List<String> {
         val a = settings.xtreamAccount(entry.accountId) ?: active
         return when (entry.kind) {
-            WatchEntry.LIVE -> listOf(streamUrl(a, "live", "${entry.itemId}.m3u8"), streamUrl(a, "live", "${entry.itemId}.ts"))
+            WatchEntry.LIVE -> listOf(streamUrl(a, "live", "${entry.itemId}.ts"), streamUrl(a, "live", "${entry.itemId}.m3u8")).let { if (lowRam) it.reversed() else it }
             WatchEntry.MOVIE -> listOf(streamUrl(a, "movie", "${entry.itemId}.${entry.ext ?: "mp4"}"))
             else -> listOf(streamUrl(a, "series", "${entry.itemId}.${entry.ext ?: "mp4"}"))
         }
@@ -493,6 +669,7 @@ class XtreamApi(private val settings: SettingsStore) {
     }
 
     companion object {
+        private const val DISK_FRESH_MS = 3 * 60 * 60_000L
         /** "example.com:8080/" → "http://example.com:8080", and drops a pasted "player_api.php". */
         fun normalizeHost(raw: String): String {
             var host = raw.trim().trimEnd('/')
@@ -513,6 +690,10 @@ class XtreamApi(private val settings: SettingsStore) {
         private val qualityWords = Regex("""\b(4k|8k|uhd|fhd|hd|sd|(?:360|480|576|720|1080|1440|2160|4320)p|hdr10\+?|hdr|hevc|[xh][ .]?26[45]|multi[- ]?sub|vip)\b""")
         private val yearWord = Regex("""\b(19|20)\d{2}\b""")
         private val nonWord = Regex("""[^\p{L}\p{Nd}]+""")
+        private val spaces = Regex("""\s+""")
+        private val latinLetter = Regex("[a-z]")
+        // Plain ranges (basic + accented Latin): Unicode script properties crash on Android 9 / old TV boxes.
+        private val nonLatin = Regex("""[^A-Za-zÀ-ɏ\p{Nd} ]""")
 
         /** "AR| The Batman (2022) 4K" → "the batman"; also folds Arabic letter variants. */
         fun normalizeTitle(raw: String): String {
@@ -526,7 +707,10 @@ class XtreamApi(private val settings: SettingsStore) {
                 .replace('ة', 'ه').replace('ى', 'ي')
                 .replace(nonWord, " ")
                 .trim()
-            return t.replace(Regex("""\s+"""), " ")
+            // Bilingual IPTV names ("KRD-S: Djinn Wedding (2026) (KW) ئاهەنگی جن"): when there is a Latin title,
+            // drop the Arabic/Kurdish/other-script part so the clean English name is what we search and match on.
+            if (latinLetter.containsMatchIn(t)) t = t.replace(nonLatin, " ")
+            return t.replace(spaces, " ").trim()
         }
 
         private fun decodeBase64(value: String): String =

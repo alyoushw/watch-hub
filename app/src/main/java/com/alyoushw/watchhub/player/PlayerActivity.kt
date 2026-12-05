@@ -66,6 +66,7 @@ class PlayerActivity : ComponentActivity() {
     private var queue: List<QueueItem> = emptyList()
     private var position = 0
     private var urlIndex = 0
+    private val reportCtx = androidx.compose.runtime.mutableStateOf<com.alyoushw.watchhub.ui.ReportContext?>(null)
     private var resolveJob: Job? = null
     private var activeSourceUri: String? = null
     @Volatile private var sourceHttpHeaders: Pair<String, Map<String, String>>? = null
@@ -81,6 +82,9 @@ class PlayerActivity : ComponentActivity() {
     private var autoServer: String? = null
     private var autoIndex = 0
     private var autoStalls = 0
+    /** Where this item was meant to resume; a broken source never plays, so its position stays 0 and a switch would restart the episode. */
+    private var resumeFloor = 0L
+    private fun resumePoint(): Long = player.currentPosition.takeIf { it > 0 }?.also { resumeFloor = it } ?: resumeFloor
     private var autoStallSince = 0L
     private fun qualityRank(label: String): Int = label.uppercase(java.util.Locale.ROOT).let {
         when { "FHD" in it || "1080" in it -> 4; "HD" in it || "720" in it -> 3; "SD" in it || "480" in it -> 2; else -> 1 }
@@ -97,7 +101,7 @@ class PlayerActivity : ComponentActivity() {
         autoIndex++
         autoServer = autoServers.getOrNull(autoIndex)?.first ?: return
         Toast.makeText(this, "النت ضعيف، نزّلنا الجودة إلى ${autoServers[autoIndex].second}", Toast.LENGTH_SHORT).show()
-        val at = player.currentPosition
+        val at = resumePoint()
         queue = queue.toMutableList().also { it[position] = it[position].copy(urls = emptyList()) }
         setMedia(at)
     }
@@ -160,6 +164,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }
     private var retries = 0
+    private var tracksNoticeFor: String? = null
     private var started = false
     private var loadJob: Job? = null
 
@@ -177,6 +182,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        startMediaSession()
         queue = PlayerQueue.items
         position = PlayerQueue.index.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
         if (queue.isEmpty()) {
@@ -220,11 +226,35 @@ class PlayerActivity : ComponentActivity() {
             .setPreferredTextLanguages("ar")
             .build()
         player.addListener(object : Player.Listener {
+            /** A live channel with several audio tracks or with subtitles says so once when it starts. */
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                if (entry?.isLive != true) return
+                val key = "${entry?.key}|$urlIndex"
+                if (tracksNoticeFor == key) return
+                val audio = tracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO }.sumOf { g -> (0 until g.length).count { g.isTrackSupported(it) } }
+                val text = tracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_TEXT }.sumOf { g -> (0 until g.length).count { g.isTrackSupported(it) } }
+                if (audio == 0) return
+                tracksNoticeFor = key
+                val parts = listOfNotNull(if (audio > 1) "$audio أصوات" else null, if (text > 0) "$text ترجمات" else null)
+                if (parts.isNotEmpty()) Toast.makeText(this@PlayerActivity, "هذي القناة فيها ${parts.joinToString(" و ")} — تختارها من زر الصوت والترجمة", Toast.LENGTH_LONG).show()
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (phoneCast?.relaying == true) return
                 if (session.preparingSource || stoppedSourcePosition != null || isFinishing) return
                 val urls = current?.urls.orEmpty()
-                val at = if (entry?.isLive == true) 0L else player.currentPosition
+                val at = if (entry?.isLive == true) 0L else resumePoint()
+                // Animeify «تلقائي»: a server that does not play is skipped at once, the next one is tried from the same spot.
+                val animeAuto = entry?.animeRef?.let { it.server == "auto" || it.server.isBlank() } == true
+                if (animeAuto && autoServers.isNotEmpty() && autoIndex < autoServers.lastIndex) {
+                    autoIndex++
+                    autoServer = autoServers[autoIndex].first
+                    retries = 0
+                    Toast.makeText(this@PlayerActivity, "هذا السيرفر ما اشتغل، نجرّب ${autoServers[autoIndex].second}", Toast.LENGTH_SHORT).show()
+                    queue = queue.toMutableList().also { it[position] = it[position].copy(urls = emptyList()) }
+                    setMedia(at)
+                    return
+                }
                 // A dropped connection (network change, a busy server) often comes back: try the
                 // same link again a few times, waiting a little longer each time.
                 if (retries < RetryDelays.size) {
@@ -236,14 +266,15 @@ class PlayerActivity : ComponentActivity() {
                 }
                 retries = 0
                 if (urlIndex < urls.lastIndex) {
-                    val at = player.currentPosition
+                    val at = resumePoint()
                     urlIndex++
                     setMedia(at)
                 } else {
                     // The real reason (HTTP code, codec, timeout) so a device-specific failure can be reported.
                     val http = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
                     val detail = http?.let { "رد السيرفر $it" } ?: error.errorCodeName
-                    Toast.makeText(this@PlayerActivity, "ما قدرنا نشغّل «${entry?.title.orEmpty()}» ($detail)", Toast.LENGTH_LONG).show()
+                    runCatching { (application as com.alyoushw.watchhub.WatchHubApp).container.cloud.noteProblem("ما اشتغل «${entry?.title.orEmpty()}» ${entry?.subtitle.orEmpty()} · $detail") }
+                    Toast.makeText(this@PlayerActivity, "ما قدرنا نشغّل «${entry?.title.orEmpty()}» ($detail) — من الإعدادات تقدر ترسل المشكلة للمدير", Toast.LENGTH_LONG).show()
                 }
             }
 
@@ -281,7 +312,7 @@ class PlayerActivity : ComponentActivity() {
                 if (phoneCast?.direct == true) return@collect // The TV streams on its own.
                 phoneCast?.disconnect()
                 retries = 0
-                setMedia(if (entry?.isLive == true) 0L else player.currentPosition)
+                setMedia(if (entry?.isLive == true) 0L else resumePoint())
             }
         }
         lifecycleScope.launch { watchMarkers() }
@@ -290,6 +321,8 @@ class PlayerActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, filterBack)
 
         setContent {
+            // TV: the keyboard opens only after OK on a text box (the subtitle link box).
+            com.alyoushw.watchhub.ui.TvKeyboardGate {
             WatchHubTheme(forceDark = true) {
                 Box {
                 PlayerScreen(
@@ -310,6 +343,17 @@ class PlayerActivity : ComponentActivity() {
                     onAttachSubtitleFile = ::attachSubtitleFile,
                     onDismissSlow = { session.slowNet = null },
                     onPlayNow = ::playNowAfterPreload,
+                    onReport = { info ->
+                        val e = entry
+                        if (e != null) {
+                            val sec = player.currentPosition / 1000
+                            val base = com.alyoushw.watchhub.ui.reportContextFor(e, "المشغّل")
+                            val details = info?.rows?.joinToString("، ") { (k, v) -> "$k $v" }.orEmpty()
+                            reportCtx.value = base.copy(place = base.place + " · عند %d:%02d".format(sec / 60, sec % 60) +
+                                (if (details.isNotBlank()) " · $details" else "") +
+                                (current?.urls?.getOrNull(urlIndex)?.let { u -> " · " + (runCatching { android.net.Uri.parse(u).host }.getOrNull() ?: "") }.orEmpty()))
+                        }
+                    },
                     castButton = phoneCast?.let { controller ->
                         val button: @Composable () -> Unit = { PhoneCastButton(controller) }
                         button
@@ -323,7 +367,9 @@ class PlayerActivity : ComponentActivity() {
                     },
                 )
                 phoneCast?.let { PhoneCastPanel(it) }
+                reportCtx.value?.let { c -> com.alyoushw.watchhub.ui.ReportDialog(c) { reportCtx.value = null } }
                 }
+            }
             }
         }
     }
@@ -374,6 +420,7 @@ class PlayerActivity : ComponentActivity() {
         }
         position = i
         urlIndex = 0
+        resumeFloor = 0L
         started = false
         session.upNext = null
         session.skipIntroLabel = null
@@ -387,11 +434,15 @@ class PlayerActivity : ComponentActivity() {
         session.title = e.title
         session.subtitle = e.subtitle
         session.live = e.isLive
+        session.moreAudio = if (e.isLive) ::showAllLiveAudio else null
         session.number = item.number
         session.hasPrevious = i > 0
         session.hasNext = i < queue.lastIndex
         if (e.isLive && item.recordHistory) preloadIndexes()
         loadJob?.cancel()
+        // A channel whose other audio tracks were asked for opens on its direct .ts link from then on.
+        if (e.isLive && !continueLive) item.urls.indexOfFirst { it.substringBefore('?').endsWith(".ts") }
+            .takeIf { it > 0 && e.key in liveTsKeys() }?.let { urlIndex = it }
         if (continueLive && e.isLive) {
             val uri = player.currentMediaItem?.localConfiguration?.uri?.toString()
             urlIndex = item.urls.indexOf(uri).coerceAtLeast(0)
@@ -404,7 +455,12 @@ class PlayerActivity : ComponentActivity() {
             // first (at most ~2 s; offline or signed out, this device's own copy is used).
             if (item.recordHistory) cloud.refreshEntry(e.key)
             val saved = if (item.recordHistory) history.get(e.key) else null
-            val resumeAt = saved?.takeIf { !it.isLive && !it.finished && it.positionMs > 10_000 }?.positionMs ?: 0L
+            val ownAt = saved?.takeIf { !it.isLive && !it.finished && it.positionMs > 10_000 }?.positionMs ?: 0L
+            // Also pick up where the same film/episode was left from a different source or account.
+            val crossAt = if (item.recordHistory) history.crossResumePosition(e) else 0L
+            val passedAt = e.takeIf { !it.isLive && !it.finished && it.positionMs > 10_000 }?.positionMs ?: 0L
+            val resumeAt = maxOf(ownAt, crossAt, passedAt)
+            resumeFloor = resumeAt
             if (item.recordHistory) history.save(e, important = true)
             setMedia(resumeAt)
             started = true
@@ -412,8 +468,26 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun liveTsKeys(): Set<String> = getSharedPreferences("player", MODE_PRIVATE).getStringSet("liveTs", emptySet()).orEmpty()
+
+    /** «اعرض أصوات القناة كلها»: the same channel from its .ts link, where every audio track it carries shows; remembered for this channel. */
+    private fun showAllLiveAudio() {
+        val urls = current?.urls.orEmpty()
+        val ts = urls.indexOfFirst { it.substringBefore('?').endsWith(".ts") }
+        if (ts < 0 || ts == urlIndex) {
+            Toast.makeText(this, "هذي القناة تشتغل بالرابط المباشر، والأصوات اللي فوق هي كل اللي فيها", Toast.LENGTH_LONG).show()
+            return
+        }
+        entry?.key?.let { k -> getSharedPreferences("player", MODE_PRIVATE).edit().putStringSet("liveTs", liveTsKeys() + k).apply() }
+        urlIndex = ts
+        retries = 0
+        Toast.makeText(this, "نعيد تشغيل القناة بالرابط المباشر عشان تظهر كل الأصوات…", Toast.LENGTH_SHORT).show()
+        setMedia(0)
+    }
+
     private fun setMedia(startAt: Long) {
-        val sourceRef = entry?.sourceRef
+        // TukTuk plays a link already found in the page, so there is nothing to resolve again.
+        val sourceRef = entry?.sourceRef?.takeIf { it.providerId != "tuktuk" }
         if (sourceRef != null) {
             resolveJob?.cancel()
             session.preparingSource = true
@@ -425,6 +499,7 @@ class PlayerActivity : ComponentActivity() {
                         "moviz-time" -> container.movizTimeSources
                         "topcinema" -> container.topCinemaSources
                         "egybest" -> container.egyBestSources
+                        "lodynet" -> container.lodyNetSources
                         else -> container.watchSources
                     }
                     val resolved = repository.resolve(sourceRef, container.playbackEngines) { progress ->
@@ -453,6 +528,11 @@ class PlayerActivity : ComponentActivity() {
                         mimeType = mime, httpHeaders = resolved.variant.httpHeaders) }
                     session.sourceQualities = resolved.source.variants.map { it.id to it.label }
                     session.sourceQuality = resolved.variant.id
+                    // A resolution entry of an adaptive stream (id ends «-h720») plays that resolution; every other entry is unconstrained («تلقائي»).
+                    val cap = Regex("-h(\\d{3,4})$").find(resolved.variant.id)?.groupValues?.get(1)?.toIntOrNull()
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().apply {
+                        if (cap != null) setMaxVideoSize(Int.MAX_VALUE, cap).setMinVideoSize(0, cap) else clearVideoSizeConstraints()
+                    }.build()
                     urlIndex = 0
                     setResolvedMedia(startAt)
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -530,7 +610,7 @@ class PlayerActivity : ComponentActivity() {
     private fun selectSourceQuality(id: String) {
         entry?.animeRef?.let { anime ->
             if (id == anime.server || session.sourceQualities.none { it.first == id }) return
-            val at = player.currentPosition
+            val at = resumePoint()
             player.pause()
             // Picking «تلقائي» or a fixed quality both start fresh; auto re-measures the speed.
             autoServers = emptyList(); autoServer = null; autoIndex = 0; autoStalls = 0
@@ -544,7 +624,7 @@ class PlayerActivity : ComponentActivity() {
         }
         val ref = entry?.sourceRef ?: return
         if (id == ref.variantId || session.sourceQualities.none { it.first == id }) return
-        val at = player.currentPosition
+        val at = resumePoint()
         player.pause()
         queue = queue.toMutableList().also { it[position] = it[position].copy(entry = it[position].entry.copy(sourceRef = ref.copy(variantId = id))) }
         setMedia(at)
@@ -756,18 +836,18 @@ class PlayerActivity : ComponentActivity() {
         // While filtered, the sources are the list itself: offer the same ones again.
         val base = beforeFilter?.let { (q, p) -> q[p] } ?: current ?: return emptyList()
         val name = base.channel?.name ?: base.entry.title
-        val key = channelKey(name)
-        val tags = qualityTags(name)
+        val key = matchKey(name)
         val accounts = container.settings.xtreamAccounts.value.filter { it.isComplete }
+        // Every source of this channel in every account (several per account too, any quality), best picture first.
         return coroutineScope {
             accounts.map { acc ->
                 async {
-                    val map = try {
-                        ChannelIndex.of(container.xtream, acc)
+                    val channels = try {
+                        ChannelIndex.channels(container.xtream, acc)
                     } catch (x: XtreamException) {
-                        emptyMap()
+                        emptyList()
                     }
-                    map[key].orEmpty().filter { qualityTags(it.name) == tags }.map { ch ->
+                    channels.filter { matchKey(it.name) == key }.map { ch ->
                         ChannelSource(
                             ch.name,
                             acc.label,
@@ -775,7 +855,7 @@ class PlayerActivity : ComponentActivity() {
                         )
                     }
                 }
-            }.awaitAll().flatten().filter { it.item.entry.key != base.entry.key }
+            }.awaitAll().flatten().filter { it.item.entry.key != base.entry.key }.sortedBy { channelQualityOrder(it.label) }
         }
     }
 
@@ -839,6 +919,47 @@ class PlayerActivity : ComponentActivity() {
         history.save(saved, important)
     }
 
+    // Media keys (steering wheel, headset) reach the player here even when no control on the screen has focus.
+    private var mediaKeyDown = false
+    @android.annotation.SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val code = event.keyCode
+        val media = code == android.view.KeyEvent.KEYCODE_MEDIA_NEXT || code == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS ||
+            code == android.view.KeyEvent.KEYCODE_CHANNEL_UP || code == android.view.KeyEvent.KEYCODE_CHANNEL_DOWN ||
+            code == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == android.view.KeyEvent.KEYCODE_MEDIA_PLAY ||
+            code == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE || code == android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
+            code == android.view.KeyEvent.KEYCODE_MEDIA_REWIND
+        if (media) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount == 0 && PlayerKeyBridge.handler?.invoke(code) == true) { mediaKeyDown = true; return true }
+            } else if (mediaKeyDown) { mediaKeyDown = false; return true }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    // A media session, so the system sends the car's next/previous/play buttons here (the player is what is playing).
+    private var mediaSession: android.media.session.MediaSession? = null
+    private fun startMediaSession() {
+        runCatching {
+            val s = android.media.session.MediaSession(this, "WatchHubPlayer")
+            s.setCallback(object : android.media.session.MediaSession.Callback() {
+                override fun onSkipToNext() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_NEXT) }
+                override fun onSkipToPrevious() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
+                override fun onPlay() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
+                override fun onPause() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
+                override fun onFastForward() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) }
+                override fun onRewind() { PlayerKeyBridge.handler?.invoke(android.view.KeyEvent.KEYCODE_MEDIA_REWIND) }
+            })
+            val actions = android.media.session.PlaybackState.ACTION_PLAY or android.media.session.PlaybackState.ACTION_PAUSE or
+                android.media.session.PlaybackState.ACTION_PLAY_PAUSE or android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT or
+                android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS or android.media.session.PlaybackState.ACTION_FAST_FORWARD or
+                android.media.session.PlaybackState.ACTION_REWIND
+            s.setPlaybackState(android.media.session.PlaybackState.Builder().setActions(actions).setState(android.media.session.PlaybackState.STATE_PLAYING, 0, 1f).build())
+            s.isActive = true
+            mediaSession = s
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         stoppedSourcePosition?.let { position -> stoppedSourcePosition = null; setMedia(position) }
@@ -865,6 +986,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         phoneCast?.close()
+        runCatching { mediaSession?.release() }
         resolveJob?.cancel()
         if (::player.isInitialized) player.release()
         activeSourceUri?.let(container.playbackEngines::release)

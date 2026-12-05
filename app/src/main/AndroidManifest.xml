@@ -63,13 +63,16 @@
         android:theme="@style/Theme.WatchHub">
         <meta-data android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
             android:value="com.alyoushw.watchhub.player.casting.WatchHubCastOptions" />
+        <activity android:name=".player.EmbedPlayerActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|layoutDirection|keyboardHidden"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
         <service android:name=".player.casting.CastRelayService" android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|layoutDirection|keyboardHidden|keyboard|navigation"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -95,16 +98,69 @@
             android:name=".player.PlayerActivity"
             android:exported="false"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|layoutDirection|keyboardHidden"
             android:theme="@style/Theme.WatchHub" />
         <activity
             android:name=".player.YouTubeTvActivity"
             android:exported="false"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|layoutDirection|keyboardHidden"
             android:hardwareAccelerated="true"
             android:theme="@style/Theme.WatchHub" />
         <receiver android:name=".data.ReminderReceiver" android:exported="false" />
+        <!-- The widget's scrolling list of matches. -->
+        <service
+            android:name=".data.MatchWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+        <!-- The matches widget on the home screen. -->
+        <receiver
+            android:name=".data.MatchWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_matches_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_matches_info" />
+        </receiver>
+        <!-- The same widget, another size. -->
+        <receiver
+            android:name=".data.MatchWidgetSmall"
+            android:exported="true"
+            android:label="@string/widget_matches_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_matches_small" />
+        </receiver>
+        <!-- The same widget, another size. -->
+        <receiver
+            android:name=".data.MatchWidgetLarge"
+            android:exported="true"
+            android:label="@string/widget_matches_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_matches_large" />
+        </receiver>
+        <!-- The same widget, another size. -->
+        <receiver
+            android:name=".data.MatchWidgetXL"
+            android:exported="true"
+            android:label="@string/widget_matches_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_matches_xl" />
+        </receiver>
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"

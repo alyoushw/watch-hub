@@ -12,9 +12,10 @@ android {
 
     defaultConfig {
         applicationId = if (privatePreview) "com.alyoushw.watchhub.smartpreview" else "com.alyoushw.watchhub"
-        manifestPlaceholders["appLabel"] = "@string/app_name"
+        manifestPlaceholders["appLabel"] = if (privatePreview) "Watch Hub الجديد" else "@string/app_name"
         minSdk = 26
         targetSdk = 35
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The CI run number is the build number ("build-84"): the app compares it with the newest
         // release to offer updates. Local builds count as 0 (always older).
@@ -64,7 +65,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 shrinks code and resources: the app was installing at ~100 MB mostly because unused library code stayed in.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
@@ -106,11 +110,8 @@ android {
 
 dependencies {
     implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")
-    runtimeOnly("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39")
-    runtimeOnly("org.libtorrent4j:libtorrent4j-android-arm:2.1.0-39")
-    runtimeOnly("org.libtorrent4j:libtorrent4j-android-x86_64:2.1.0-39")
-    runtimeOnly("org.libtorrent4j:libtorrent4j-android-x86:2.1.0-39")
-    implementation("com.google.mlkit:language-id:17.0.6")
+    // Slim build: the torrent engine's native libraries (about 59 MB) are left out, so torrent sources say "engine unavailable".
+    // To bring torrents back, see archive/removed-features/README.md.
     implementation("org.jsoup:jsoup:1.18.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
@@ -125,6 +126,8 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
     implementation("androidx.mediarouter:mediarouter:1.7.0")
+    // Was pulled in by the ML Kit libraries (now removed); the cast chooser dialog needs it on the compile classpath.
+    implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
@@ -139,8 +142,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.coil.compose)
-    implementation(libs.anthropic.java)
-    implementation(libs.mlkit.translate)
+    // Slim build: the Claude smart-search library (about 40% of the app's code) is left out; see archive/removed-features.
     implementation(libs.androidx.work)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.okhttp)
@@ -159,3 +161,52 @@ dependencies {
     implementation(libs.zxing.core)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
+
+// ---------------------------------------------------------------------------
+// Old-Android safety net (permanent): a regex that uses a Unicode *script* or
+// *block* property (e.g. \p{IsLatin}, \p{Hiragana}) compiles fine on modern
+// Android but throws at runtime on Android 9 and older TV boxes (Sony, some
+// Xiaomi), crashing the app at startup before anything can catch it. We hit
+// this twice. This check fails the build — every build, debug and release,
+// local and CI — if such a property appears in the source, naming the file and
+// line, so it can never reach a device again. General categories like \p{L},
+// \p{N}, \p{Nd}, \p{Mn} are fine and stay allowed; use plain character ranges
+// (A-Za-z, \u3040-\u30FF, …) instead of script names.
+val checkUnsupportedRegex by tasks.registering {
+    group = "verification"
+    description = "Fails if a regex uses a Unicode script/block property that crashes on old Android."
+    val srcDir = file("src/main")
+    doLast {
+        // One- and two-letter Unicode general categories + POSIX classes that old Android DOES support.
+        val okNames = setOf(
+            "L", "Lu", "Ll", "Lt", "Lm", "Lo", "M", "Mn", "Mc", "Me", "N", "Nd", "Nl", "No",
+            "P", "Pc", "Pd", "Ps", "Pe", "Pi", "Pf", "Po", "S", "Sm", "Sc", "Sk", "So",
+            "Z", "Zs", "Zl", "Zp", "C", "Cc", "Cf", "Cs", "Co", "Cn",
+            "Alpha", "Digit", "Alnum", "Space", "Punct", "Upper", "Lower", "Blank",
+            "Cntrl", "Graph", "Print", "XDigit", "ASCII", "javaLetter", "javaLetterOrDigit",
+        )
+        // Matches \p{...} or \P{...} with one or two leading backslashes (normal or raw string).
+        val prop = Regex("""\\{1,2}[pP]\{([^}]*)}""")
+        val offenders = mutableListOf<String>()
+        srcDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { f ->
+            f.readLines().forEachIndexed { idx, line ->
+                prop.findAll(line).forEach { m ->
+                    val name = m.groupValues[1].trim().removePrefix("^")
+                    val bad = name.startsWith("Is") || name.startsWith("In") ||
+                        name.startsWith("sc=") || name.startsWith("script=") ||
+                        name.startsWith("blk=") || name.startsWith("block=") ||
+                        (name.length > 2 && name !in okNames)
+                    if (bad) offenders += "  ${f.relativeTo(projectDir)}:${idx + 1}  ->  \\p{$name}"
+                }
+            }
+        }
+        if (offenders.isNotEmpty()) {
+            throw GradleException(
+                "Regex uses a Unicode script/block property that CRASHES on Android 9 / old TV boxes.\n" +
+                    "Replace it with a plain character range (see XtreamApi.kt / NextUi.kt). Found:\n" +
+                    offenders.joinToString("\n"),
+            )
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(checkUnsupportedRegex) }
