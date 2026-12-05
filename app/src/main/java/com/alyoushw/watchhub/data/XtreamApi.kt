@@ -437,7 +437,7 @@ class XtreamApi(private val settings: SettingsStore) {
             cacheLock.withLock { cache[key] }?.let { return it }
             // Saved copy from the last run: served at once (so search and lists open instantly), and
             // refreshed quietly in the background once it is a few hours old.
-            val saved = gated { readDisk(key) }
+            val saved = gated { withContext(Dispatchers.IO) { readDisk(key) } }
             if (saved != null) {
                 cacheLock.withLock { putCache(key, saved.first) }
                 if (System.currentTimeMillis() - saved.second > DISK_FRESH_MS && refreshing.add(key)) {
@@ -450,8 +450,8 @@ class XtreamApi(private val settings: SettingsStore) {
                 }
                 return saved.first
             }
-            val list = gated { items(kind, null, account) }
-            if (list.isNotEmpty()) { cacheLock.withLock { putCache(key, list) }; writeDisk(key, list) }
+            val list = gated { withContext(Dispatchers.IO) { items(kind, null, account) } }
+            if (list.isNotEmpty()) { cacheLock.withLock { putCache(key, list) }; withContext(Dispatchers.IO) { writeDisk(key, list) } }
             list
         }
     }
