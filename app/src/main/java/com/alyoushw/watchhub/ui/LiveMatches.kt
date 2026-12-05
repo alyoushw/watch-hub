@@ -151,7 +151,11 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
     val preferred = MatchPrefs.get(context, m.leagueSlug)
     val ordered = remember(groups, preferred) { groups.sortedByDescending { it.key == preferred } }
 
+    // A wide screen (TV): the dialog takes most of the width instead of the narrow default.
+    val wideScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
     AlertDialog(
+        modifier = if (wideScreen) Modifier.fillMaxWidth(0.8f) else Modifier,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = !wideScreen),
         onDismissRequest = onClose,
         title = { Text("${m.home} - ${m.away}") },
         text = {
@@ -178,7 +182,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
                     accounts.isEmpty() -> Text("أضف حساب IPTV من الإعدادات أول.")
                     all == null -> Text("نجمع قنواتك…")
                     ordered.isEmpty() -> Text(if (exact != null) "ما لقينا ${exact} في حساباتك. جرّب بحثاً آخر أو اختر قناة ثانية." else "ما لقينا قناة بهذا الاسم في حساباتك.")
-                    else -> LazyColumn(Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.45f).coerceIn(150f, 380f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    else -> LazyColumn(Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).coerceIn(150f, 520f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(ordered, key = { it.key }) { g ->
                             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
                                 Text(

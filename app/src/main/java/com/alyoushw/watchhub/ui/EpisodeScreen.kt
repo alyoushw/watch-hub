@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -556,7 +557,8 @@ private fun RoundAction(icon: androidx.compose.ui.graphics.vector.ImageVector, l
 @Composable
 internal fun FilterSheetLike(title: String, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
     androidx.compose.material3.ModalBottomSheet(onDismissRequest = { onPick(selected.coerceAtLeast(0)) }) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Scrolls: on a wide TV the sheet is short and the last options were cut off.
+        Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             options.forEachIndexed { i, o ->
                 val on = i == selected
@@ -577,7 +579,7 @@ internal fun FilterSheetLike(title: String, options: List<String>, selected: Int
 private fun EpisodeMenu(title: String, name: String?, seen: Boolean, onDismiss: () -> Unit, onWatched: () -> Unit, onUnwatched: () -> Unit,
     onRestart: () -> Unit, onDownload: () -> Unit, onPlay: () -> Unit) {
     androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             name?.takeIf { it.isNotBlank() && !it.startsWith("الحلقة") }?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             Spacer(Modifier.height(6.dp))

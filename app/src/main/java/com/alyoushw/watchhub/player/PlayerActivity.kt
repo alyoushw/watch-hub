@@ -82,6 +82,9 @@ class PlayerActivity : ComponentActivity() {
     private var autoServer: String? = null
     private var autoIndex = 0
     private var autoStalls = 0
+    /** Where this item was meant to resume; a broken source never plays, so its position stays 0 and a switch would restart the episode. */
+    private var resumeFloor = 0L
+    private fun resumePoint(): Long = player.currentPosition.takeIf { it > 0 }?.also { resumeFloor = it } ?: resumeFloor
     private var autoStallSince = 0L
     private fun qualityRank(label: String): Int = label.uppercase(java.util.Locale.ROOT).let {
         when { "FHD" in it || "1080" in it -> 4; "HD" in it || "720" in it -> 3; "SD" in it || "480" in it -> 2; else -> 1 }
@@ -98,7 +101,7 @@ class PlayerActivity : ComponentActivity() {
         autoIndex++
         autoServer = autoServers.getOrNull(autoIndex)?.first ?: return
         Toast.makeText(this, "النت ضعيف، نزّلنا الجودة إلى ${autoServers[autoIndex].second}", Toast.LENGTH_SHORT).show()
-        val at = player.currentPosition
+        val at = resumePoint()
         queue = queue.toMutableList().also { it[position] = it[position].copy(urls = emptyList()) }
         setMedia(at)
     }
@@ -240,7 +243,18 @@ class PlayerActivity : ComponentActivity() {
                 if (phoneCast?.relaying == true) return
                 if (session.preparingSource || stoppedSourcePosition != null || isFinishing) return
                 val urls = current?.urls.orEmpty()
-                val at = if (entry?.isLive == true) 0L else player.currentPosition
+                val at = if (entry?.isLive == true) 0L else resumePoint()
+                // Animeify «تلقائي»: a server that does not play is skipped at once, the next one is tried from the same spot.
+                val animeAuto = entry?.animeRef?.let { it.server == "auto" || it.server.isBlank() } == true
+                if (animeAuto && autoServers.isNotEmpty() && autoIndex < autoServers.lastIndex) {
+                    autoIndex++
+                    autoServer = autoServers[autoIndex].first
+                    retries = 0
+                    Toast.makeText(this@PlayerActivity, "هذا السيرفر ما اشتغل، نجرّب ${autoServers[autoIndex].second}", Toast.LENGTH_SHORT).show()
+                    queue = queue.toMutableList().also { it[position] = it[position].copy(urls = emptyList()) }
+                    setMedia(at)
+                    return
+                }
                 // A dropped connection (network change, a busy server) often comes back: try the
                 // same link again a few times, waiting a little longer each time.
                 if (retries < RetryDelays.size) {
@@ -252,7 +266,7 @@ class PlayerActivity : ComponentActivity() {
                 }
                 retries = 0
                 if (urlIndex < urls.lastIndex) {
-                    val at = player.currentPosition
+                    val at = resumePoint()
                     urlIndex++
                     setMedia(at)
                 } else {
@@ -298,7 +312,7 @@ class PlayerActivity : ComponentActivity() {
                 if (phoneCast?.direct == true) return@collect // The TV streams on its own.
                 phoneCast?.disconnect()
                 retries = 0
-                setMedia(if (entry?.isLive == true) 0L else player.currentPosition)
+                setMedia(if (entry?.isLive == true) 0L else resumePoint())
             }
         }
         lifecycleScope.launch { watchMarkers() }
@@ -406,6 +420,7 @@ class PlayerActivity : ComponentActivity() {
         }
         position = i
         urlIndex = 0
+        resumeFloor = 0L
         started = false
         session.upNext = null
         session.skipIntroLabel = null
@@ -443,7 +458,9 @@ class PlayerActivity : ComponentActivity() {
             val ownAt = saved?.takeIf { !it.isLive && !it.finished && it.positionMs > 10_000 }?.positionMs ?: 0L
             // Also pick up where the same film/episode was left from a different source or account.
             val crossAt = if (item.recordHistory) history.crossResumePosition(e) else 0L
-            val resumeAt = maxOf(ownAt, crossAt)
+            val passedAt = e.takeIf { !it.isLive && !it.finished && it.positionMs > 10_000 }?.positionMs ?: 0L
+            val resumeAt = maxOf(ownAt, crossAt, passedAt)
+            resumeFloor = resumeAt
             if (item.recordHistory) history.save(e, important = true)
             setMedia(resumeAt)
             started = true
@@ -593,7 +610,7 @@ class PlayerActivity : ComponentActivity() {
     private fun selectSourceQuality(id: String) {
         entry?.animeRef?.let { anime ->
             if (id == anime.server || session.sourceQualities.none { it.first == id }) return
-            val at = player.currentPosition
+            val at = resumePoint()
             player.pause()
             // Picking «تلقائي» or a fixed quality both start fresh; auto re-measures the speed.
             autoServers = emptyList(); autoServer = null; autoIndex = 0; autoStalls = 0
@@ -607,7 +624,7 @@ class PlayerActivity : ComponentActivity() {
         }
         val ref = entry?.sourceRef ?: return
         if (id == ref.variantId || session.sourceQualities.none { it.first == id }) return
-        val at = player.currentPosition
+        val at = resumePoint()
         player.pause()
         queue = queue.toMutableList().also { it[position] = it[position].copy(entry = it[position].entry.copy(sourceRef = ref.copy(variantId = id))) }
         setMedia(at)
