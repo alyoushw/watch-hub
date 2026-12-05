@@ -54,7 +54,6 @@ import com.alyoushw.watchhub.data.XtreamKind
 import com.alyoushw.watchhub.player.PlayerActivity
 import com.alyoushw.watchhub.player.QueueItem
 import com.alyoushw.watchhub.player.qualityTags
-import com.alyoushw.watchhub.AppContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -115,7 +114,7 @@ private fun isUnwanted(name: String): Boolean {
 
 /** Drops a leading feed prefix like "UHD:", "F:", "NM:", "VIP:", "AR:" so it does not pollute the
  *  quality or the brand (the resolution lives at the end of the name). */
-internal fun stripFeedPrefix(name: String): String =
+private fun stripFeedPrefix(name: String): String =
     name.replaceFirst(FlFeedPrefix, "")
 
 /** The top section of a channel from its category and name. */
@@ -147,7 +146,7 @@ private fun qualityRank(label: String): Int =
 
 private val BRAND_DECORATORS = setOf("ar", "en", "eng", "عربي", "عربيه", "vip", "hd", "fhd", "uhd", "sd", "4k", "8k", "hevc", "raw", "h265", "hdr", "tv", "plus", "backup", "new")
 
-internal fun canonicalBrand(categoryAndName: String): String {
+private fun canonicalBrand(categoryAndName: String): String {
     val n = normKey(categoryAndName)
     fun has(vararg k: String) = k.any { it in n }
     return when {
@@ -178,7 +177,7 @@ private fun cleanBrand(text: String): String {
     return kept.joinToString(" ").trim().ifBlank { text.trim() }
 }
 
-internal fun numberOf(name: String): Int? {
+private fun numberOf(name: String): Int? {
     val cleaned = name.replace(FlQualNum, " ")
     var seenLetter = false
     var last: Int? = null
@@ -720,9 +719,9 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         !loaded -> Text("نجمع قنواتك…")
         n == null -> fallback()
         else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            picked?.let { Text(n.title + "  ‹  ${it.label}", fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+            Text(n.title + (picked?.let { "  ‹  ${it.label}" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 15.sp)
             val q = picked
-            LazyColumn(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.55f).coerceIn(150f, 520f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.45f).coerceIn(150f, 360f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (q == null) {
                     items(n.qualities) { ql -> QualityRow(ql, colorOf, accent) { if (ql.hits.size <= 1) play(ql.hits.first(), ql.hits) else picked = ql } }
                 } else {
@@ -744,20 +743,3 @@ private val FlNonWord = Regex("[^\\p{L}\\p{Nd}]+")
 private val FlBrackets = Regex("[(\\[{][^)\\]}]*[)\\]}]")
 private val FlQual = Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr)\\b")
 private val FlSpaces = Regex("\\s+")
-
-
-/**
- * The sports brands of your accounts with the channel numbers each one has (beIN Sport 1..8, ألوان 1..3, شاهد سبورت…),
- * read from the same folder tree as the live folders, so «ألوان أفلام» and the like never mix in.
- */
-internal suspend fun sportBrandNumbers(container: AppContainer, accounts: List<XtreamAccount>): List<Pair<String, List<Int>>> {
-    val key = accountsKey(accounts)
-    val sections = (folderCache?.takeIf { it.key == key }
-        ?: withContext(Dispatchers.IO) { loadFolderDisk(container.liveFolderCache, key) }
-        ?: runCatching { loadFolderTree(container.xtream, accounts, container.liveFolderCache) }.getOrNull()?.let { folderCache?.takeIf { c -> c.key == key } })
-        ?.sections ?: return emptyList()
-    return sections.firstOrNull { it.label == "رياضة" }?.brands.orEmpty()
-        .filter { b -> brandPriority(b.label) < 900 }
-        .map { b -> b.label to b.channels.mapNotNull { it.number }.distinct().sorted() }
-        .filter { it.second.isNotEmpty() }
-}
