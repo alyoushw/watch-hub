@@ -139,6 +139,15 @@ const val CRASH_FILE = "last_crash.txt"
  */
 internal fun isWeakDevice(context: Context): Boolean {
     if (android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.P) return true
+    // TV boxes and TV sets have weak CPUs/GPUs even when they report plenty of RAM, so the RAM
+    // check alone kept classing cheap boxes (e.g. the Xiaomi box) as fast and giving them the heavy
+    // path. Any television gets the light path; phones have a touchscreen, so they are untouched.
+    val pm = context.packageManager
+    val ui = context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+    val isTv = ui?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
+        pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) ||
+        !pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
+    if (isTv) return true
     val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return false
     return am.isLowRamDevice || am.memoryClass <= 192
 }
