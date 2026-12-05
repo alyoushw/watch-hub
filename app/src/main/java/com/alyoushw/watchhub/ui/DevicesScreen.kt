@@ -78,7 +78,7 @@ fun DevicesScreen() {
                     )
                     Text("آخر استخدام: ${shortWhen(d.lastSeen)}" + (d.version?.let { " · نسخة $it" } ?: ""), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (d.mine) OutlinedButton(onClick = { renaming = d }, modifier = Modifier.focusFrame()) { Text("اسم الجهاز") }
+                OutlinedButton(onClick = { renaming = d }, modifier = Modifier.focusFrame()) { Text("اسم الجهاز") }
                 when {
                     d.signedOut && !d.mine -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
@@ -139,15 +139,15 @@ fun DevicesScreen() {
             title = { Text("اسم هذا الجهاز") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("يظهر هذا الاسم لك في «أجهزتي» على كل أجهزتك.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("يظهر هذا الاسم لك في «أجهزتي» على كل أجهزتك" + if (!d.mine) "، حتى هذا الجهاز وأنت بعيد عنه." else ".", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedTextField(name, { name = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
                 TextButton(modifier = Modifier.focusFrame(), enabled = name.isNotBlank(), onClick = {
-                    cloud.renameThisDevice(name)
+                    val newName = name
                     renaming = null
-                    message = "تم تغيير اسم الجهاز."
+                    scope.launch { message = runCatching { cloud.renameDevice(d, newName) }.fold({ "تم تغيير اسم الجهاز." }, { "ما قدرنا: ${it.message?.take(80)}" }) }
                 }) { Text("حفظ") }
             },
             dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { renaming = null }) { Text("إلغاء") } },

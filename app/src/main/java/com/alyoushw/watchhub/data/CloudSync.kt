@@ -528,7 +528,9 @@ class CloudSync(
     suspend fun reloginDevice(d: Device) {
         val user = auth?.currentUser ?: throw CloudException("سجّل دخولك في هذا الجوال أول")
         val idToken = user.getIdToken(false).await().token ?: throw CloudException("ما قدرنا نتأكد من حسابك")
-        val body = postJson("/relogin/grant", """{"idToken":"$idToken","deviceId":"${d.id}"}""")
+        // The account name travels with the grant so the target device can show it on its accept/reject prompt.
+        val nameJson = kotlinx.serialization.json.JsonPrimitive((user.displayName ?: user.email ?: "").take(80))
+        val body = postJson("/relogin/grant", """{"idToken":"$idToken","deviceId":"${d.id}","name":$nameJson}""")
         val status = (parseObject(body)?.get("status") as? kotlinx.serialization.json.JsonPrimitive)?.content
         if (status != "ok") throw CloudException(
             if (status == "not_configured") "الدخول عن بُعد غير مفعّل في موقعك (FIREBASE_SERVICE_ACCOUNT)"
@@ -536,7 +538,12 @@ class CloudSync(
         )
     }
 
-    /** This device keeps asking whether the owner pressed «تسجيل دخول» for it, and signs back in when they did. */
+    /** A re-login request waiting for «قبول/رفض» on this (target) device: the account name to show and the token. */
+    data class PendingRelogin(val accountName: String, val token: String)
+    private val _pendingRelogin = MutableStateFlow<PendingRelogin?>(null)
+    val pendingRelogin: StateFlow<PendingRelogin?> = _pendingRelogin.asStateFlow()
+
+    /** This device keeps asking whether the owner pressed «تسجيل دخول» for it; when they did, it shows a «قبول/رفض» prompt. */
     private var reloginJob: Job? = null
     private fun startReloginWatch() {
         if (reloginJob?.isActive == true) return
@@ -545,12 +552,25 @@ class CloudSync(
                 delay(15_000)
                 val a = auth ?: continue
                 if (a.currentUser != null || !prefs.getBoolean(KEY_RELOGIN, false) || config?.usable != true) continue
+                if (_pendingRelogin.value != null) continue // a prompt is already showing; wait for the person
                 val body = runCatching { postJson("/relogin/poll", """{"deviceId":"$myDeviceId"}""") }.getOrNull() ?: continue
-                val token = (parseObject(body)?.get("token") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: continue
-                runCatching { a.signInWithCustomToken(token).await() }.onFailure { Log.w(TAG, "remote re-login failed", it) }
+                val obj = parseObject(body) ?: continue
+                val token = (obj["token"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: continue
+                val name = (obj["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                _pendingRelogin.value = PendingRelogin(name, token)
             }
         }
     }
+
+    /** «قبول» on this device: sign in with the granted token. */
+    fun acceptRelogin() {
+        val p = _pendingRelogin.value ?: return
+        _pendingRelogin.value = null
+        scope.launch { runCatching { auth?.signInWithCustomToken(p.token)?.await() }.onFailure { Log.w(TAG, "remote re-login failed", it) } }
+    }
+
+    /** «رفض» on this device: drop the request (the token was single-use and is already spent). */
+    fun rejectRelogin() { _pendingRelogin.value = null }
 
     /** Ends [d]'s session: it signs out by itself as soon as it is online (this device: right now). */
     suspend fun signOutDevice(d: Device) {
@@ -569,6 +589,18 @@ class CloudSync(
         val clean = name.trim().take(40)
         prefs.edit().putString(KEY_DEVICE_NAME, clean.ifBlank { null }).apply()
         userDoc()?.collection("devices")?.document(myDeviceId)?.update("name", deviceName)
+    }
+
+    /**
+     * Renames ANY device on the account from any signed-in device. The name is stored in a separate
+     * [displayName] field, so when that device next pushes its own name it does not overwrite this.
+     */
+    suspend fun renameDevice(d: Device, name: String) {
+        val clean = name.trim().take(40)
+        val ref = userDoc()?.collection("devices")?.document(d.id) ?: throw CloudException("سجّل دخول أول")
+        if (d.id == myDeviceId) prefs.edit().putString(KEY_DEVICE_NAME, clean.ifBlank { null }).apply()
+        if (clean.isBlank()) ref.update("displayName", com.google.firebase.firestore.FieldValue.delete()).await()
+        else ref.update("displayName", clean).await()
     }
 
     // ---------- syncing ----------
@@ -752,7 +784,9 @@ class CloudSync(
                 }
                 _devices.value = snap.documents.map { d ->
                         val out = d.getBoolean("signedOut") == true || (d.id != myDeviceId && d.getLong("signOutFor") != null && d.getLong("signOutFor") == d.getLong("since"))
-                        Device(d.id, d.getString("name").orEmpty().ifBlank { "جهاز" }, d.getBoolean("tv") == true, d.getLong("lastSeen") ?: 0,
+                        // A name set from «أجهزتي» (any device) is kept in displayName, so the device's own push never overwrites it.
+                        val shown = (d.getString("displayName")?.takeIf { it.isNotBlank() } ?: d.getString("name")).orEmpty().ifBlank { "جهاز" }
+                        Device(d.id, shown, d.getBoolean("tv") == true, d.getLong("lastSeen") ?: 0,
                             d.getLong("since") ?: 0, d.id == myDeviceId, d.getString("version"), out)
                     }.sortedWith(compareByDescending<Device> { it.mine }.thenBy { it.signedOut }.thenByDescending { it.lastSeen })
             }

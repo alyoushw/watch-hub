@@ -1063,7 +1063,7 @@ async function pairApprove(req: Request): Promise<Response> {
 // The signed-out device keeps asking by its own deviceId; the owner (proven by idToken) grants
 // a one-time Firebase custom token for that deviceId, which the device redeems to sign back in.
 
-const relogins = new Map<string, { uid: string; created: number }>();
+const relogins = new Map<string, { uid: string; name: string; created: number }>();
 
 async function reloginGrant(req: Request): Promise<Response> {
   if (!pairingReady()) return json({ status: "not_configured" }, 501);
@@ -1073,7 +1073,9 @@ async function reloginGrant(req: Request): Promise<Response> {
   if (!deviceId) return json({ status: "bad_request" }, 400);
   const uid = await uidFromIdToken(String(body.idToken || ""));
   if (!uid) return json({ status: "unauthorized" }, 401);
-  relogins.set(deviceId, { uid, created: Date.now() });
+  // The account name is shown on the target device's accept/reject prompt.
+  const name = String(body.name || "").slice(0, 80);
+  relogins.set(deviceId, { uid, name, created: Date.now() });
   return json({ status: "ok" });
 }
 
@@ -1088,7 +1090,7 @@ async function reloginPoll(req: Request): Promise<Response> {
   }
   relogins.delete(deviceId); // used once
   try {
-    return json({ token: await customToken(g.uid) });
+    return json({ token: await customToken(g.uid), name: g.name });
   } catch (e) {
     console.error("relogin token failed", e);
     return json({ status: "error" }, 500);

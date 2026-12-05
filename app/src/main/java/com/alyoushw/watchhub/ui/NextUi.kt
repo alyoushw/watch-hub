@@ -182,6 +182,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
     MatchOverlaysHost()
     DownloadsBadge()
     PairApprovalDialog()
+    ReloginApprovalDialog()
     CrashNotice()
     UpdateNotice()
     val savedXtream by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
@@ -845,7 +846,7 @@ private fun catFilters(type: MediaType): List<CatFilter> {
         }))
         add(CatFilter("sort", "الترتيب", listOf(
             FOpt("الأشهر", mapOf("sort_by" to "popularity.desc")),
-            FOpt("الأحدث", mapOf("sort_by" to "$d.desc", "$d.lte" to today.toString(), "vote_count.gte" to "3")),
+            FOpt("الأحدث", mapOf("sort_by" to "$d.desc", "$d.lte" to today.toString())),
             FOpt("الأعلى تقييماً", mapOf("sort_by" to "vote_average.desc", "vote_count.gte" to if (tv) "60" else "150")),
             FOpt("الأكثر تصويتاً", mapOf("sort_by" to "vote_count.desc")),
             FOpt("أبجدي", mapOf("sort_by" to if (tv) "name.asc" else "title.asc", "vote_count.gte" to "10")),
@@ -914,9 +915,11 @@ private suspend fun catQuery(api: com.alyoushw.watchhub.data.TmdbApi, type: Medi
     val p = HashMap<String, String>()
     if (type == MediaType.TV && sel["country"] == null) p["without_genres"] = "16"
     var seasons: IntRange? = null
+    val hasYearRange = sel["yf"] != null || sel["yt"] != null
     for (f in catFilters(type)) {
         val o = sel[f.key]?.toIntOrNull()?.let { f.options.getOrNull(it) } ?: continue
         if (f.key == "sort") continue
+        if (f.key == "year" && hasYearRange) continue // the custom من–إلى range wins
         p.addAll(o.p)
         o.kw.forEach { term -> runCatching { api.keywordIds(term) }.getOrDefault(emptyList()).takeIf { it.isNotEmpty() }?.let { p.addAll(mapOf("with_keywords" to it.joinToString("|"))) } }
         if (o.providers.isNotEmpty()) { p["with_watch_providers"] = providerIds(api, type, o.providers); p["watch_region"] = "SA" }
@@ -926,6 +929,16 @@ private suspend fun catQuery(api: com.alyoushw.watchhub.data.TmdbApi, type: Medi
         val id = if (type == MediaType.TV) g.tv else g.movie
         if (id != null) p.addAll(mapOf("with_genres" to "$id"))
         else g.keyword?.let { term -> runCatching { api.keywordIds(term) }.getOrDefault(emptyList()).takeIf { it.isNotEmpty() }?.let { p.addAll(mapOf("with_keywords" to it.joinToString("|"))) } }
+    }
+    // Custom year range («سنة من–إلى»): wins over the preset year buckets.
+    if (hasYearRange) {
+        val a = (sel["yf"] ?: sel["yt"])!!.toIntOrNull()
+        val b = (sel["yt"] ?: sel["yf"])!!.toIntOrNull()
+        if (a != null && b != null) {
+            val dcol = if (type == MediaType.TV) "first_air_date" else "primary_release_date"
+            p["$dcol.gte"] = "${minOf(a, b)}-01-01"
+            p["$dcol.lte"] = "${maxOf(a, b)}-12-31"
+        }
     }
     // The order: the one chosen; «نزل حديثاً» alone means newest first.
     val sortF = catFilters(type).first { it.key == "sort" }
@@ -946,6 +959,7 @@ private fun CatalogScreen(type: MediaType, nav: NavHostController) {
     LaunchedEffect(Unit) { rowsVm.load() }
     val filters = remember(type) { catFilters(type) }
     val genres = remember(type) { catGenres(type) }
+    val yearList = remember { (java.time.LocalDate.now().year downTo 1950).map { it.toString() } }
     var selText by rememberSaveable(type) { mutableStateOf("") }
     val sel = remember(selText) { parseSel(selText) }
     fun put(k: String, v: String?) { selText = encodeSel(if (v == null) sel - k else sel + (k to v)) }
@@ -965,6 +979,10 @@ private fun CatalogScreen(type: MediaType, nav: NavHostController) {
         if (key == "genre") {
             val chosen = sel["genre"]?.split(',')?.mapNotNull { it.toIntOrNull() }?.toSet().orEmpty()
             MultiFilterSheet("النوع (تقدر تختار أكثر من نوع)", genres.map { it.label }, chosen, { put("genre", it.sorted().joinToString(",").ifEmpty { null }) }) { dialog = null }
+        } else if (key == "yearFrom") {
+            ChoiceDialog("من سنة", yearList, yearList.indexOf(sel["yf"]).coerceAtLeast(0), { i -> put("yf", yearList[i]); dialog = "yearTo" }) { dialog = null }
+        } else if (key == "yearTo") {
+            ChoiceDialog("إلى سنة", yearList, yearList.indexOf(sel["yt"]).coerceAtLeast(0), { i -> put("yt", yearList[i]); dialog = null }) { dialog = null }
         } else filters.firstOrNull { it.key == key }?.let { f ->
             FilterSheet(f.label, f.options.map { it.label }, sel[f.key]?.toIntOrNull() ?: if (f.key == "sort") 0 else 0, { i ->
                 put(f.key, if (i == 0 && f.key != "sort") null else if (f.key == "sort" && i == 0) null else "$i")
@@ -974,11 +992,15 @@ private fun CatalogScreen(type: MediaType, nav: NavHostController) {
     val header: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val order = filters.map { it.key }.toMutableList().apply { add(3, "genre") }
+                val order = filters.map { it.key }.toMutableList().apply { add(3, "genre"); val yi = indexOf("year"); if (yi >= 0) add(yi + 1, "yearrange") }
                 items(order, key = { it }) { key ->
                     if (key == "genre") {
                         val chosen = sel["genre"]?.split(',')?.mapNotNull { it.toIntOrNull()?.let { i -> genres.getOrNull(i)?.label } }.orEmpty()
                         FilterPill("النوع", chosen.takeIf { it.isNotEmpty() }?.joinToString(" + ")) { dialog = "genre" }
+                    } else if (key == "yearrange") {
+                        val yf = sel["yf"]; val yt = sel["yt"]
+                        val label = if (yf != null || yt != null) "${yf ?: "…"} – ${yt ?: "…"}" else null
+                        FilterPill("سنة من–إلى", label) { dialog = "yearFrom" }
                     } else {
                         val f = filters.first { it.key == key }
                         FilterPill(f.label, sel[key]?.toIntOrNull()?.let { f.options.getOrNull(it)?.label }) { dialog = key }

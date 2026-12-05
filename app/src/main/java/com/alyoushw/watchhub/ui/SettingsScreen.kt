@@ -1316,6 +1316,31 @@ private fun PairingDialog(onDone: (Boolean) -> Unit, onUseGoogleCode: () -> Unit
  * Phone: a TV's QR code was opened here. Shows which device is asking, and lets it in to this
  * account with one tap (or refuses it). Shown over any screen (see Root).
  */
+/** Shown on a device that someone re-logged in remotely from «أجهزتي»: accept or reject, with the account name. */
+@Composable
+fun ReloginApprovalDialog() {
+    val cloud = appContainer().cloud
+    val pending by cloud.pendingRelogin.collectAsStateWithLifecycle()
+    val p = pending ?: return
+    AlertDialog(
+        onDismissRequest = { /* a choice is required */ },
+        title = { Text("طلب تسجيل دخول") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("أحد يبي يسجّل دخول هذا الجهاز بحساب:", fontWeight = FontWeight.Bold)
+                Text(p.accountName.ifBlank { "حساب Watch Hub" }, color = Gold)
+                Text(
+                    "لو وافقت، بيدخل هذا الجهاز بالحساب وتظهر مفضلته وتابع المشاهدة وحسابات Xtream. وافق بس إذا أنت صاحب الطلب.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { cloud.acceptRelogin() }) { Text("قبول", color = Gold) } },
+        dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { cloud.rejectRelogin() }) { Text("رفض", color = MaterialTheme.colorScheme.error) } },
+    )
+}
+
 @Composable
 fun PairApprovalDialog() {
     val cloud = appContainer().cloud
