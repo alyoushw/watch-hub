@@ -99,6 +99,7 @@ import kotlinx.coroutines.launch
 
 /** Channels, films and series of the user's Xtream Codes account, one category at a time. */
 class XtreamViewModel(private val api: XtreamApi, start: XtreamKind = XtreamKind.LIVE) : ViewModel() {
+    companion object { const val ALL = "__all__" }
     var kind by mutableStateOf(start)
         private set
     var categories by mutableStateOf<List<XtreamCategory>>(emptyList())
@@ -147,10 +148,11 @@ class XtreamViewModel(private val api: XtreamApi, start: XtreamKind = XtreamKind
                 return@launch
             }
             try {
-                if (reloadCategories) categories = api.categories(k)
-                val id = categoryId ?: categories.firstOrNull()?.id
+                // «الكل» sits on top: one tap lists every film (or series) of the account, to search across them all.
+                if (reloadCategories) categories = listOf(XtreamCategory(ALL, "🔍 الكل")) + api.categories(k)
+                val id = categoryId ?: categories.firstOrNull { it.id != ALL }?.id ?: ALL
                 selected = id
-                items = api.items(k, id)
+                items = if (id == ALL) api.all(k) else api.items(k, id)
             } catch (e: XtreamException) {
                 error = e.message
             }
@@ -699,20 +701,24 @@ fun XtreamWatchButton(
     var chooseVersion by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(false) }
     LaunchedEffect(isSeries, tmdbId, titles, year, usable) {
         val kind = if (isSeries) XtreamKind.SERIES else XtreamKind.MOVIE
-        matches = coroutineScope {
-            usable.map { acc ->
-                async {
-                    try {
+        matches = emptyList()
+        // Each account shows its result as soon as it has it (a slow account no longer holds up the others).
+        val parts = arrayOfNulls<List<XtreamWatchChoice>>(usable.size)
+        coroutineScope {
+            usable.forEachIndexed { i, acc ->
+                launch {
+                    parts[i] = try {
                         val found = container.xtream.findMatches(kind, tmdbId, titles, year, acc)
                         val categories = if (found.size > 1) try {
-                            container.xtream.categories(kind, acc).associate { it.id to it.name }
+                            container.xtream.categoryNames(kind, acc)
                         } catch (_: XtreamException) { emptyMap() } else emptyMap()
                         found.map { XtreamWatchChoice(acc, it, categories[it.categoryId]) }
                     } catch (e: XtreamException) {
                         emptyList()
                     }
+                    matches = parts.filterNotNull().flatten()
                 }
-            }.awaitAll().flatten()
+            }
         }
         searching = false
     }
@@ -729,21 +735,62 @@ fun XtreamWatchButton(
     }
 
     if (chooseVersion) {
+        // Source first: the accounts as tiles, then only that account's versions, then one play button.
+        val byAccount = remember(matches) { matches.groupBy { it.account.id } }
+        var pickedAccount by remember(matches) { mutableStateOf(matches.firstOrNull()?.account?.id) }
+        val versions = byAccount[pickedAccount].orEmpty()
+        var pickedKey by remember(pickedAccount, matches) { mutableStateOf(versions.firstOrNull()?.let { "${it.account.id}:${it.item.id}" }) }
+        val chosen = versions.firstOrNull { "${it.account.id}:${it.item.id}" == pickedKey } ?: versions.firstOrNull()
         val firstFocus = remember { FocusRequester() }
         LaunchedEffect(Unit) { withFrameNanos { }; runCatching { firstFocus.requestFocus() } }
         AlertDialog(
             onDismissRequest = { chooseVersion = false },
-            title = { Text("اختر النسخة (${matches.size})") },
+            title = { Text("اختر المصدر") },
             text = {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(matches, key = { _, choice -> "${choice.account.id}:${choice.item.id}" }) { index, choice ->
-                        OutlinedButton(onClick = { play(choice) },
-                            modifier = Modifier.fillMaxWidth().then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier).focusFrame()) {
-                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(choice.item.name, fontWeight = FontWeight.Bold)
-                                Text(listOfNotNull(choice.account.label, choice.category, choice.item.year).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            itemsIndexed(byAccount.entries.toList(), key = { _, e -> e.key }) { i, (id, list) ->
+                                val on = id == pickedAccount
+                                val shape = RoundedCornerShape(14.dp)
+                                Column(
+                                    Modifier.width(104.dp).then(if (i == 0) Modifier.focusRequester(firstFocus) else Modifier).focusFrame(shape).clip(shape)
+                                        .background(if (on) Gold else MaterialTheme.colorScheme.surfaceVariant)
+                                        .clickable { pickedAccount = id }.padding(horizontal = 6.dp, vertical = 12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(list.first().account.label, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface)
+                                    Text(if (list.size == 1) "نسخة" else "${list.size} نسخ", fontSize = 11.sp,
+                                        color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
+                        }
+                    }
+                    item { Text("النسخ", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    items(versions, key = { "${it.account.id}:${it.item.id}" }) { choice ->
+                        val key = "${choice.account.id}:${choice.item.id}"
+                        val on = key == pickedKey
+                        val shape = RoundedCornerShape(14.dp)
+                        Column(
+                            Modifier.fillMaxWidth().focusFrame(shape).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)
+                                .then(if (on) Modifier.border(2.dp, Gold, shape) else Modifier)
+                                .clickable { pickedKey = key }.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text((if (on) "✓  " else "") + choice.item.name, fontWeight = FontWeight.Bold, color = if (on) Gold else MaterialTheme.colorScheme.onSurface)
+                            val meta = listOfNotNull(choice.category, choice.item.year).joinToString(" · ")
+                            if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    item {
+                        Button(
+                            onClick = { chosen?.let { play(it) } }, enabled = chosen != null,
+                            colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).focusFrame(),
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Text("  تشغيل من ${chosen?.account?.label ?: ""}", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -754,7 +801,7 @@ fun XtreamWatchButton(
 
     val colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206))
     when {
-        searching -> Button(onClick = {}, enabled = false, colors = colors, modifier = Modifier.height(44.dp)) {
+        searching && matches.isEmpty() -> Button(onClick = {}, enabled = false, colors = colors, modifier = Modifier.height(44.dp)) {
             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(8.dp))
             Text(if (usable.size > 1) "نبحث في حساباتك…" else "نبحث في حسابك…")
@@ -888,6 +935,8 @@ fun ContinueWatchingRow(
     onOpenLive: () -> Unit = {},
     onOpenAnime: ((WatchEntry) -> Unit)? = null,
     animeMovies: Boolean? = null,
+    /** When set, a tap opens the episode (or film) page instead of playing at once. */
+    onOpenEpisode: ((WatchEntry) -> Unit)? = null,
 ) {
     val container = appContainer()
     val context = LocalContext.current
@@ -896,6 +945,8 @@ fun ContinueWatchingRow(
     val entries by container.history.entries.collectAsStateWithLifecycle()
     val hidden by container.history.continueHidden.collectAsStateWithLifecycle()
     var menuFor by remember { mutableStateOf<WatchEntry?>(null) }
+    var reportFor by remember { mutableStateOf<WatchEntry?>(null) }
+    reportFor?.let { ReportDialog(reportContextFor(it)) { reportFor = null } }
     var streamShare by remember { mutableStateOf<Pair<String, String>?>(null) }
     streamShare?.let { (t, u) -> StreamShareDialog(t, u) { streamShare = null } }
     val list = remember(entries, hidden, accounts, kinds, animeMovies) {
@@ -1029,6 +1080,10 @@ fun ContinueWatchingRow(
                     }
                     OutlinedButton(
                         modifier = Modifier.fillMaxWidth().focusFrame(),
+                        onClick = { menuFor = null; reportFor = e },
+                    ) { Text("📨 أرسل مشكلة عن هذا العمل") }
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth().focusFrame(),
                         onClick = {
                             container.history.hideFromContinue(e)
                             menuFor = null
@@ -1048,7 +1103,12 @@ fun ContinueWatchingRow(
             items(list, key = { it.key }) { e ->
                 val shape = RoundedCornerShape(12.dp)
                 val resume = {
-                    if (e.sourceRef != null || e.fourURef != null) {
+                    if (onOpenEpisode != null && !e.isLive) {
+                        onOpenEpisode(e)
+                    } else if (e.sourceRef?.providerId == "tuktuk") {
+                        // A TukTuk link cannot be reopened later: open the title's page to pick the server again (the position resumes).
+                        openPlatformPage(e)
+                    } else if (e.sourceRef != null || e.fourURef != null) {
                         if (e.finished) openPlatformPage(e)
                         else PlayerActivity.start(context, listOf(com.alyoushw.watchhub.player.QueueItem(emptyList(), e)), 0)
                     } else if (e.animeRef != null) {

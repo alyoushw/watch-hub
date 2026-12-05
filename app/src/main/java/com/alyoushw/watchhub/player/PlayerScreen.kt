@@ -141,6 +141,9 @@ private val SleepChoices = listOf(15, 30, 45, 60, 90, -1)
 /** What a gesture or key is changing right now, shown in the middle of the screen. */
 private data class Indicator(val icon: ImageVector, val text: String, val level: Float? = null)
 
+/** Lets the activity (key events, media session) reach the player screen's media-key actions. */
+object PlayerKeyBridge { @Volatile var handler: ((Int) -> Boolean)? = null }
+
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -163,6 +166,8 @@ fun PlayerScreen(
     onAttachSubtitleFile: (android.net.Uri, String) -> Unit = { _, _ -> },
     onDismissSlow: () -> Unit = {},
     onPlayNow: () -> Unit = {},
+    /** «أرسل مشكلة» from the info panel; gets the playback details shown there. */
+    onReport: (MediaInfo?) -> Unit = {},
     castButton: (@Composable () -> Unit)? = null,
 ) {
     val title = session.title
@@ -437,6 +442,24 @@ fun PlayerScreen(
         val level = (v.coerceIn(0f, 1f) * maxVolume).toInt()
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0)
         flash(Indicator(PlayerIcons.Volume, "الصوت ${level * 100 / maxVolume}%", level.toFloat() / maxVolume))
+    }
+
+    // Media keys (the car's steering-wheel buttons, a headset, the remote): the same actions whether the key reaches the screen
+    // or only the media session. Next/previous switch the channel (live) or the episode.
+    val mediaKey: (Int) -> Boolean = { code ->
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> { poke(); togglePlay(); true }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { poke(); seekBy(30_000); true }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> { poke(); seekBy(-30_000); true }
+            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> { poke(); if (live) switchChannel(true) else if (session.hasNext) onNext(); true }
+            KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { poke(); if (live) switchChannel(false) else if (session.hasPrevious) onPrevious(); true }
+            else -> false
+        }
+    }
+    val latestMediaKey by androidx.compose.runtime.rememberUpdatedState(mediaKey)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        PlayerKeyBridge.handler = { c -> latestMediaKey(c) }
+        onDispose { PlayerKeyBridge.handler = null }
     }
 
     // Player UI is laid out left to right (timeline, gestures), with Arabic text inside.
@@ -808,7 +831,7 @@ fun PlayerScreen(
                     },
                 )
             } else if (menu == Menu.INFO) {
-                InfoPanel(info, onClose = { menu = null })
+                InfoPanel(info, onClose = { menu = null }, onReport = { menu = null; onReport(info) })
             } else if (menu == Menu.QUALITY) {
                 QualityPanel(
                     autoPreload = session.autoPreload,
@@ -957,6 +980,7 @@ fun PlayerScreen(
                             .build()
                         menu = null
                     },
+                    onMoreAudio = session.moreAudio?.let { f -> { menu = null; f() } },
                     onSpeed = {
                         speed = it
                         player.setPlaybackSpeed(it)
@@ -1182,6 +1206,7 @@ private fun MenuPanel(
     onPickTrack: (Tracks.Group, Int) -> Unit,
     onSubtitlesOff: () -> Unit,
     onSpeed: (Float) -> Unit,
+    onMoreAudio: (() -> Unit)? = null,
 ) {
     val type = if (menu == Menu.AUDIO) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
     val options = buildList {
@@ -1258,7 +1283,8 @@ private fun MenuPanel(
                                 modifier = if (n == 0) Modifier.focusRequester(firstFocus) else Modifier,
                             ) { onPickTrack(g, i) }
                         }
-                        if (options.size <= 1) item { Hint("هذا الملف فيه صوت واحد بس") }
+                        if (onMoreAudio != null) item { MenuRow("ما لقيت كل الأصوات؟ اعرض أصوات القناة كلها", selected = false, onClick = onMoreAudio) }
+                        if (options.size <= 1 && onMoreAudio == null) item { Hint("هذا الملف فيه صوت واحد بس") }
                         item { SectionLabel("خيارات") }
                         item { MenuRow("تعزيز الصوت (للأفلام الهادية)", selected = boost, modifier = if (options.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier, onClick = onBoost) }
                         item { MenuRow("ما فيه صوت؟ استخدم قارئ الصوت الداخلي", selected = softwareAudio, onClick = onSoftwareAudio) }
@@ -1490,7 +1516,7 @@ private fun SectionLabel(text: String) {
 
 /** "معلومات التشغيل": picture, sound and connection details of what is playing. */
 @Composable
-private fun InfoPanel(info: MediaInfo?, onClose: () -> Unit) {
+private fun InfoPanel(info: MediaInfo?, onClose: () -> Unit, onReport: () -> Unit = {}) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onClose)) {
@@ -1506,6 +1532,7 @@ private fun InfoPanel(info: MediaInfo?, onClose: () -> Unit) {
                 .padding(vertical = 18.dp),
         ) {
             Text("معلومات التشغيل", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+            MenuRow("📨 أرسل مشكلة عن هذا التشغيل", false, onClick = onReport)
             if (info == null) {
                 Hint("ننتظر يبدأ التشغيل…")
             } else {

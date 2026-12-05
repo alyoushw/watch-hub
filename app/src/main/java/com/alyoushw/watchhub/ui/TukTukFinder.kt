@@ -78,7 +78,7 @@ private data class FoundVideo(val server: String, val stream: KoraNativeStream)
 @SuppressLint("SetJavaScriptEnabled")
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
+fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = false, onBack: () -> Unit) {
     val context = LocalContext.current
     val probe = remember { StreamProbe() }
     val query = lookup.query
@@ -134,6 +134,17 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
     }
     fun note(line: String) { log += line; if (log.size > 200) log.removeAt(0) }
 
+    // From an episode page: the first working server plays at once (no server list to pick from), then the page goes back.
+    var autoStarted by remember { mutableStateOf(false) }
+    LaunchedEffect(videos.size) {
+        if (autoPlay && !autoStarted && videos.isNotEmpty()) {
+            autoStarted = true
+            val v = videos.first()
+            val ref = com.alyoushw.watchhub.data.WatchSourceRef("tuktuk", query.tmdbId.toString(), query, "tuktuk", "TukTuk")
+            PlayerActivity.start(context, listOf(QueueItem(listOf(v.stream.url), sourceEntry(lookup, ref), mimeType = v.stream.mimeType, httpHeaders = v.stream.headers)), 0)
+            onBack()
+        }
+    }
     LaunchedEffect(web, retry) {
         val view = web ?: return@LaunchedEffect
         val cacheKey = "${query.type}:${query.tmdbId}:${query.season}:${query.episode}"
@@ -153,13 +164,31 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
             val slug = title.lowercase().replace(Regex("[^a-z0-9\\s-]"), "").trim().replace(Regex("[\\s-]+"), "-")
             var page = if (series) home + "series-$slug-s%02d-e%02d/".format(query.season ?: 1, query.episode ?: 1)
                 else home + "$slug-${query.year}/"
-            val direct = slug.length >= 2 && load(view, page, ready = hasServers, timeoutMs = 12_000) &&
+            suspend fun pageOk(): Boolean {
+                val facts = runCatching { org.json.JSONObject(js(view, FACTS_SCRIPT) ?: "{}") }.getOrNull() ?: return true
+                val imdb = facts.optJSONArray("i")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+                val why = com.alyoushw.watchhub.data.TukTukPageCheck.reject(query, imdb, facts.optString("t"), view.url.orEmpty(), facts.optString("h"))
+                val ok = why == null
+                note("check ${view.url} imdb=$imdb head=${facts.optString("h").take(80)} -> ${if (ok) "ok" else "no: $why"}")
+                return ok
+            }
+            var alts: List<String> = emptyList()
+            var direct = slug.length >= 2 && load(view, page, ready = hasServers, timeoutMs = 12_000) &&
                 js(view, "String(!!document.querySelector('[data-link]'))") == "true"
+            // Series episodes live at /<slug>-s01-e01/ or /series-<slug>-s01-e01/: try the other form too.
+            if (!direct && series && slug.length >= 2) {
+                val other = home + "$slug-s%02d-e%02d/".format(query.season ?: 1, query.episode ?: 1)
+                if (load(view, other, ready = hasServers, timeoutMs = 12_000) && js(view, "String(!!document.querySelector('[data-link]'))") == "true") { page = other; direct = true }
+            }
+            // A guessed address can be a different work with the same name (a Korean and an American series): check it.
+            if (direct && !pageOk()) direct = false
             note("direct $page -> $direct")
             if (!direct) {
                 load(view, searchUrl, ready = "document.querySelectorAll('a[href]').length>30||document.readyState==='complete'")
                 note("search ${view.url}")
-                var picked = pickLink(js(view, LINKS_SCRIPT), wanted, view.url, note = ::note)
+                val first = pickLinks(js(view, LINKS_SCRIPT), wanted, view.url, note = ::note)
+                var picked = first.firstOrNull()
+                alts = first.drop(1)
                 // Search results show the latest season first: look at the next result pages too.
                 if (picked == null && series) for (n in 2..3) {
                     load(view, home + "page/$n/?s=" + Uri.encode(title), ready = "document.querySelectorAll('a[href]').length>30||document.readyState==='complete'")
@@ -185,6 +214,16 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
                 load(view, page, ready = hasServers)
             }
             note("title ${view.url}")
+            // The page must be this work, not another with the same name: try the other candidates when it is not.
+            var verified = pageOk()
+            var tried = 0
+            while (!verified && tried < alts.size) {
+                val next = alts[tried++]
+                status = "نتأكد من النسخة الصحيحة…"
+                frameLinks.clear(); media.clear(); load(view, next, ready = hasServers); page = next
+                verified = pageOk()
+            }
+            if (!verified) { status = "«$title» (النسخة المطلوبة) مو موجودة في توك توك."; done = true; return@LaunchedEffect }
             // A series page lists episodes: go to the episode itself.
             if (series) {
                 // A season page first when the episode is not listed here, then the episode itself.
@@ -219,7 +258,7 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
             info?.optJSONArray("dl")?.let { arr ->
                 val list = (0 until arr.length()).map { arr.getJSONObject(it) }
                     .map { WebLinkItem(it.optString("t").ifBlank { "تحميل" }, TukTukMirrors.decodeGo(it.optString("u")), true) }
-                    .filter { it.url.startsWith("http") }
+                    .filter { it.url.startsWith("http") && !com.alyoushw.watchhub.data.BlockedSources.blocked(it.label, it.url) }
                 if (list.isNotEmpty()) { downloads.clear(); downloads += list.distinctBy { it.url } }
             }
             note("mirror pages ${mirrorPages.joinToString()}")
@@ -241,7 +280,7 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
                 r?.variants?.forEach { v ->
                     if (videos.none { it.stream.url == v.url }) videos += FoundVideo(v.label, KoraNativeStream(v.url, v.transport, mimeOf(v.transport), v.httpHeaders))
                 }
-                r?.others?.forEach { o -> if (others.none { it.url == o.url }) others += WebLinkItem(o.label, o.url, false) }
+                r?.others?.forEach { o -> if (others.none { it.url == o.url } && !com.alyoushw.watchhub.data.BlockedSources.blocked(o.label, o.url)) others += WebLinkItem(o.label, o.url, false) }
             }
             if (mirrorPages.isEmpty()) {
                 status = "ما لقينا سيرفرات لهذا العمل في توك توك."
@@ -287,7 +326,8 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
                                         for (i in 0 until arr.length()) {
                                             val o = arr.getJSONObject(i)
                                             val u = o.optString("u")
-                                            if (u.startsWith("http") && u !in frameLinks && frameLinks.size < 80)
+                                            if (u.startsWith("http") && u !in frameLinks && frameLinks.size < 80 &&
+                                                !com.alyoushw.watchhub.data.BlockedSources.blocked(o.optString("l"), u))
                                                 frameLinks[u] = WebLinkItem(o.optString("l").ifBlank { Uri.parse(u).host ?: "سيرفر" }, u, o.optString("k") == "download")
                                         }
                                     }
@@ -333,10 +373,11 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, onBack: () -> Unit) {
             if (videos.isNotEmpty()) item { Text("سيرفرات المشاهدة الشغالة", style = MaterialTheme.typography.titleMedium) }
             items(videos, key = { it.stream.url }) { v ->
                 Button(onClick = {
-                    val item = QueueItem(listOf(v.stream.url), WatchEntry(
-                        key = "web-session:${java.util.UUID.randomUUID()}", kind = if (series) WatchEntry.EPISODE else WatchEntry.MOVIE,
-                        itemId = "tuktuk", title = lookup.title, accountId = "web"),
-                        mimeType = v.stream.mimeType, httpHeaders = v.stream.headers, recordHistory = false)
+                    // Saved in «تابع المشاهدة» under the episode's own stable key (not the temporary link), so it shows there with its
+                    // progress; tapping it opens the title's page to pick TukTuk again, and the position resumes by that key.
+                    val ref = com.alyoushw.watchhub.data.WatchSourceRef("tuktuk", query.tmdbId.toString(), query, "tuktuk", "TukTuk")
+                    val item = QueueItem(listOf(v.stream.url), sourceEntry(lookup, ref),
+                        mimeType = v.stream.mimeType, httpHeaders = v.stream.headers)
                     PlayerActivity.start(context, listOf(item), 0)
                 }, modifier = Modifier.fillMaxWidth().focusFrame()) {
                     Text("TukTuk · ${v.server} · ${v.stream.transport.name}")
@@ -386,11 +427,15 @@ private fun norm(s: String) = s.lowercase().replace('أ', 'ا').replace('إ', '�
 private fun key(s: String) = norm(s).filter { it.isLetterOrDigit() }
 
 /** The best same-site link for the title (and season/episode) among the page's links. */
-private fun pickLink(json: String?, wanted: SearchKey, pageUrl: String?, episodeOnly: Boolean = false, seasonOnly: Boolean = false, note: (String) -> Unit): String? {
-    val arr = runCatching { org.json.JSONArray(json ?: return null) }.getOrNull() ?: return null
+private fun pickLink(json: String?, wanted: SearchKey, pageUrl: String?, episodeOnly: Boolean = false, seasonOnly: Boolean = false, note: (String) -> Unit): String? =
+    pickLinks(json, wanted, pageUrl, episodeOnly, seasonOnly, note).firstOrNull()
+
+/** Every matching link, best first (the first may be the wrong version of a shared title: the page is checked before it is used). */
+private fun pickLinks(json: String?, wanted: SearchKey, pageUrl: String?, episodeOnly: Boolean = false, seasonOnly: Boolean = false, note: (String) -> Unit): List<String> {
+    val arr = runCatching { org.json.JSONArray(json ?: return emptyList()) }.getOrNull() ?: return emptyList()
     val host = Uri.parse(pageUrl ?: "").host
     val titleKey = key(wanted.title)
-    var best: Pair<String, Int>? = null
+    val found = ArrayList<Pair<String, Int>>()
     for (i in 0 until arr.length()) {
         val o = arr.getJSONObject(i)
         val url = o.optString("u")
@@ -417,11 +462,19 @@ private fun pickLink(json: String?, wanted: SearchKey, pageUrl: String?, episode
             // A season's own page: the right season named, no episode.
             if (seasonOnly && (season != wanted.season || ep != null)) continue
         }
-        if (best == null || score > best.second) best = url to score
+        if (com.alyoushw.watchhub.data.BlockedSources.blockedUrl(url)) continue
+        found += url to score
     }
-    note("pick ${best?.first} (${arr.length()} links)")
-    return best?.first
+    val ranked = found.sortedByDescending { it.second }.map { it.first }.distinct().take(5)
+    note("pick ${ranked.firstOrNull()} (${arr.length()} links, ${ranked.size} candidates)")
+    return ranked
 }
+
+/** IMDb numbers, title and visible text of the page now open, to check it is the work asked for. */
+private const val FACTS_SCRIPT = """(function(){var im=[];document.querySelectorAll('a[href*="imdb.com/title/"]').forEach(function(a){var m=a.href.match(/tt\d{7,10}/);if(m)im.push(m[0]);});
+var h=document.querySelector('h1');var hd=(h?h.textContent:'')+' '+document.title;var t=(document.body?document.body.innerText:'');
+return JSON.stringify({i:im,h:hd.replace(/\s+/g,' ').slice(0,300),t:t.replace(/\s+/g,' ').slice(0,6000)});})()"""
+
 
 /** Every link on the page with its visible text (or image title). */
 private const val LINKS_SCRIPT = """(function(){var o=[];document.querySelectorAll('a[href]').forEach(function(a){

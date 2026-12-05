@@ -25,6 +25,8 @@ data class FourUChannel(val id: String, val categoryId: String, val name: String
 
 /** Public catalogue and live-channel reads used by the owner's 4U TV 1.1.0 app. */
 object FourU {
+    /** Hidden for now (kept in code): 4U does not show in the live lists until this is turned on again. */
+    const val HIDDEN = true
     const val BASE = "https://ctm.alostoura.live"
     const val MEDIA = "$BASE/media-4u-9d7f2c"
     val account = XtreamAccount(MEDIA, "4u", "4u", "fouru", "4U")
