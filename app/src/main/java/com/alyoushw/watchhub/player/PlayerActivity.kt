@@ -287,6 +287,7 @@ class PlayerActivity : ComponentActivity() {
                     val dur = player.duration; val pos = player.currentPosition
                     if (entry?.isLive != true && dur > 0 && pos in 1 until (dur - 90_000) && earlyEnds < 4) {
                         earlyEnds++
+                        runCatching { (application as com.alyoushw.watchhub.WatchHubApp).container.cloud.noteProblem("السيرفر قطع «${entry?.title.orEmpty()}» في نص الفيلم عند ${pos / 60_000} د من ${dur / 60_000} د (محاولة $earlyEnds)") }
                         saveProgress(important = true)
                         Toast.makeText(this@PlayerActivity, "انقطع السيرفر في نص الفيلم، نكمل من نفس المكان…", Toast.LENGTH_SHORT).show()
                         handler.postDelayed({ if (!isFinishing) setMedia(pos) }, 1500L * earlyEnds)
