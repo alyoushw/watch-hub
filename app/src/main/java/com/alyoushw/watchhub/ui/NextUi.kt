@@ -245,6 +245,8 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 Row(Modifier.fillMaxWidth().then(if (tv) Modifier else Modifier.statusBarsPadding()).padding(start = 16.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Watch ", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Hub", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Gold)
+                    androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                    AccountBubble(container.cloud, onSettings = { nav.navigate("settings") })
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(TOP_TABS, key = { it.first }) { (route, label) -> WhChip(label, current == route) { nav.goTab(route) } }
@@ -1967,6 +1969,36 @@ private fun MoreScreen(nav: NavHostController) {
                 Icon(t.icon, contentDescription = null, tint = Gold, modifier = Modifier.size(WhDimens.iconLg))
                 Text(t.label, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 2, modifier = Modifier.padding(top = WhDimens.sm))
             }
+        }
+    }
+}
+
+
+/** Small circle in the header: the signed-in account's initial; tap for switch / sign out. Text only, no image loading. */
+@Composable
+private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSettings: () -> Unit) {
+    val st by cloud.state.collectAsStateWithLifecycle()
+    val me = st as? com.alyoushw.watchhub.data.CloudSync.State.SignedIn
+    var open by remember { mutableStateOf(false) }
+    val label = (me?.name?.takeIf { it.isNotBlank() } ?: me?.email).orEmpty()
+    Box {
+        Box(
+            Modifier.padding(end = 6.dp).size(36.dp).clip(CircleShape)
+                .background(if (me != null) Gold else Color.White.copy(alpha = 0.14f))
+                .focusFrame()
+                .clickable { if (me != null) open = true else onSettings() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                if (me != null) label.take(1).uppercase().ifBlank { "؟" } else "؟",
+                fontWeight = FontWeight.Bold, color = if (me != null) Color.Black else Color.White,
+            )
+        }
+        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            androidx.compose.material3.DropdownMenuItem(text = { Text(label, fontWeight = FontWeight.Bold) }, enabled = false, onClick = {})
+            if (me?.email != null && me.email != label) androidx.compose.material3.DropdownMenuItem(text = { Text(me.email) }, enabled = false, onClick = {})
+            androidx.compose.material3.DropdownMenuItem(text = { Text("تبديل الحساب") }, onClick = { open = false; cloud.signOut(); onSettings() })
+            androidx.compose.material3.DropdownMenuItem(text = { Text("تسجيل خروج") }, onClick = { open = false; cloud.signOut() })
         }
     }
 }
