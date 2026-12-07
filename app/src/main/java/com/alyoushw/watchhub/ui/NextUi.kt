@@ -247,7 +247,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                     Text("Watch ", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Hub", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Gold)
                     androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-                    AccountBubble(container.cloud, container.settings, onSettings = { nav.navigate("settings") })
+                    AccountBubble(container.cloud, onSettings = { nav.navigate("settings") })
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(TOP_TABS, key = { it.first }) { (route, label) -> WhChip(label, current == route) { nav.goTab(route) } }
@@ -1977,14 +1977,14 @@ private fun MoreScreen(nav: NavHostController) {
 
 /** Small circle in the header: the signed-in account's initial; tap for switch / sign out. Text only, no image loading. */
 @Composable
-private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, settings: com.alyoushw.watchhub.data.SettingsStore, onSettings: () -> Unit) {
+private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSettings: () -> Unit) {
     val st by cloud.state.collectAsStateWithLifecycle()
     val me = st as? com.alyoushw.watchhub.data.CloudSync.State.SignedIn
     var open by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
-    fun guarded(action: () -> Unit) { if (settings.hasPin(me?.email)) pending = action else action() }
+    fun guarded(action: () -> Unit) { if (cloud.hasPin()) pending = action else action() }
     pending?.let { act ->
-        PinDialog(title = "اكتب الرقم السري", check = { settings.checkPin(me?.email, it) }, onDone = { ok -> pending = null; if (ok) act() })
+        PinDialog(title = "اكتب الرقم السري", check = { cloud.checkPin(it) }, onDone = { ok -> pending = null; if (ok) act() })
     }
     val label = (me?.name?.takeIf { it.isNotBlank() } ?: me?.email).orEmpty()
     Box {

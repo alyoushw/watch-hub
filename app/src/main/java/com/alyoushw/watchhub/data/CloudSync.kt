@@ -826,6 +826,12 @@ class CloudSync(
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
                 applyXtreamDoc(snap)
             }
+            listeners += base.collection("meta").document("pin").addSnapshotListener { snap, e ->
+                if (e != null || snap == null) return@addSnapshotListener
+                val h = snap.getString("hash")?.takeIf { it.isNotBlank() }
+                prefs.edit().apply { if (h == null) remove("pin_$uid") else putString("pin_$uid", h) }.apply()
+                _pinHash.value = h
+            }
             listeners += base.collection("meta").document("continueHidden").addSnapshotListener { snap, e ->
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
                 history.mergeHidden(hiddenOf(snap))
@@ -849,9 +855,29 @@ class CloudSync(
         }
     }
 
+    // Optional PIN of the signed-in account: its hash lives in users/<uid>/meta/pin, so it follows the account on every device.
+    private val _pinHash = MutableStateFlow<String?>(null)
+    val pinHash: StateFlow<String?> = _pinHash.asStateFlow()
+    private fun hashPin(pin: String) = java.security.MessageDigest.getInstance("SHA-256").digest("wh|$uid|$pin".toByteArray()).joinToString("") { "%02x".format(it) }
+    /** True when the account has a PIN (also from the saved copy while offline). */
+    fun hasPin(): Boolean = (_pinHash.value ?: uid?.let { prefs.getString("pin_$it", null) }) != null
+    fun checkPin(pin: String): Boolean {
+        val h = _pinHash.value ?: uid?.let { prefs.getString("pin_$it", null) } ?: return true
+        return h == hashPin(pin)
+    }
+    /** Set (or with null remove) the account PIN for every device. */
+    fun setPin(pin: String?) {
+        val ref = userDoc()?.collection("meta")?.document("pin") ?: return
+        val h = pin?.takeIf { it.isNotEmpty() }?.let { hashPin(it) }
+        prefs.edit().apply { if (h == null) remove("pin_$uid") else putString("pin_$uid", h) }.apply()
+        _pinHash.value = h
+        if (h == null) ref.delete() else ref.set(mapOf("hash" to h))
+    }
+
     private var heartbeatJob: Job? = null
 
     private fun stopListening() {
+        _pinHash.value = null
         heartbeatJob?.cancel()
         listeners.forEach { it.remove() }
         listeners.clear()
