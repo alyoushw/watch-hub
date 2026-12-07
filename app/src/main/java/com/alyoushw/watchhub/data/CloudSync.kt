@@ -1376,7 +1376,7 @@ class CloudSync(
         const val APP_NAME = "watchhub"
         const val KEY_CONFIG = "config"
         const val KEY_PROFILE = "profile"
-        const val STATS_EVERY_MS = 20_000L
+        const val STATS_EVERY_MS = 5 * 60_000L
         const val HEARTBEAT_MS = 2 * 60_000L
         const val HIST_MARGIN_MS = 60 * 60_000L
         const val KEY_DEVICE_ID = "deviceId"
