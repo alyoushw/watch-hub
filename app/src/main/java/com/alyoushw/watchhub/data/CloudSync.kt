@@ -770,7 +770,11 @@ class CloudSync(
     private suspend fun firstSync(base: com.google.firebase.firestore.DocumentReference) {
             try {
                 // 1) First meeting: send what only this device has (or has newer), take the rest.
-                mergeHistory(base.collection("history").get().await().documents)
+                // Only what changed since this device last synced (the whole history every start used up the
+                // free daily Firestore reads, and then nothing synced until the next day).
+                val since = histSince(base.id)
+                val q = if (since > 0) base.collection("history").whereGreaterThan("updatedAt", since - HIST_MARGIN_MS) else base.collection("history")
+                mergeHistory(q.get().await().documents, since)
                 mergeWatchlist(base.collection("watchlist").get().await().documents)
                 mergeXtream(base.collection("meta").document("xtream").get().await())
                 mergeKora(base.collection("meta").document("kora").get().await())
@@ -791,7 +795,7 @@ class CloudSync(
 
     private fun startLive(base: com.google.firebase.firestore.DocumentReference, uid: String) {
             pushStats()
-            // Every half minute the account list is also read from the server: it catches anything the live link missed,
+            // Every two minutes (a read each time counts against the free daily quota) the account list is also read from the server: it catches anything the live link missed,
             // and the «last update» time of the sync stays the real, current time.
             heartbeatJob?.cancel()
             heartbeatJob = scope.launch {
@@ -839,7 +843,8 @@ class CloudSync(
                     else stats?.setRemote(id, change.document.getString("json"))
                 }
             }
-            listeners += base.collection("history").addSnapshotListener { snap, e ->
+            val liveFrom = histSince(uid).let { if (it > 0) it - HIST_MARGIN_MS else System.currentTimeMillis() - HIST_MARGIN_MS }
+            listeners += base.collection("history").whereGreaterThan("updatedAt", liveFrom).addSnapshotListener { snap, e ->
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
                 var any = false
                 snap.documentChanges.forEach { any = applyHistoryDoc(it.document) || any }
@@ -1153,12 +1158,21 @@ class CloudSync(
     private fun applyHistoryDoc(doc: DocumentSnapshot): Boolean {
         val key = doc.getString("key") ?: return false
         val at = doc.getLong("updatedAt") ?: return false
+        noteHistStamp(at)
         return if (doc.getBoolean("deleted") == true) history.applyRemote(key, null, at)
         else history.applyRemote(key, doc.toEntry() ?: return false, at)
     }
 
-    private suspend fun mergeHistory(remote: List<DocumentSnapshot>) {
+    /** Newest history time this device has seen for the account; the next start asks only for what is newer. */
+    private fun histSince(uid: String) = prefs.getLong("hist_since_$uid", 0L)
+    private fun noteHistStamp(at: Long) {
+        val u = uid ?: return
+        if (at > histSince(u)) prefs.edit().putLong("hist_since_$u", minOf(at, System.currentTimeMillis() + HIST_MARGIN_MS)).apply()
+    }
+
+    private suspend fun mergeHistory(remote: List<DocumentSnapshot>, since: Long = 0L) {
         val byKey = remote.associateBy { it.getString("key") }
+        remote.forEach { d -> d.getLong("updatedAt")?.let(::noteHistStamp) }
         // All the account's entries at once (one disk write, not one per entry).
         history.applyRemoteBatch(remote.mapNotNull { doc ->
             val key = doc.getString("key") ?: return@mapNotNull null
@@ -1167,15 +1181,18 @@ class CloudSync(
             else doc.toEntry()?.let { Triple(key, it, at) }
         })
         val base = userDoc() ?: return
+        // With only the recent part of the account at hand, just what changed here since then goes up.
         history.entries.value.forEach { e ->
             val r = byKey[e.key]
+            if (since > 0 && r == null && e.updatedAt <= since) return@forEach
             if (r == null || (r.getLong("updatedAt") ?: 0) < e.updatedAt) {
                 base.collection("history").document(docId(e.key)).set(e.toMap())
             }
         }
         history.removedKeys().forEach { (key, at) ->
             val r = byKey[key]
-            if (r != null && r.getBoolean("deleted") != true && (r.getLong("updatedAt") ?: 0) < at) {
+            val push = if (r != null) r.getBoolean("deleted") != true && (r.getLong("updatedAt") ?: 0) < at else since > 0 && at > since
+            if (push) {
                 base.collection("history").document(docId(key)).set(mapOf("key" to key, "deleted" to true, "updatedAt" to at))
             }
         }
@@ -1360,12 +1377,13 @@ class CloudSync(
         const val KEY_CONFIG = "config"
         const val KEY_PROFILE = "profile"
         const val STATS_EVERY_MS = 20_000L
-        const val HEARTBEAT_MS = 30_000L
+        const val HEARTBEAT_MS = 2 * 60_000L
+        const val HIST_MARGIN_MS = 60 * 60_000L
         const val KEY_DEVICE_ID = "deviceId"
         const val KEY_DEVICE_NAME = "deviceName"
         const val KEY_SIGNIN_AT = "signedInAt"
         const val KEY_RELOGIN = "reloginArmed"
         const val GUEST = "guest"
-        const val PROGRESS_EVERY_MS = 10_000L
+        const val PROGRESS_EVERY_MS = 60_000L
     }
 }
