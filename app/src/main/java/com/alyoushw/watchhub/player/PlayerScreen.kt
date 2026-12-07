@@ -551,6 +551,13 @@ fun PlayerScreen(
                     }
                 },
                 update = { view ->
+                    // A zoomed picture (scaled SurfaceView) can leave the last on-screen notice painted until the next
+                    // layout pass (it used to clear only on rotation): when the notice goes, lay the video out again.
+                    if (indicator == null && (zoom != 1f || stretch != 1f || panX != 0f || panY != 0f)) {
+                        view.videoSurfaceView?.let { it.requestLayout(); it.invalidate() }
+                        view.requestLayout()
+                        view.invalidate()
+                    }
                     // «ملء مع قص» done here as a scale anchored at the bottom, so the top is what gets cut.
                     view.resizeMode = if (cropFill) AspectRatioFrameLayout.RESIZE_MODE_FIT else PictureModes[resize].resize
                     view.subtitleView?.visibility = if (arabicCaptions || subDelay > 0) android.view.View.GONE else android.view.View.VISIBLE
