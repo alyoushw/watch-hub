@@ -622,7 +622,7 @@ class CloudSync(
     /** Problem reports nobody marked «تم» yet (the owner's account only). */
     val openReports: StateFlow<Int> = _openReports.asStateFlow()
 
-    data class AdminUser(val uid: String, val email: String?, val name: String?, val lastSeen: Long, val device: String?, val photo: String? = null)
+    data class AdminUser(val uid: String, val email: String?, val name: String?, val lastSeen: Long, val device: String?, val photo: String? = null, val build: Int = 0, val version: String? = null)
 
     /** True for the owner's account. The real lock is in firestore.rules; this only shows the page. */
     val isAdmin: Boolean
@@ -633,7 +633,8 @@ class CloudSync(
         val docs = db?.collection("users")?.get()?.await()?.documents.orEmpty()
         return docs.mapNotNull { d ->
             if (d.getString("email") == null && d.getLong("lastSeen") == null) return@mapNotNull null
-            AdminUser(d.id, d.getString("email"), d.getString("name"), d.getLong("lastSeen") ?: 0, d.getString("device"), d.getString("photo"))
+            AdminUser(d.id, d.getString("email"), d.getString("name"), d.getLong("lastSeen") ?: 0, d.getString("device"), d.getString("photo"),
+                d.getLong("build")?.toInt() ?: 0, d.getString("version"))
         }.sortedByDescending { it.lastSeen }
     }
 
@@ -739,7 +740,8 @@ class CloudSync(
     private fun pushProfile(base: com.google.firebase.firestore.DocumentReference) {
         val u = auth?.currentUser ?: return
         base.set(
-            mapOf("email" to u.email, "name" to u.displayName, "lastSeen" to System.currentTimeMillis(), "device" to deviceName, "photo" to u.photoUrl?.toString()),
+            mapOf("email" to u.email, "name" to u.displayName, "lastSeen" to System.currentTimeMillis(), "device" to deviceName, "photo" to u.photoUrl?.toString(),
+                "build" to com.alyoushw.watchhub.BuildConfig.VERSION_CODE, "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME),
             SetOptions.merge(),
         ).addOnFailureListener { Log.w(TAG, "profile push failed", it) }
     }
@@ -818,6 +820,20 @@ class CloudSync(
                         it.type == com.google.firebase.firestore.DocumentChange.Type.ADDED && (it.document.getLong("at") ?: 0) > startedAt - 5_000
                     }
                     if (fresh > 0) android.widget.Toast.makeText(context, "📨 وصلك بلاغ جديد من مستخدم (لوحة المدير)", android.widget.Toast.LENGTH_LONG).show()
+                }.let { listOfNotNull(it) }.orEmpty()
+                // The owner hears when someone opens a newer build (each person's profile carries its build number).
+                val builds = mutableMapOf<String, Int>()
+                listeners += db?.collection("users")?.addSnapshotListener { snap, e ->
+                    if (e != null || snap == null) return@addSnapshotListener
+                    snap.documentChanges.forEach { c ->
+                        val d = c.document
+                        val b = d.getLong("build")?.toInt() ?: 0
+                        val before = builds.put(d.id, b)
+                        if (before != null && b > before && d.id != uid) {
+                            val who = d.getString("name")?.takeIf { it.isNotBlank() } ?: d.getString("email") ?: "مستخدم"
+                            android.widget.Toast.makeText(context, "📲 $who حدّث التطبيق (نسخة ${d.getString("version") ?: b})", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }.let { listOfNotNull(it) }.orEmpty()
             }
             listeners += base.collection("devices").addSnapshotListener { snap, e ->

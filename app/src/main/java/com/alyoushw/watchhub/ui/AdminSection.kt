@@ -164,6 +164,9 @@ fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) 
     if (users == null && error == null) Text("نحمّل…")
     users?.let { list ->
         Text("العدد: ${list.size}", fontWeight = FontWeight.Bold)
+        // Who already runs the newest build (people on builds from before this count show as «نسخة قديمة»).
+        val newest = list.maxOfOrNull { it.build } ?: 0
+        if (newest > 0) Text("على آخر نسخة: ${list.count { it.build >= newest }} من ${list.size}", fontWeight = FontWeight.Bold, color = Gold)
         list.forEach { u ->
             Row(
                 Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
@@ -176,6 +179,11 @@ fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) 
                     Text(u.name?.takeIf { it.isNotBlank() } ?: u.email ?: u.uid.take(8), fontWeight = FontWeight.Bold)
                     if (u.email != null) Text(u.email, fontSize = 13.sp)
                     Text("آخر دخول: ${whenText(u.lastSeen)}${u.device?.let { " · $it" }.orEmpty()}", fontSize = 12.sp)
+                    Text(
+                        if (u.build > 0) "نسخة ${u.version ?: u.build}" + if (u.build >= newest) " ✓" else " (قديمة)" else "نسخة قديمة",
+                        fontSize = 12.sp,
+                        color = if (u.build > 0 && u.build >= newest) Gold else MaterialTheme.colorScheme.error,
+                    )
                 }
             }
         }
