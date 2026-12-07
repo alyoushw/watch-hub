@@ -233,6 +233,7 @@ class CloudSync(
         if (user == null) {
             stopListening()
             uid = null
+            _pinHash.value = null
             _verified.value = false
             prefs.edit().remove("pin_ok").apply()
             _state.value = if (auth != null) State.SignedOut else State.NotConfigured
@@ -748,6 +749,14 @@ class CloudSync(
         pushProfile(base)
         pushDevice(base)
         scope.launch {
+            // The account PIN comes first, before the long first sync, so a protected account is locked at once.
+            runCatching {
+                val h = base.collection("meta").document("pin").get().await().getString("hash")?.takeIf { it.isNotBlank() }
+                if (this@CloudSync.uid == uid) {
+                    prefs.edit().apply { if (h == null) remove("pin_$uid") else putString("pin_$uid", h) }.apply()
+                    _pinHash.value = h
+                }
+            }
             try {
                 // 1) First meeting: send what only this device has (or has newer), take the rest.
                 mergeHistory(base.collection("history").get().await().documents)
@@ -961,7 +970,6 @@ class CloudSync(
     private var heartbeatJob: Job? = null
 
     private fun stopListening() {
-        _pinHash.value = null
         heartbeatJob?.cancel()
         listeners.forEach { it.remove() }
         listeners.clear()

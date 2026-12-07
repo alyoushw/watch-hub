@@ -2057,8 +2057,8 @@ private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSetting
             }
         }
         androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            androidx.compose.material3.DropdownMenuItem(text = { Text("تبديل الحساب") }, onClick = { open = false; switching = true })
-            androidx.compose.material3.DropdownMenuItem(text = { Text("تسجيل خروج") }, onClick = { open = false; cloud.signOut() })
+            androidx.compose.material3.DropdownMenuItem(modifier = Modifier.focusFrame(), text = { Text("تبديل الحساب") }, onClick = { open = false; switching = true })
+            androidx.compose.material3.DropdownMenuItem(modifier = Modifier.focusFrame(), text = { Text("تسجيل خروج") }, onClick = { open = false; cloud.signOut() })
         }
     }
 }
