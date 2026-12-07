@@ -1992,6 +1992,8 @@ private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSetting
     val me = st as? com.alyoushw.watchhub.data.CloudSync.State.SignedIn
     var open by remember { mutableStateOf(false) }
     var switching by remember { mutableStateOf(false) }
+    var qr by remember { mutableStateOf(false) }
+    if (qr) PairingDialog(onDone = { qr = false }, onUseGoogleCode = { qr = false; onSettings() })
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // A known account with a key switches at once; otherwise the Google sheet picks it (its PIN, if any, is asked right after).
@@ -2030,7 +2032,14 @@ private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSetting
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Box(Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) { Text("+", fontSize = 22.sp) }
-                        Text("حساب آخر")
+                        Text("إضافة حساب بـ Google")
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).focusFrame().clickable { switching = false; qr = true }.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) { Text("▦", fontSize = 20.sp) }
+                        Text("إضافة حساب بالباركود")
                     }
                 }
             },

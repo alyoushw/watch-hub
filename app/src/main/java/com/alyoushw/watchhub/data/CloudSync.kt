@@ -262,7 +262,7 @@ class CloudSync(
 
     /** Phone: the usual "Sign in with Google" sheet (Credential Manager). */
     suspend fun signInWithGoogle(activity: Activity) {
-        prevUid = uid
+        beginSwitch()
         val cfg = config ?: throw CloudException("إعدادات الحساب ما وصلت من موقعك بعد")
         if (cfg.googleWebClientId.isBlank()) throw CloudException("GOOGLE_WEB_CLIENT_ID ناقص في إعدادات موقعك على Render")
         val request = GetCredentialRequest.Builder()
@@ -425,6 +425,7 @@ class CloudSync(
                 "approved" -> {
                     val token = (o["token"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return false
                     val a = auth ?: return false
+                    beginSwitch()
                     try {
                         a.signInWithCustomToken(token).await()
                     } catch (e: Exception) {
@@ -910,6 +911,11 @@ class CloudSync(
     }
     /** The account we were in before switching, so a cancelled PIN can go back to it. */
     private var prevUid: String? = null
+    /** Any sign-in from inside an account: remember where we came from, and ask the PIN of the account we land on. */
+    private fun beginSwitch() {
+        prevUid = uid
+        prefs.edit().remove("pin_ok").apply()
+    }
     /** Signs in to a known account without Google. False when this account has no key yet (or the server is older). */
     suspend fun switchToKnown(uid: String): Boolean {
         prevUid = this.uid

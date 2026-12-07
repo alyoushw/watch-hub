@@ -1292,7 +1292,7 @@ private fun GuestNote(onCleared: () -> Unit) {
  * web app) and approves with one tap; the TV then signs in to the same account by itself.
  */
 @Composable
-private fun PairingDialog(onDone: (Boolean) -> Unit, onUseGoogleCode: () -> Unit) {
+internal fun PairingDialog(onDone: (Boolean) -> Unit, onUseGoogleCode: () -> Unit) {
     val cloud = appContainer().cloud
     var pairing by remember { mutableStateOf<com.alyoushw.watchhub.data.Pairing?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
