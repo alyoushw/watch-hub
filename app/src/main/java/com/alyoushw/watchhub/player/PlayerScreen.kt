@@ -208,6 +208,8 @@ fun PlayerScreen(
     // Where the crop keeps the picture: 1 = bottom (subtitles safe), 0.5 = centre, 0 = top.
     var zoomAnchor by remember { mutableFloatStateOf(picPrefs.getFloat("zoomAnchor", 1f).coerceIn(0f, 1f)) }
     // Free pan while zoomed (like YouTube): move the visible part up/down/sideways.
+    // Dragging the zoomed picture is opt-in: off keeps the normal swipes (seek, brightness, volume) even when zoomed.
+    var dragPan by remember { mutableStateOf(picPrefs.getBoolean("dragPan", false)) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
     var videoRatio by remember { mutableFloatStateOf(0f) }
@@ -643,7 +645,7 @@ fun PlayerScreen(
                                     if (mode == 0 && (abs(dx) > slop || abs(dy) > slop)) {
                                         mode = when {
                                             // Zoomed in (and not live): a drag pans the picture, like YouTube.
-                                            !live && zoom > 1.02f -> 6
+                                            !live && dragPan && zoom > 1.02f -> 6
                                             abs(dx) > abs(dy) -> if (live) 5 else 1
                                             down.position.x < size.width / 2f -> 2
                                             else -> 3
@@ -864,6 +866,12 @@ fun PlayerScreen(
                     mode = resize,
                     zoom = zoom,
                     stretch = stretch,
+                    dragPan = dragPan,
+                    onDragPan = {
+                        dragPan = !dragPan
+                        picPrefs.edit().putBoolean("dragPan", dragPan).apply()
+                        if (!dragPan) { panX = 0f; panY = 0f }
+                    },
                     keepSubs = keepSubs,
                     onKeepSubs = {
                         keepSubs = !keepSubs
@@ -1304,6 +1312,8 @@ private fun PicturePanel(
     mode: Int,
     zoom: Float,
     stretch: Float,
+    dragPan: Boolean,
+    onDragPan: () -> Unit,
     keepSubs: Boolean,
     onKeepSubs: () -> Unit,
     zoomAnchor: Float,
@@ -1332,6 +1342,7 @@ private fun PicturePanel(
             Text("حجم الصورة", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
             LazyColumn(contentPadding = PaddingValues(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 item { MenuRow("📝 إبقاء الترجمة ظاهرة عند التكبير", selected = keepSubs, onClick = onKeepSubs) }
+                item { MenuRow("✋ تحريك الصورة بالسحب عند التكبير", selected = dragPan, onClick = onDragPan) }
                 if (keepSubs) {
                     item { SectionLabel("موضع القص: " + when { zoomAnchor >= 0.9f -> "الترجمة كاملة"; zoomAnchor <= 0.55f -> "يحمي الرأس"; else -> "متوازن" }) }
                     item { StepRow(minusLabel = "↑ أعلى", plusLabel = "↓ أسفل", onMinus = { onZoomAnchor(zoomAnchor - 0.1f) }, onPlus = { onZoomAnchor(zoomAnchor + 0.1f) }) }
