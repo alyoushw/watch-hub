@@ -758,6 +758,16 @@ class CloudSync(
                     _pinHash.value = h
                 }
             }
+            // The first meeting gets at most 20 seconds: after that the live link starts anyway, so a slow
+            // or stuck first sync never leaves this device without instant updates from the others.
+            if (withTimeoutOrNull(20_000) { firstSync(base) } == null) Log.w(TAG, "first sync slow: live link started anyway")
+            if (this@CloudSync.uid != uid) return@launch
+            // 2) From now on, every change from another device arrives within a second or so.
+            startLive(base, uid)
+        }
+    }
+
+    private suspend fun firstSync(base: com.google.firebase.firestore.DocumentReference) {
             try {
                 // 1) First meeting: send what only this device has (or has newer), take the rest.
                 mergeHistory(base.collection("history").get().await().documents)
@@ -777,8 +787,9 @@ class CloudSync(
             } catch (e: Exception) {
                 Log.w(TAG, "first sync failed", e)
             }
-            if (this@CloudSync.uid != uid) return@launch
-            // 2) From now on, every change from another device arrives within a second or so.
+    }
+
+    private fun startLive(base: com.google.firebase.firestore.DocumentReference, uid: String) {
             pushStats()
             // Every half minute the account list is also read from the server: it catches anything the live link missed,
             // and the «last update» time of the sync stays the real, current time.
@@ -869,7 +880,6 @@ class CloudSync(
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
                 applyMarks(snap)
             }
-        }
     }
 
     // Optional PIN of the signed-in account: its hash lives in users/<uid>/meta/pin, so it follows the account on every device.
@@ -1160,13 +1170,13 @@ class CloudSync(
         history.entries.value.forEach { e ->
             val r = byKey[e.key]
             if (r == null || (r.getLong("updatedAt") ?: 0) < e.updatedAt) {
-                base.collection("history").document(docId(e.key)).set(e.toMap()).await()
+                base.collection("history").document(docId(e.key)).set(e.toMap())
             }
         }
         history.removedKeys().forEach { (key, at) ->
             val r = byKey[key]
             if (r != null && r.getBoolean("deleted") != true && (r.getLong("updatedAt") ?: 0) < at) {
-                base.collection("history").document(docId(key)).set(mapOf("key" to key, "deleted" to true, "updatedAt" to at)).await()
+                base.collection("history").document(docId(key)).set(mapOf("key" to key, "deleted" to true, "updatedAt" to at))
             }
         }
     }
@@ -1284,13 +1294,13 @@ class CloudSync(
             // Items from before syncing existed carry no time: use when they were added.
             val stamped = if (item.updatedAt == 0L) item.copy(updatedAt = item.addedAt) else item
             if (r == null || (r.getLong("updatedAt") ?: 0) < stamped.updatedAt) {
-                base.collection("watchlist").document(docId(item.key)).set(stamped.toMap()).await()
+                base.collection("watchlist").document(docId(item.key)).set(stamped.toMap())
             }
         }
         data.removedWatch.forEach { (key, at) ->
             val r = byKey[key]
             if (r != null && r.getBoolean("deleted") != true && (r.getLong("updatedAt") ?: 0) < at) {
-                base.collection("watchlist").document(docId(key)).set(mapOf("key" to key, "deleted" to true, "updatedAt" to at)).await()
+                base.collection("watchlist").document(docId(key)).set(mapOf("key" to key, "deleted" to true, "updatedAt" to at))
             }
         }
     }
