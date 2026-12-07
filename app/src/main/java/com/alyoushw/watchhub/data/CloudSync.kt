@@ -261,6 +261,7 @@ class CloudSync(
 
     /** Phone: the usual "Sign in with Google" sheet (Credential Manager). */
     suspend fun signInWithGoogle(activity: Activity) {
+        prevUid = uid
         val cfg = config ?: throw CloudException("إعدادات الحساب ما وصلت من موقعك بعد")
         if (cfg.googleWebClientId.isBlank()) throw CloudException("GOOGLE_WEB_CLIENT_ID ناقص في إعدادات موقعك على Render")
         val request = GetCredentialRequest.Builder()
@@ -898,22 +899,35 @@ class CloudSync(
             }
         }
     }
+    /** The account we were in before switching, so a cancelled PIN can go back to it. */
+    private var prevUid: String? = null
     /** Signs in to a known account without Google. False when this account has no key yet (or the server is older). */
     suspend fun switchToKnown(uid: String): Boolean {
+        prevUid = this.uid
+        return signInKnown(uid, null)
+    }
+    private suspend fun signInKnown(uid: String, verifiedUid: String?): Boolean {
         val key = switchKeys().optString(uid).ifBlank { return false }
         val a = auth ?: return false
         val body = runCatching { postJson("/switch/redeem", """{"uid":${kotlinx.serialization.json.JsonPrimitive(uid)},"key":${kotlinx.serialization.json.JsonPrimitive(key)}}""") }.getOrNull() ?: return false
         val token = (parseObject(body)?.get("token") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return false
-        // Positions still waiting for their 10-second turn go out first, then the PIN is asked again for the account we land on.
+        // Positions still waiting for their 10-second turn go out first; the PIN of the account we land on is asked unless we are going back.
         pendingHistory.keys.toList().forEach { k -> historyJobs.remove(k)?.cancel(); sendHistory(k) }
-        prefs.edit().remove("pin_ok").apply()
+        prefs.edit().apply { if (verifiedUid == null) remove("pin_ok") else putString("pin_ok", verifiedUid) }.apply()
         return runCatching { a.signInWithCustomToken(token).await() }.isSuccess
+    }
+    /** The PIN of the account we just entered was cancelled or wrong: back to the account we came from (guest when there is none). */
+    suspend fun cancelPinEntry() {
+        val back = prevUid
+        prevUid = null
+        if (back != null && hasSwitchKey(back) && signInKnown(back, back)) return
+        signOut()
     }
 
     private val _verified = MutableStateFlow(false)
     /** True once the PIN was typed on this device for the signed-in account (kept across restarts until sign-out). */
     val pinVerified: StateFlow<Boolean> = _verified.asStateFlow()
-    fun markPinVerified() { prefs.edit().putString("pin_ok", uid).apply(); _verified.value = true }
+    fun markPinVerified() { prevUid = null; prefs.edit().putString("pin_ok", uid).apply(); _verified.value = true }
     private fun hashPin(pin: String) = java.security.MessageDigest.getInstance("SHA-256").digest("wh|$uid|$pin".toByteArray()).joinToString("") { "%02x".format(it) }
     /** True when the account has a PIN (also from the saved copy while offline). */
     fun hasPin(): Boolean = (_pinHash.value ?: uid?.let { prefs.getString("pin_$it", null) }) != null

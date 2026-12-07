@@ -249,7 +249,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 // This account has a PIN and it was not typed on this device yet: wrong or cancel goes back to the guest account.
                 PinDialog(title = "هذا الحساب محمي بالرقم السري", check = { container.cloud.checkPin(it) },
                     onForgot = { scope0.launch { val r = runCatching { container.cloud.forgotPin() }; android.widget.Toast.makeText(ctx0, if (r.isSuccess) "أرسلنا طلبك للمدير، بيوصلك الرقم" else "ما وصل الطلب، جرّب بعدين", android.widget.Toast.LENGTH_LONG).show() } },
-                    onDone = { ok -> if (ok) container.cloud.markPinVerified() else container.cloud.signOut() })
+                    onDone = { ok -> if (ok) container.cloud.markPinVerified() else scope0.launch { container.cloud.cancelPinEntry() } })
             }
             Column(Modifier.weight(1f).fillMaxSize()) {
             if (current != null && TOP_TABS.any { it.first == current }) {
