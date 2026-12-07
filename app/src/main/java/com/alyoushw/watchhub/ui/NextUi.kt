@@ -1994,13 +1994,12 @@ private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSetting
     var switching by remember { mutableStateOf(false) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    // Sign out of this account, then the Google sheet picks the other one (its PIN, if any, is asked right after).
-    fun switchTo() {
+    // A known account with a key switches at once; otherwise the Google sheet picks it (its PIN, if any, is asked right after).
+    fun switchTo(uid: String? = null) {
         switching = false
-        cloud.signOut()
         scope.launch {
-            kotlinx.coroutines.delay(400)
-            runCatching { cloud.signInWithGoogle(ctx as android.app.Activity) }
+            val done = uid != null && runCatching { cloud.switchToKnown(uid) }.getOrDefault(false)
+            if (!done) runCatching { cloud.signInWithGoogle(ctx as android.app.Activity) }
                 .onFailure { android.widget.Toast.makeText(ctx, it.message ?: "ما ضبط الدخول", android.widget.Toast.LENGTH_LONG).show() }
         }
     }
@@ -2013,7 +2012,7 @@ private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSetting
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     others.forEach { k ->
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).focusFrame().clickable { switchTo() }.padding(8.dp),
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).focusFrame().clickable { switchTo(k.uid) }.padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Box(Modifier.size(40.dp).clip(CircleShape).background(Gold), contentAlignment = Alignment.Center) {

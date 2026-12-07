@@ -241,6 +241,7 @@ class CloudSync(
         }
         _state.value = State.SignedIn(user.displayName, user.email, user.photoUrl?.toString())
         rememberAccount(user)
+        ensureSwitchKey(user)
         if (uid == user.uid) return
         uid = user.uid
         _verified.value = prefs.getString("pin_ok", null) == user.uid
@@ -880,6 +881,33 @@ class CloudSync(
             }
             prefs.edit().putString("known_accounts", arr.toString()).apply()
         }
+    }
+
+    // Silent switching: each account gets a key from the server (once, while signed in); later the key brings it back without Google.
+    private fun switchKeys(): org.json.JSONObject = runCatching { org.json.JSONObject(prefs.getString("switch_keys", "{}")) }.getOrDefault(org.json.JSONObject())
+    fun hasSwitchKey(uid: String): Boolean = switchKeys().has(uid)
+    private fun ensureSwitchKey(user: FirebaseUser) {
+        if (hasSwitchKey(user.uid)) return
+        scope.launch {
+            runCatching {
+                val idToken = user.getIdToken(false).await().token ?: return@runCatching
+                val body = postJson("/switch/issue", """{"idToken":${kotlinx.serialization.json.JsonPrimitive(idToken)}}""")
+                val o = parseObject(body) ?: return@runCatching
+                val key = (o["key"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@runCatching
+                prefs.edit().putString("switch_keys", switchKeys().put(user.uid, key).toString()).apply()
+            }
+        }
+    }
+    /** Signs in to a known account without Google. False when this account has no key yet (or the server is older). */
+    suspend fun switchToKnown(uid: String): Boolean {
+        val key = switchKeys().optString(uid).ifBlank { return false }
+        val a = auth ?: return false
+        val body = runCatching { postJson("/switch/redeem", """{"uid":${kotlinx.serialization.json.JsonPrimitive(uid)},"key":${kotlinx.serialization.json.JsonPrimitive(key)}}""") }.getOrNull() ?: return false
+        val token = (parseObject(body)?.get("token") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return false
+        // Positions still waiting for their 10-second turn go out first, then the PIN is asked again for the account we land on.
+        pendingHistory.keys.toList().forEach { k -> historyJobs.remove(k)?.cancel(); sendHistory(k) }
+        prefs.edit().remove("pin_ok").apply()
+        return runCatching { a.signInWithCustomToken(token).await() }.isSuccess
     }
 
     private val _verified = MutableStateFlow(false)

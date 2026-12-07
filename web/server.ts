@@ -1097,6 +1097,42 @@ async function reloginPoll(req: Request): Promise<Response> {
   }
 }
 
+// ---------- account switching: a signed-in device gets a key for its account, and later signs back in without Google ----------
+// POST /switch/issue  {idToken}   → {uid, key}      (the owner proves the account with a fresh ID token)
+// POST /switch/redeem {uid, key}  → {token}         (a Firebase custom token, redeemed once by the app)
+// The key is an HMAC of the uid under the service account's secret, so nothing is stored on the server.
+
+async function switchKey(uid: string): Promise<string> {
+  const sa = JSON.parse(env("FIREBASE_SERVICE_ACCOUNT"));
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode("wh-switch|" + String(sa.private_key)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode("switch|" + uid))));
+}
+
+async function switchIssue(req: Request): Promise<Response> {
+  if (!pairingReady()) return json({ status: "not_configured" }, 501);
+  const body = await readJson(req);
+  const uid = await uidFromIdToken(String(body.idToken || ""));
+  if (!uid) return json({ status: "unauthorized" }, 401);
+  return json({ uid, key: await switchKey(uid) });
+}
+
+async function switchRedeem(req: Request): Promise<Response> {
+  if (!pairingReady()) return json({ status: "not_configured" }, 501);
+  const body = await readJson(req);
+  const uid = String(body.uid || "").slice(0, 128);
+  const key = String(body.key || "");
+  const want = uid ? await switchKey(uid) : "";
+  let diff = want.length ^ key.length;
+  for (let i = 0; i < want.length && i < key.length; i++) diff |= want.charCodeAt(i) ^ key.charCodeAt(i);
+  if (!uid || diff !== 0) return json({ status: "unauthorized" }, 401);
+  try {
+    return json({ token: await customToken(uid) });
+  } catch (e) {
+    console.error("switch token failed", e);
+    return json({ status: "error" }, 500);
+  }
+}
+
 // ---------- crash reports: the app sends its last crash so it can be fixed without a screenshot ----------
 // Links (which may carry an Xtream user/password) are stripped on the device before sending.
 interface CrashReport { device: string; version: string; at: number; text: string; got: number }
@@ -1211,6 +1247,8 @@ Deno.serve({ port }, (req) => {
   if (url.pathname === "/pair/info") return pairInfo(url);
   if (url.pathname === "/pair/approve" && req.method === "POST") return pairApprove(req);
   if (req.method === "OPTIONS" && url.pathname.startsWith("/pair/")) return new Response(null, { status: 204, headers: CORS });
+  if (url.pathname === "/switch/issue" && req.method === "POST") return switchIssue(req);
+  if (url.pathname === "/switch/redeem" && req.method === "POST") return switchRedeem(req);
   if (url.pathname === "/relogin/grant" && req.method === "POST") return reloginGrant(req);
   if (url.pathname === "/relogin/poll" && req.method === "POST") return reloginPoll(req);
   if (req.method === "OPTIONS" && url.pathname.startsWith("/relogin/")) return new Response(null, { status: 204, headers: CORS });
