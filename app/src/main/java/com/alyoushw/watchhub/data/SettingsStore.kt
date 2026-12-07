@@ -161,7 +161,10 @@ class SettingsStore(context: Context) {
     /** Called after the user changes the list here (the account sync uploads it). */
     var onXtreamAccountsChanged: ((List<XtreamAccount>, Long) -> Unit)? = null
 
-    private fun storeAccounts(list: List<XtreamAccount>, updatedAt: Long = System.currentTimeMillis(), fromCloud: Boolean = false) {
+    /** A change made here is always stamped later than anything already known (also from another device), so a device whose clock runs ahead cannot make the others ignore it. */
+    private fun nextXtreamStamp() = maxOf(System.currentTimeMillis(), prefs.getLong(KEY_XTREAM_UPDATED, 0) + 1)
+
+    private fun storeAccounts(list: List<XtreamAccount>, updatedAt: Long = nextXtreamStamp(), fromCloud: Boolean = false) {
         _xtreamAccounts.value = list
         prefs.edit()
             .putString(KEY_XTREAM_ACCOUNTS, accountsJson.encodeToString(accountsSerializer, list))

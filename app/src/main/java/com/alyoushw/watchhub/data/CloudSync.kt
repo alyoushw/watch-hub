@@ -763,6 +763,19 @@ class CloudSync(
             if (this@CloudSync.uid != uid) return@launch
             // 2) From now on, every change from another device arrives within a second or so.
             pushStats()
+            // Every half minute the account list is also read from the server: it catches anything the live link missed,
+            // and the «last update» time of the sync stays the real, current time.
+            heartbeatJob?.cancel()
+            heartbeatJob = scope.launch {
+                while (true) {
+                    delay(HEARTBEAT_MS)
+                    if (this@CloudSync.uid != uid) break
+                    try {
+                        applyXtreamDoc(base.collection("meta").document("xtream").get(com.google.firebase.firestore.Source.SERVER).await())
+                        _lastSync.value = System.currentTimeMillis()
+                    } catch (_: Exception) { /* offline: try again next time */ }
+                }
+            }
             if (isAdmin) {
                 // The owner is told inside the app when someone sends a problem report.
                 val startedAt = System.currentTimeMillis()
@@ -836,7 +849,10 @@ class CloudSync(
         }
     }
 
+    private var heartbeatJob: Job? = null
+
     private fun stopListening() {
+        heartbeatJob?.cancel()
         listeners.forEach { it.remove() }
         listeners.clear()
         pendingHistory.clear()
@@ -1210,6 +1226,7 @@ class CloudSync(
         const val KEY_CONFIG = "config"
         const val KEY_PROFILE = "profile"
         const val STATS_EVERY_MS = 20_000L
+        const val HEARTBEAT_MS = 30_000L
         const val KEY_DEVICE_ID = "deviceId"
         const val KEY_DEVICE_NAME = "deviceName"
         const val KEY_SIGNIN_AT = "signedInAt"
