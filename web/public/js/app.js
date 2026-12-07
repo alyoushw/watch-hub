@@ -3,13 +3,13 @@ import * as tmdb from "./tmdb.js?v=20261121a";
 import * as foryou from "./foryou.js?v=20261118d";
 import * as xt from "./xtream.js?v=20261118d";
 import * as fouru from "./fouru.js?v=20261118d";
-import * as features from "./features.js?v=20261122c";
+import * as features from "./features.js?v=20261207a";
 import * as sourceApi from "./sources.js?v=20261118d";
 import { restoreDownloads, addDownload } from "./downloads.js?v=20261118d";
-import { play, fmt } from "./player.js?v=20261127a";
+import { play, fmt } from "./player.js?v=20261207a";
 import * as smart from "./smart.js?v=20261118d";
 import { fillTranslated } from "./translate.js?v=20261118d";
-import * as cloud from "./cloud.js?v=20261125a";
+import * as cloud from "./cloud.js?v=20261207a";
 import { qrSvg } from "./qr.js?v=20261125a";
 import { settings, watchlist, favorites, folders, recent, xtreamReady, history, isFinished, progressOf, accounts, restoreHistory } from "./store.js?v=20261118d";
 

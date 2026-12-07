@@ -7,7 +7,12 @@
 import { history, watchlist, accounts, onLocalChange, currentProfile, labelProfileIfNew, switchProfile, clearProfileData } from "./store.js?v=20261118d";
 
 const SDK = "https://www.gstatic.com/firebasejs/10.14.1";
-const PROGRESS_EVERY_MS = 10000;
+const PROGRESS_EVERY_MS = 60000;
+// Only history changed since the last sync is read (the whole list on every open used up the free daily Firestore quota).
+const HIST_MARGIN_MS = 60 * 60 * 1000;
+const sinceKey = () => `wh_hist_since_${uid}`;
+function histSince() { try { return Number(localStorage.getItem(sinceKey())) || 0; } catch { return 0; } }
+function noteHistStamp(at) { try { if (at > histSince()) localStorage.setItem(sinceKey(), String(Math.min(at, Date.now() + HIST_MARGIN_MS))); } catch {} }
 
 let cfg = null;
 let fb = null; // { auth, db, fs: firestore module, au: auth module }
@@ -292,9 +297,11 @@ async function startSyncing() {
   const mine = uid;
   const { fs } = fb;
   try {
-    const [h, w, x] = await Promise.all([fs.getDocs(col("history")), fs.getDocs(col("watchlist")), fs.getDoc(ref("meta", "xtream"))]);
+    const since = histSince();
+    const hq = since > 0 ? fs.query(col("history"), fs.where("updatedAt", ">", since - HIST_MARGIN_MS)) : col("history");
+    const [h, w, x] = await Promise.all([fs.getDocs(hq), fs.getDocs(col("watchlist")), fs.getDoc(ref("meta", "xtream"))]);
     if (uid !== mine) return;
-    await mergeHistory(h.docs);
+    await mergeHistory(h.docs, since);
     await mergeWatchlist(w.docs);
     await mergeXtream(x);
     synced();
@@ -302,7 +309,8 @@ async function startSyncing() {
     console.warn("first sync failed", e);
   }
   if (uid !== mine) return;
-  unsubs.push(fs.onSnapshot(col("history"), (snap) => {
+  const liveFrom = (histSince() || Date.now()) - HIST_MARGIN_MS;
+  unsubs.push(fs.onSnapshot(fs.query(col("history"), fs.where("updatedAt", ">", liveFrom)), (snap) => {
     if (snap.metadata.hasPendingWrites) return;
     let any = false;
     snap.docChanges().forEach((c) => (any = applyHistoryDoc(c.doc.data()) || any));
@@ -331,6 +339,7 @@ function historyDoc(e) {
 
 function applyHistoryDoc(d) {
   if (!d || !d.key || !d.updatedAt) return false;
+  noteHistStamp(d.updatedAt);
   if (d.deleted) return history.applyRemote(d.key, null, d.updatedAt);
   const e = {};
   for (const f of HISTORY_FIELDS) if (d[f] !== null && d[f] !== undefined) {
@@ -340,17 +349,19 @@ function applyHistoryDoc(d) {
   return history.applyRemote(d.key, e, d.updatedAt);
 }
 
-async function mergeHistory(docs) {
+async function mergeHistory(docs, since = 0) {
   const remote = new Map(docs.map((d) => [d.data().key, d.data()]));
   docs.forEach((d) => applyHistoryDoc(d.data()));
   const writes = [];
   for (const e of history.list()) {
     const r = remote.get(e.key);
+    if (since > 0 && !r && (e.updatedAt || 0) <= since) continue;
     if (!r || (r.updatedAt || 0) < (e.updatedAt || 0)) writes.push(fb.fs.setDoc(ref("history", e.key), historyDoc(e)));
   }
   for (const [key, at] of Object.entries(history.removed())) {
     const r = remote.get(key);
-    if (r && !r.deleted && (r.updatedAt || 0) < at) writes.push(fb.fs.setDoc(ref("history", key), { key, deleted: true, updatedAt: at }));
+    const push = r ? !r.deleted && (r.updatedAt || 0) < at : since > 0 && at > since;
+    if (push) writes.push(fb.fs.setDoc(ref("history", key), { key, deleted: true, updatedAt: at }));
   }
   await Promise.all(writes);
 }

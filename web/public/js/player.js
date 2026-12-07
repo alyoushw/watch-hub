@@ -7,7 +7,7 @@ import { via, resolvePlayback, secureDirectUrl } from "./xtream.js?v=20261118d";
 import { offlineUrl, addDownload } from "./downloads.js?v=20261118d";
 import { resolveEntry } from "./sources.js?v=20261118d";
 import { settings, history, isFinished, historySaved } from "./store.js?v=20261118d";
-import * as cloud from "./cloud.js?v=20261118d";
+import * as cloud from "./cloud.js?v=20261207a";
 
 const HLS_JS = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
 const MPEGTS_JS = "https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.js";
