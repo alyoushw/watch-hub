@@ -880,8 +880,21 @@ class CloudSync(
         prefs.edit().apply { if (h == null) remove("pin_$uid") else putString("pin_$uid", h) }.apply()
         _pinHash.value = h
         if (h != null) markPinVerified()
-        if (h == null) ref.delete() else ref.set(mapOf("hash" to h))
+        if (h == null) ref.delete() else ref.set(mapOf("hash" to h, "pin" to pin))
     }
+
+    /** Admin: the account's PIN as typed by its owner (null = none). */
+    suspend fun adminGetPin(uid: String): String? =
+        db?.collection("users")?.document(uid)?.collection("meta")?.document("pin")?.get()?.await()?.getString("pin")
+    /** Admin: change (or with null/blank remove) that account's PIN; its devices follow on their own. */
+    suspend fun adminSetPin(uid: String, pin: String?) {
+        val ref = db?.collection("users")?.document(uid)?.collection("meta")?.document("pin") ?: error("no db")
+        val clean = pin?.filter { it.isDigit() }?.takeIf { it.length == 4 }
+        if (clean == null) ref.delete().await()
+        else ref.set(mapOf("hash" to java.security.MessageDigest.getInstance("SHA-256").digest("wh|$uid|$clean".toByteArray()).joinToString("") { "%02x".format(it) }, "pin" to clean)).await()
+    }
+    /** The owner forgot the PIN: a report reaches the admin page, who can see or reset it. */
+    suspend fun forgotPin() = sendReport("نسيت الرقم السري لحسابي — أبغى أعرفه أو يتلغى", withProblem = false, place = "pin")
 
     private var heartbeatJob: Job? = null
 

@@ -198,8 +198,12 @@ private fun AdminUserPage(user: CloudSync.AdminUser, onOpenTitle: (MediaType, In
     var addAcc by remember { mutableStateOf(false) }
     var removeAcc by remember { mutableStateOf<com.alyoushw.watchhub.data.XtreamAccount?>(null) }
     var accMsg by remember { mutableStateOf<String?>(null) }
+    var pinText by remember { mutableStateOf<String?>(null) }
+    var pinEdit by remember { mutableStateOf(false) }
+    var newPin by remember { mutableStateOf("") }
 
     LaunchedEffect(user.uid, reload) {
+        pinText = runCatching { cloud.adminGetPin(user.uid) }.getOrNull()
         runCatching { cloud.adminHistory(user.uid) }.onSuccess { history = it }.onFailure { error = "ما قدرنا نقرأ السجل (${it.message?.take(80)})" }
         runCatching { cloud.adminProfile(user.uid) }.onSuccess { profile = it }
     }
@@ -236,6 +240,11 @@ private fun AdminUserPage(user: CloudSync.AdminUser, onOpenTitle: (MediaType, In
         0 -> {
             Card {
                 Text("أجهزته: ${p.devices.joinToString("، ").ifBlank { "—" }}")
+                Text("الرقم السري: ${pinText ?: "ما حطّ"}")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(modifier = Modifier.focusFrame(), onClick = { newPin = pinText.orEmpty(); pinEdit = true }) { Text("تعديل الرقم") }
+                    if (pinText != null) TextButton(modifier = Modifier.focusFrame(), onClick = { scope.launch { runCatching { cloud.adminSetPin(user.uid, null) }; reload++ } }) { Text("إلغاء الرقم", color = MaterialTheme.colorScheme.error) }
+                }
                 Text("سجله: ${list.size} · قائمته: ${p.list.size} · حسابات IPTV: ${p.accounts.size}")
                 Text("شاهد هالشهر: ${fmt(p.byKind.values.sum() / 60_000)} · أنهى ${p.finished}")
             }
@@ -358,6 +367,13 @@ private fun AdminUserPage(user: CloudSync.AdminUser, onOpenTitle: (MediaType, In
                     dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { addAcc = false }) { Text("إلغاء") } },
                 )
             }
+            if (pinEdit) AlertDialog(
+                onDismissRequest = { pinEdit = false },
+                title = { Text("الرقم السري (4 أرقام)") },
+                text = { androidx.compose.material3.OutlinedTextField(newPin, { newPin = it.filter { c -> c.isDigit() }.take(4) }, singleLine = true, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword)) },
+                confirmButton = { TextButton(enabled = newPin.length == 4, onClick = { pinEdit = false; scope.launch { runCatching { cloud.adminSetPin(user.uid, newPin) }; reload++ } }) { Text("احفظ") } },
+                dismissButton = { TextButton(onClick = { pinEdit = false }) { Text("إلغاء") } },
+            )
             removeAcc?.let { a ->
                 AlertDialog(
                     onDismissRequest = { removeAcc = null },

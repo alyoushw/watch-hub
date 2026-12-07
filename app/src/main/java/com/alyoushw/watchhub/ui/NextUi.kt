@@ -243,9 +243,13 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
             }
             val pinHash by container.cloud.pinHash.collectAsStateWithLifecycle()
             val pinOk by container.cloud.pinVerified.collectAsStateWithLifecycle()
+            val scope0 = androidx.compose.runtime.rememberCoroutineScope()
+            val ctx0 = androidx.compose.ui.platform.LocalContext.current
             if (pinHash != null && !pinOk) {
                 // This account has a PIN and it was not typed on this device yet: wrong or cancel goes back to the guest account.
-                PinDialog(title = "هذا الحساب محمي بالرقم السري", check = { container.cloud.checkPin(it) }, onDone = { ok -> if (ok) container.cloud.markPinVerified() else container.cloud.signOut() })
+                PinDialog(title = "هذا الحساب محمي بالرقم السري", check = { container.cloud.checkPin(it) },
+                    onForgot = { scope0.launch { val r = runCatching { container.cloud.forgotPin() }; android.widget.Toast.makeText(ctx0, if (r.isSuccess) "أرسلنا طلبك للمدير، بيوصلك الرقم" else "ما وصل الطلب، جرّب بعدين", android.widget.Toast.LENGTH_LONG).show() } },
+                    onDone = { ok -> if (ok) container.cloud.markPinVerified() else container.cloud.signOut() })
             }
             Column(Modifier.weight(1f).fillMaxSize()) {
             if (current != null && TOP_TABS.any { it.first == current }) {
@@ -2022,7 +2026,7 @@ private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSetting
 
 /** Four-box numeric PIN entry. [check] decides if the code is right; [onDone] gets true on success, false on cancel. */
 @Composable
-fun PinDialog(title: String, check: (String) -> Boolean, onDone: (Boolean) -> Unit) {
+fun PinDialog(title: String, check: (String) -> Boolean, onForgot: (() -> Unit)? = null, onDone: (Boolean) -> Unit) {
     var code by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -2056,7 +2060,12 @@ fun PinDialog(title: String, check: (String) -> Boolean, onDone: (Boolean) -> Un
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = { onDone(false) }) { Text("إلغاء") } },
+        dismissButton = {
+            Row {
+                if (onForgot != null) TextButton(onClick = onForgot) { Text("نسيت الرقم") }
+                TextButton(onClick = { onDone(false) }) { Text("إلغاء") }
+            }
+        },
     )
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 }
