@@ -471,7 +471,7 @@ class PlayerActivity : ComponentActivity() {
             // Also pick up where the same film/episode was left from a different source or account.
             val crossAt = if (item.recordHistory) history.crossResumePosition(e) else 0L
             val passedAt = e.takeIf { !it.isLive && !it.finished && it.positionMs > 10_000 }?.positionMs ?: 0L
-            val resumeAt = maxOf(ownAt, crossAt, passedAt)
+            val resumeAt = maxOf(ownAt, crossAt, if (ownAt == 0L) passedAt else 0L)
             resumeFloor = resumeAt
             if (item.recordHistory) history.save(e, important = true)
             setMedia(resumeAt)

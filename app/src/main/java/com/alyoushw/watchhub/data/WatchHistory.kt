@@ -160,7 +160,8 @@ class WatchHistory(context: Context) {
             merged = entry.copy(
                 positionMs = if (entry.positionMs > 0 || entry.durationMs > 0) entry.positionMs else old?.positionMs ?: 0,
                 durationMs = if (entry.durationMs > 0) entry.durationMs else old?.durationMs ?: 0,
-                updatedAt = System.currentTimeMillis(),
+                // Always later than the copy we know (maybe stamped by a device whose clock runs ahead), so other devices take it.
+                updatedAt = maxOf(System.currentTimeMillis(), (old?.updatedAt ?: 0L) + 1),
             )
             val next = trim(listOf(merged) + _entries.value.filter { it.key != entry.key })
             _entries.value = next
