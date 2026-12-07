@@ -404,6 +404,15 @@ class SettingsStore(context: Context) {
         _koraTab.value = value
     }
 
+    /** Optional numeric PIN per account (kept on this device only, as a hash). */
+    private fun pinKey(email: String) = "acct_pin_" + java.security.MessageDigest.getInstance("SHA-256").digest(email.lowercase().toByteArray()).joinToString("") { "%02x".format(it) }.take(24)
+    private fun pinHash(email: String, pin: String) = java.security.MessageDigest.getInstance("SHA-256").digest(("wh|" + email.lowercase() + "|" + pin).toByteArray()).joinToString("") { "%02x".format(it) }
+    fun hasPin(email: String?): Boolean = !email.isNullOrBlank() && prefs.contains(pinKey(email))
+    fun checkPin(email: String?, pin: String): Boolean = email.isNullOrBlank() || !hasPin(email) || prefs.getString(pinKey(email), null) == pinHash(email, pin)
+    fun setPin(email: String, pin: String?) {
+        prefs.edit().apply { if (pin.isNullOrEmpty()) remove(pinKey(email)) else putString(pinKey(email), pinHash(email, pin)) }.apply()
+    }
+
     /** LodyNet as an extra watch source: off until the owner switches it on (experimental). */
     private val _lodynetEnabled = MutableStateFlow(prefs.getBoolean("lodynet_enabled", false))
     val lodynetEnabled: StateFlow<Boolean> = _lodynetEnabled.asStateFlow()

@@ -66,6 +66,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -246,7 +247,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                     Text("Watch ", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Hub", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Gold)
                     androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-                    AccountBubble(container.cloud, onSettings = { nav.navigate("settings") })
+                    AccountBubble(container.cloud, container.settings, onSettings = { nav.navigate("settings") })
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(TOP_TABS, key = { it.first }) { (route, label) -> WhChip(label, current == route) { nav.goTab(route) } }
@@ -1976,10 +1977,15 @@ private fun MoreScreen(nav: NavHostController) {
 
 /** Small circle in the header: the signed-in account's initial; tap for switch / sign out. Text only, no image loading. */
 @Composable
-private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSettings: () -> Unit) {
+private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, settings: com.alyoushw.watchhub.data.SettingsStore, onSettings: () -> Unit) {
     val st by cloud.state.collectAsStateWithLifecycle()
     val me = st as? com.alyoushw.watchhub.data.CloudSync.State.SignedIn
     var open by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun guarded(action: () -> Unit) { if (settings.hasPin(me?.email)) pending = action else action() }
+    pending?.let { act ->
+        PinDialog(title = "اكتب الرقم السري", check = { settings.checkPin(me?.email, it) }, onDone = { ok -> pending = null; if (ok) act() })
+    }
     val label = (me?.name?.takeIf { it.isNotBlank() } ?: me?.email).orEmpty()
     Box {
         Box(
@@ -2001,8 +2007,50 @@ private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSetting
         androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             androidx.compose.material3.DropdownMenuItem(text = { Text(label, fontWeight = FontWeight.Bold) }, enabled = false, onClick = {})
             if (me?.email != null && me.email != label) androidx.compose.material3.DropdownMenuItem(text = { Text(me.email) }, enabled = false, onClick = {})
-            androidx.compose.material3.DropdownMenuItem(text = { Text("تبديل الحساب") }, onClick = { open = false; cloud.signOut(); onSettings() })
-            androidx.compose.material3.DropdownMenuItem(text = { Text("تسجيل خروج") }, onClick = { open = false; cloud.signOut() })
+            androidx.compose.material3.DropdownMenuItem(text = { Text("تبديل الحساب") }, onClick = { open = false; guarded { cloud.signOut(); onSettings() } })
+            androidx.compose.material3.DropdownMenuItem(text = { Text("تسجيل خروج") }, onClick = { open = false; guarded { cloud.signOut() } })
         }
     }
+}
+
+
+/** Four-box numeric PIN entry. [check] decides if the code is right; [onDone] gets true on success, false on cancel. */
+@Composable
+fun PinDialog(title: String, check: (String) -> Boolean, onDone: (Boolean) -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var wrong by remember { mutableStateOf(false) }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    AlertDialog(
+        onDismissRequest = { onDone(false) },
+        title = { Text(title) },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                androidx.compose.foundation.text.BasicTextField(
+                    value = code,
+                    onValueChange = { v ->
+                        val d = v.filter { it.isDigit() }.take(4)
+                        code = d; wrong = false
+                        if (d.length == 4) { if (check(d)) onDone(true) else { wrong = true; code = "" } }
+                    },
+                    modifier = Modifier.focusRequester(focus),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                    decorationBox = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            repeat(4) { i ->
+                                Box(
+                                    Modifier.size(46.dp).clip(RoundedCornerShape(10.dp))
+                                        .background(Color.White.copy(alpha = 0.1f)),
+                                    contentAlignment = Alignment.Center,
+                                ) { if (i < code.length) Text("•", fontSize = 26.sp, fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                    },
+                )
+                if (wrong) Text("الرقم غلط", color = Color(0xFFFF6B6B), modifier = Modifier.padding(top = 8.dp))
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = { onDone(false) }) { Text("إلغاء") } },
+    )
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 }

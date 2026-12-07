@@ -960,6 +960,8 @@ private fun AccountSection() {
     var showEmail by remember { mutableStateOf(false) }
     var editUrl by remember(webUrl) { mutableStateOf(webUrl) }
     var showUrl by remember { mutableStateOf(false) }
+    val pinSt = appContainer().settings
+    var pinAsk by remember { mutableStateOf(0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (val st = state) {
@@ -985,7 +987,20 @@ private fun AccountSection() {
                             color = MaterialTheme.colorScheme.secondary,
                         )
                     }
-                    TextButton(modifier = Modifier.focusFrame(), onClick = { cloud.signOut() }) { Text("خروج") }
+                    TextButton(modifier = Modifier.focusFrame(), onClick = { if (pinSt.hasPin(st.email)) pinAsk = 1 else cloud.signOut() }) { Text("خروج") }
+                }
+                TextButton(modifier = Modifier.focusFrame(), onClick = { pinAsk = if (pinSt.hasPin(st.email)) 3 else 2 }) {
+                    Text(if (pinSt.hasPin(st.email)) "🔒 الرقم السري مفعّل — تغيير أو إلغاء" else "🔒 إضافة رقم سري لحماية الحساب (اختياري)")
+                }
+                when (pinAsk) {
+                    1 -> PinDialog("اكتب الرقم السري", { pinSt.checkPin(st.email, it) }) { ok -> pinAsk = 0; if (ok) cloud.signOut() }
+                    2 -> PinDialog("اختر رقم سري من 4 أرقام", { c -> st.email?.let { pinSt.setPin(it, c) }; true }) { pinAsk = 0 }
+                    3 -> PinDialog("اكتب الرقم الحالي", { pinSt.checkPin(st.email, it) }) { ok -> pinAsk = if (ok) 4 else 0 }
+                    4 -> androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { pinAsk = 0 }, title = { Text("الرقم السري") },
+                        confirmButton = { TextButton(onClick = { pinAsk = 2 }) { Text("رقم جديد") } },
+                        dismissButton = { TextButton(onClick = { st.email?.let { pinSt.setPin(it, null) }; pinAsk = 0 }) { Text("إلغاء الرقم") } },
+                    )
                 }
                 Text(
                     "المفضلة، وتابع المشاهدة (لين الثانية اللي وقفت عندها)، وحسابات Xtream تتحدّث على كل جهاز داخل بنفس الحساب.",
