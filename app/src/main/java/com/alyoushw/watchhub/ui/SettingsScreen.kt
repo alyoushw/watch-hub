@@ -986,13 +986,12 @@ private fun AccountSection() {
                             color = MaterialTheme.colorScheme.secondary,
                         )
                     }
-                    TextButton(modifier = Modifier.focusFrame(), onClick = { if (cloud.hasPin()) pinAsk = 1 else cloud.signOut() }) { Text("خروج") }
+                    TextButton(modifier = Modifier.focusFrame(), onClick = { cloud.signOut() }) { Text("خروج") }
                 }
                 TextButton(modifier = Modifier.focusFrame(), onClick = { pinAsk = if (cloud.hasPin()) 3 else 2 }) {
                     Text(if (cloud.hasPin()) "🔒 الرقم السري مفعّل — تغيير أو إلغاء" else "🔒 إضافة رقم سري لحماية الحساب (اختياري)")
                 }
                 when (pinAsk) {
-                    1 -> PinDialog("اكتب الرقم السري", { cloud.checkPin(it) }) { ok -> pinAsk = 0; if (ok) cloud.signOut() }
                     2 -> PinDialog("اختر رقم سري من 4 أرقام", { c -> cloud.setPin(c); true }) { pinAsk = 0 }
                     3 -> PinDialog("اكتب الرقم الحالي", { cloud.checkPin(it) }) { ok -> pinAsk = if (ok) 4 else 0 }
                     4 -> androidx.compose.material3.AlertDialog(

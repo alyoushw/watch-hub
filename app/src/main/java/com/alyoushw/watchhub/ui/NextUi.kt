@@ -1991,10 +1991,53 @@ private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSetting
     val st by cloud.state.collectAsStateWithLifecycle()
     val me = st as? com.alyoushw.watchhub.data.CloudSync.State.SignedIn
     var open by remember { mutableStateOf(false) }
-    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
-    fun guarded(action: () -> Unit) { if (cloud.hasPin()) pending = action else action() }
-    pending?.let { act ->
-        PinDialog(title = "اكتب الرقم السري", check = { cloud.checkPin(it) }, onDone = { ok -> pending = null; if (ok) act() })
+    var switching by remember { mutableStateOf(false) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // Sign out of this account, then the Google sheet picks the other one (its PIN, if any, is asked right after).
+    fun switchTo() {
+        switching = false
+        cloud.signOut()
+        scope.launch {
+            kotlinx.coroutines.delay(400)
+            runCatching { cloud.signInWithGoogle(ctx as android.app.Activity) }
+                .onFailure { android.widget.Toast.makeText(ctx, it.message ?: "ما ضبط الدخول", android.widget.Toast.LENGTH_LONG).show() }
+        }
+    }
+    if (switching) {
+        val others = remember(me?.email) { cloud.knownAccounts().filter { it.email != me?.email } }
+        AlertDialog(
+            onDismissRequest = { switching = false },
+            title = { Text("تبديل الحساب") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    others.forEach { k ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).focusFrame().clickable { switchTo() }.padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(Modifier.size(40.dp).clip(CircleShape).background(Gold), contentAlignment = Alignment.Center) {
+                                if (k.photo != null) coil.compose.AsyncImage(model = k.photo, contentDescription = null, modifier = Modifier.fillMaxSize())
+                                else Text((k.name ?: k.email ?: "؟").take(1).uppercase(), fontWeight = FontWeight.Bold, color = Color.Black)
+                            }
+                            Column {
+                                Text(k.name ?: k.email.orEmpty(), fontWeight = FontWeight.Bold)
+                                if (k.name != null && k.email != null) Text(k.email, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).focusFrame().clickable { switchTo() }.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) { Text("+", fontSize = 22.sp) }
+                        Text("حساب آخر")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { switching = false }) { Text("إلغاء") } },
+        )
     }
     val label = (me?.name?.takeIf { it.isNotBlank() } ?: me?.email).orEmpty()
     Box {
@@ -2015,10 +2058,8 @@ private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSetting
             }
         }
         androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            androidx.compose.material3.DropdownMenuItem(text = { Text(label, fontWeight = FontWeight.Bold) }, enabled = false, onClick = {})
-            if (me?.email != null && me.email != label) androidx.compose.material3.DropdownMenuItem(text = { Text(me.email) }, enabled = false, onClick = {})
-            androidx.compose.material3.DropdownMenuItem(text = { Text("تبديل الحساب") }, onClick = { open = false; guarded { cloud.signOut(); onSettings() } })
-            androidx.compose.material3.DropdownMenuItem(text = { Text("تسجيل خروج") }, onClick = { open = false; guarded { cloud.signOut() } })
+            androidx.compose.material3.DropdownMenuItem(text = { Text("تبديل الحساب") }, onClick = { open = false; switching = true })
+            androidx.compose.material3.DropdownMenuItem(text = { Text("تسجيل خروج") }, onClick = { open = false; cloud.signOut() })
         }
     }
 }

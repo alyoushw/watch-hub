@@ -240,6 +240,7 @@ class CloudSync(
             return
         }
         _state.value = State.SignedIn(user.displayName, user.email, user.photoUrl?.toString())
+        rememberAccount(user)
         if (uid == user.uid) return
         uid = user.uid
         _verified.value = prefs.getString("pin_ok", null) == user.uid
@@ -862,6 +863,25 @@ class CloudSync(
     // Optional PIN of the signed-in account: its hash lives in users/<uid>/meta/pin, so it follows the account on every device.
     private val _pinHash = MutableStateFlow<String?>(null)
     val pinHash: StateFlow<String?> = _pinHash.asStateFlow()
+    /** Accounts that signed in on this device before (kept after sign-out) for the «تبديل الحساب» list. */
+    data class KnownAccount(val uid: String, val name: String?, val email: String?, val photo: String?)
+    fun knownAccounts(): List<KnownAccount> = runCatching {
+        val a = org.json.JSONArray(prefs.getString("known_accounts", "[]"))
+        (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+            KnownAccount(o.getString("uid"), o.optString("name").ifBlank { null }, o.optString("email").ifBlank { null }, o.optString("photo").ifBlank { null })
+        }
+    }.getOrDefault(emptyList())
+    private fun rememberAccount(user: FirebaseUser) {
+        runCatching {
+            val rest = knownAccounts().filter { it.uid != user.uid }
+            val arr = org.json.JSONArray()
+            (listOf(KnownAccount(user.uid, user.displayName, user.email, user.photoUrl?.toString())) + rest).take(8).forEach {
+                arr.put(org.json.JSONObject().put("uid", it.uid).put("name", it.name ?: "").put("email", it.email ?: "").put("photo", it.photo ?: ""))
+            }
+            prefs.edit().putString("known_accounts", arr.toString()).apply()
+        }
+    }
+
     private val _verified = MutableStateFlow(false)
     /** True once the PIN was typed on this device for the signed-in account (kept across restarts until sign-out). */
     val pinVerified: StateFlow<Boolean> = _verified.asStateFlow()
