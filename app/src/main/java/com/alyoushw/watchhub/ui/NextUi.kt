@@ -241,6 +241,12 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                     }
                 }
             }
+            val pinHash by container.cloud.pinHash.collectAsStateWithLifecycle()
+            val pinOk by container.cloud.pinVerified.collectAsStateWithLifecycle()
+            if (pinHash != null && !pinOk) {
+                // This account has a PIN and it was not typed on this device yet: wrong or cancel goes back to the guest account.
+                PinDialog(title = "هذا الحساب محمي بالرقم السري", check = { container.cloud.checkPin(it) }, onDone = { ok -> if (ok) container.cloud.markPinVerified() else container.cloud.signOut() })
+            }
             Column(Modifier.weight(1f).fillMaxSize()) {
             if (current != null && TOP_TABS.any { it.first == current }) {
                 Row(Modifier.fillMaxWidth().then(if (tv) Modifier else Modifier.statusBarsPadding()).padding(start = 16.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {

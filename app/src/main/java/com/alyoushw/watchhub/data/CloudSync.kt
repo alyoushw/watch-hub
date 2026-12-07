@@ -233,6 +233,8 @@ class CloudSync(
         if (user == null) {
             stopListening()
             uid = null
+            _verified.value = false
+            prefs.edit().remove("pin_ok").apply()
             _state.value = if (auth != null) State.SignedOut else State.NotConfigured
             if (!isGuest) scope.launch { switchProfile(GUEST, discardCurrent = true) }
             return
@@ -240,6 +242,8 @@ class CloudSync(
         _state.value = State.SignedIn(user.displayName, user.email, user.photoUrl?.toString())
         if (uid == user.uid) return
         uid = user.uid
+        _verified.value = prefs.getString("pin_ok", null) == user.uid
+        _pinHash.value = prefs.getString("pin_${user.uid}", null)
         val mine = "u:${user.uid}"
         scope.launch {
             // Another account's copy (signed in without signing out) is not kept either.
@@ -858,6 +862,10 @@ class CloudSync(
     // Optional PIN of the signed-in account: its hash lives in users/<uid>/meta/pin, so it follows the account on every device.
     private val _pinHash = MutableStateFlow<String?>(null)
     val pinHash: StateFlow<String?> = _pinHash.asStateFlow()
+    private val _verified = MutableStateFlow(false)
+    /** True once the PIN was typed on this device for the signed-in account (kept across restarts until sign-out). */
+    val pinVerified: StateFlow<Boolean> = _verified.asStateFlow()
+    fun markPinVerified() { prefs.edit().putString("pin_ok", uid).apply(); _verified.value = true }
     private fun hashPin(pin: String) = java.security.MessageDigest.getInstance("SHA-256").digest("wh|$uid|$pin".toByteArray()).joinToString("") { "%02x".format(it) }
     /** True when the account has a PIN (also from the saved copy while offline). */
     fun hasPin(): Boolean = (_pinHash.value ?: uid?.let { prefs.getString("pin_$it", null) }) != null
@@ -871,6 +879,7 @@ class CloudSync(
         val h = pin?.takeIf { it.isNotEmpty() }?.let { hashPin(it) }
         prefs.edit().apply { if (h == null) remove("pin_$uid") else putString("pin_$uid", h) }.apply()
         _pinHash.value = h
+        if (h != null) markPinVerified()
         if (h == null) ref.delete() else ref.set(mapOf("hash" to h))
     }
 
