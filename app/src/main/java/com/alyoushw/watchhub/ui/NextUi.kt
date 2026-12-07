@@ -1989,10 +1989,14 @@ private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSetting
                 .clickable { if (me != null) open = true else onSettings() },
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                if (me != null) label.take(1).uppercase().ifBlank { "؟" } else "؟",
-                fontWeight = FontWeight.Bold, color = if (me != null) Color.Black else Color.White,
-            )
+            if (me?.photo != null) {
+                coil.compose.AsyncImage(model = me.photo, contentDescription = null, modifier = Modifier.fillMaxSize())
+            } else {
+                Text(
+                    if (me != null) label.take(1).uppercase().ifBlank { "؟" } else "؟",
+                    fontWeight = FontWeight.Bold, color = if (me != null) Color.Black else Color.White,
+                )
+            }
         }
         androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             androidx.compose.material3.DropdownMenuItem(text = { Text(label, fontWeight = FontWeight.Bold) }, enabled = false, onClick = {})
