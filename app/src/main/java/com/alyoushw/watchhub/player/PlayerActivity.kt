@@ -164,6 +164,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }
     private var retries = 0
+    private var earlyEnds = 0
     private var tracksNoticeFor: String? = null
     private var started = false
     private var loadJob: Job? = null
@@ -282,6 +283,15 @@ class PlayerActivity : ComponentActivity() {
                 if (state == Player.STATE_READY) retries = 0
                 watchStalls(state)
                 if (state == Player.STATE_ENDED) {
+                    // A server that closes the stream in the middle of a film is a drop, not the end: carry on from the same spot.
+                    val dur = player.duration; val pos = player.currentPosition
+                    if (entry?.isLive != true && dur > 0 && pos in 1 until (dur - 90_000) && earlyEnds < 4) {
+                        earlyEnds++
+                        saveProgress(important = true)
+                        Toast.makeText(this@PlayerActivity, "انقطع السيرفر في نص الفيلم، نكمل من نفس المكان…", Toast.LENGTH_SHORT).show()
+                        handler.postDelayed({ if (!isFinishing) setMedia(pos) }, 1500L * earlyEnds)
+                        return
+                    }
                     saveProgress(important = true)
                     // A series goes on to the next episode; anything else closes.
                     if (session.hasNext && entry?.isEpisode == true) playAt(position + 1) else finish()
@@ -398,6 +408,7 @@ class PlayerActivity : ComponentActivity() {
 
     /** Starts queue item [i]: saves where the current one stopped, then resumes the new one. */
     private fun playAt(i: Int, continueLive: Boolean = false) {
+        earlyEnds = 0
         if (i !in queue.indices) return
         resolveJob?.cancel()
         activeSourceUri?.let(container.playbackEngines::release)
