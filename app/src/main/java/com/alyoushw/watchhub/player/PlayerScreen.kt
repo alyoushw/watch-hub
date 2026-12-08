@@ -169,6 +169,8 @@ fun PlayerScreen(
     /** «أرسل مشكلة» from the info panel; gets the playback details shown there. */
     onReport: (MediaInfo?) -> Unit = {},
     castButton: (@Composable () -> Unit)? = null,
+    /** «تحميل»: saves the episode or movie being played (none for live channels). */
+    onDownload: (() -> Unit)? = null,
 ) {
     val title = session.title
     val subtitle = session.subtitle
@@ -803,6 +805,7 @@ fun PlayerScreen(
                         seekFocus = seekFocus,
                         tv = tv,
                         castButton = castButton,
+                        onDownload = onDownload,
                         onBack = onBack,
                         onPlayPause = ::togglePlay,
                         onSeekBy = ::seekBy,
@@ -1029,6 +1032,7 @@ private fun Controls(
     seekFocus: FocusRequester,
     tv: Boolean,
     castButton: (@Composable () -> Unit)?,
+    onDownload: (() -> Unit)?,
     onBack: () -> Unit,
     onPlayPause: () -> Unit,
     onSeekBy: (Long) -> Unit,
@@ -1067,6 +1071,7 @@ private fun Controls(
                 if (!live) ToolButton(PlayerIcons.Speed, if (speed == 1f) "السرعة" else "×$speed") { onMenu(Menu.SPEED) }
                 ToolButton(PlayerIcons.Sleep, sleepLeft?.let { "مؤقت النوم: $it" } ?: "مؤقت النوم") { onMenu(Menu.SLEEP) }
                 sleepLeft?.let { Text(it, color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                if (!live && onDownload != null) ToolButton(com.alyoushw.watchhub.ui.WhIcons.Download, "تحميل", onDownload)
                 ToolButton(PlayerIcons.Info, "معلومات التشغيل") { onMenu(Menu.INFO) }
                 ToolButton(PlayerIcons.Lock, "قفل الشاشة", onLock)
             }

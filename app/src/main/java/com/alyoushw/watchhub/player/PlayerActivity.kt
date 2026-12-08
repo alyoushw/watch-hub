@@ -365,6 +365,18 @@ class PlayerActivity : ComponentActivity() {
                                 (current?.urls?.getOrNull(urlIndex)?.let { u -> " · " + (runCatching { android.net.Uri.parse(u).host }.getOrNull() ?: "") }.orEmpty()))
                         }
                     },
+                    onDownload = {
+                        val e = entry
+                        val url = current?.urls?.getOrNull(urlIndex)
+                        val msg = when {
+                            e == null -> "ما أقدر أحمّل هذا الفيديو"
+                            container.downloads.localUrl(e.key) != null || container.downloads.has(e.key) -> "موجود في التحميلات"
+                            e.animeRef != null -> { container.downloads.startAnime(listOf(e)); "بدأ التحميل، تلقاه في التحميلات" }
+                            url != null && url.startsWith("http") -> { container.downloads.start(e, url); "بدأ التحميل، تلقاه في التحميلات" }
+                            else -> "ما أقدر أحمّل هذا الفيديو"
+                        }
+                        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    },
                     castButton = phoneCast?.let { controller ->
                         val button: @Composable () -> Unit = { PhoneCastButton(controller) }
                         button
