@@ -95,7 +95,8 @@ internal fun LeaguePage(
             val now = System.currentTimeMillis()
             val busy = board.any { countsLive(it) || (it.state == "pre" && it.startMs - now < 15 * 60_000L && it.startMs > now - 3 * 3600_000L) }
             kotlinx.coroutines.delay(if (busy) 45_000L else 5 * 60_000L)
-            if (!busy) standings = TifoApi.file("comp/$comp/standings.json", 5 * 60_000L) ?: standings
+            // The official table is read again as soon as nothing is being played (a finished match stays counted until it is in it).
+            if (board.none { it.state == "in" }) standings = TifoApi.file("comp/$comp/standings.json", 5 * 60_000L) ?: standings
             if (!busy && players != null) players = TifoApi.file("comp/$comp/players.json", 10 * 60_000L) ?: players
         }
     }
@@ -170,7 +171,7 @@ internal fun LeaguePage(
                     FramedTabs(listOf("جدول الترتيب", "المباريات", "إحصائيات اللاعبين", "الانتقالات", "فريق الجولة", "إحصائيات الفرق"), tab) { tab = it }
                 }
                 when (tab) {
-                    0 -> item(key = "table") { TablePane(standings, teams, marks, board.filter(::countsLive)) { openClub(it) } }
+                    0 -> item(key = "table") { TablePane(standings, teams, marks, board.filter(::inLiveTable)) { openClub(it) } }
                     1 -> item(key = "fixtures") { FixturesPane(fixtures, teams, { openMatch(it) }) }
                     2 -> item(key = "players") { PlayersPane(players, teams, slug, liveEvents) }
                     3 -> item(key = "transfers") { TransfersPane(transfers) }
@@ -243,7 +244,12 @@ private fun TablePane(standings: JSONObject?, teams: Map<Int, LTeam>, marks: Set
                 var gf = r.optInt("gf"); var ga = r.optInt("ga"); var pts = r.optInt("pts")
                 val m = live.firstOrNull { sameTeam(it.homeEn, t.name) || sameTeam(it.awayEn, t.name) }
                 val home = m != null && sameTeam(m.homeEn, t.name)
-                val counts = m != null && (where == 0 || (where == 1 && home) || (where == 2 && !home))
+                // A finished match counts until the official table has it (the club's played count moves), however long that takes.
+                val baseKey = m?.let { "${it.id}|${t.name}" }
+                if (m != null && m.state == "in") LiveTableBase.played.putIfAbsent(baseKey!!, played)
+                val official = m != null && m.state == "post" &&
+                    (LiveTableBase.played[baseKey]?.let { played > it } ?: (System.currentTimeMillis() - m.startMs > 3 * 3600_000L))
+                val counts = m != null && !official && (where == 0 || (where == 1 && home) || (where == 2 && !home))
                 if (m != null && counts) {
                     val mine = (if (home) m.homeScore else m.awayScore).toIntOrNull() ?: 0
                     val theirs = (if (home) m.awayScore else m.homeScore).toIntOrNull() ?: 0
@@ -672,4 +678,10 @@ private data class TableRow(val r: JSONObject, val t: LTeam, val played: Int, va
  * A match counted into the table and the scorers as it stands: while it is played, and for an hour after it ends (about three hours
  * after kick-off), so the numbers do not jump back before the official table catches up.
  */
+/** The clubs' played count when their match was on: once the official table moves past it, the match is in it. */
+private object LiveTableBase { val played = java.util.concurrent.ConcurrentHashMap<String, Int>() }
+
+/** In the live table: on now, or finished today (kept until the official table catches up). */
+private fun inLiveTable(m: LiveMatch): Boolean = m.state == "in" || (m.state == "post" && System.currentTimeMillis() - m.startMs < 12 * 3600_000L)
+
 private fun countsLive(m: LiveMatch): Boolean = m.state == "in" || (m.state == "post" && System.currentTimeMillis() - m.startMs < 3 * 3600_000L)

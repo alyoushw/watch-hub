@@ -85,7 +85,10 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
             if (!first && !soon && m.state == "post") break
             if (!first) kotlinx.coroutines.delay(if (soon) 30_000L else 60_000L)
             first = false
-            runCatching { ScoresApi.matchById(m.leagueSlug, m.id) }.getOrNull()?.let { fresh -> m = fresh.copy(home = m.home, away = m.away, homeLogo = fresh.homeLogo ?: m.homeLogo, awayLogo = fresh.awayLogo ?: m.awayLogo) }
+            runCatching { ScoresApi.matchById(m.leagueSlug, m.id) }.getOrNull()?.let { f0 ->
+                // The clock never runs back within the same half (the list's answer can be ahead of the match summary's).
+                val fresh = if (f0.state == "in" && f0.statusName == m.statusName && f0.clockSec < m.clockSec) f0.copy(clockSec = m.clockSec, clock = m.clock) else f0
+                m = fresh.copy(home = m.home, away = m.away, homeLogo = fresh.homeLogo ?: m.homeLogo, awayLogo = fresh.awayLogo ?: m.awayLogo) }
         }
     }
     var d by remember { mutableStateOf<MatchDetails?>(null) }

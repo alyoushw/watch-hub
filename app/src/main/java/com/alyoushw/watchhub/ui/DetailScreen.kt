@@ -724,6 +724,7 @@ private fun Header(info: DetailInfo, extra: @Composable () -> Unit = {}) {
                             fontWeight = FontWeight.Bold,
                         )
                     }
+                    if (info.genres.any { "رسوم" in it || "Animation" in it }) AnimeifyRating(listOf(info.searchTitle, info.title), info.type == MediaType.MOVIE)
                     if (info.type == MediaType.TV) StatusBadge(info.id)
                     BadgeRow(info.availableServices)
                     extra()
@@ -1272,4 +1273,27 @@ private fun LodyNetWatchButton(info: DetailInfo, onOpenSources: (SourceLookup) -
     }
     if (done && reason == null) SourceWatchButton(lookup, onOpenSources, Modifier.fillMaxWidth(), label = "تشغيل لودي نت")
     else reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+}
+
+
+/** Animeify's own rating of the same anime (found by its name), under the general one; nothing when Animeify gives none. */
+@Composable
+internal fun AnimeifyRating(names: List<String>, movie: Boolean) {
+    val container = appContainer()
+    var found by remember(names) { mutableStateOf<com.alyoushw.watchhub.data.AnimeifyTitle?>(null) }
+    LaunchedEffect(names) {
+        fun norm(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
+        val wanted = names.map(::norm).filter { it.isNotBlank() }.toSet()
+        found = names.distinct().firstNotNullOfOrNull { n ->
+            runCatching { container.animeify.search(n, movie) }.getOrNull()
+                ?.firstOrNull { h -> h.rating != null && (listOf(h.title) + h.alternativeTitles).any { norm(it) in wanted } }
+        }
+    }
+    val t = found ?: return
+    val r = t.rating ?: return
+    Text(
+        String.format(Locale.US, "%.1f", r) + " / ${t.ratingOutOf}" + (t.ratingCount?.let { " ($it شخص)" } ?: "") + " · تقييم أنمي فاي",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.secondary,
+    )
 }

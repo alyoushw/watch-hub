@@ -45,6 +45,7 @@ data class AnimeifyTitle(
     /** Animeify's own rating of the title, when its answer carries one (out of [ratingOutOf]). */
     val rating: Double? = null,
     val ratingOutOf: Int = 10,
+    val ratingCount: Int? = null,
 )
 
 /** A name people can read: the Arabic one, else the English one (Animeify's main title is usually the Japanese romaji). */
@@ -238,8 +239,13 @@ class AnimeifyApi(
                     }, o.text("Status"),
                     (listOf(o.text("JP_Title"), o.text("AR_Title"), o.text("Synonyms")) +
                         o.text("Synonyms").split(';', '|', '\n')).map { it.trim() }.filter { it.isNotBlank() }.distinct())
-                    .let { t -> ownRating(o)?.let { (r, of) -> t.copy(rating = r, ratingOutOf = of) } ?: t }
+                    .let { t -> ownRating(o)?.let { (r, of) -> t.copy(rating = r, ratingOutOf = of, ratingCount = raters(o)) } ?: t }
             }.distinctBy { it.id }
+
+        private fun raters(o: JsonObject): Int? = o.entries.firstNotNullOfOrNull { (k, el) ->
+            if (Regex("(?i)(rat|vote|score).*(count|num|users|people)|(count|num).*(rat|vote)|votes").containsMatchIn(k))
+                (el as? JsonPrimitive)?.contentOrNull?.trim()?.toIntOrNull()?.takeIf { it > 0 } else null
+        }
 
         /** Its own rating field (named like Rate / Rating / Score, never MyAnimeList's): out of 10, or out of 5 when small. */
         private fun ownRating(o: JsonObject): Pair<Double, Int>? {

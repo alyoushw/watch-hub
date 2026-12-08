@@ -303,7 +303,11 @@ object ScoresApi {
                     startMs = runCatching { Instant.parse(e.optString("date").let { if (it.length == 17) it.dropLast(1) + ":00Z" else it }).toEpochMilli() }.getOrDefault(0L),
                     broadcasts = names.distinct(), goals = goals,
                     homeEn = ht?.optString("displayName").orEmpty(), awayEn = at?.optString("displayName").orEmpty(),
-                    clockSec = st?.optDouble("clock", 0.0) ?: 0.0, statusName = st?.optJSONObject("type")?.optString("name").orEmpty(),
+                    // The match summary often gives only the shown minute ("57'", "45'+2'"): read the clock from it then.
+                    clockSec = (st?.optDouble("clock", 0.0) ?: 0.0).takeIf { it > 0 }
+                        ?: Regex("\\d+").findAll(st?.optString("displayClock").orEmpty()).map { it.value.toInt() }.toList()
+                            .takeIf { it.isNotEmpty() }?.let { n -> (n.sum() * 60).toDouble() } ?: 0.0,
+                    statusName = st?.optJSONObject("type")?.optString("name").orEmpty(),
                 ))
             }
         }
