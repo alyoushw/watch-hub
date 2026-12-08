@@ -375,7 +375,7 @@ class PlayerActivity : ComponentActivity() {
                             url != null && url.startsWith("http") && "127.0.0.1" !in url && ".m3u8" !in url -> { container.downloads.start(e, url); "بدأ التحميل، تلقاه في التحميلات" }
                             else -> "هذا المصدر ما يدعم التحميل، جرّب مصدر ثاني"
                         }
-                        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(this@PlayerActivity, msg, android.widget.Toast.LENGTH_SHORT).show()
                     },
                     castButton = phoneCast?.let { controller ->
                         val button: @Composable () -> Unit = { PhoneCastButton(controller) }
