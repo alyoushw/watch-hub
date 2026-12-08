@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -165,7 +166,10 @@ fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) 
     users?.let { list ->
         Text("العدد: ${list.size}", fontWeight = FontWeight.Bold)
         // Who already runs the newest build (people on builds from before this count show as «نسخة قديمة»).
-        val newest = list.maxOfOrNull { it.build } ?: 0
+        // «Newest» is the last official release (a test build only the owner has does not make everyone else «old»).
+        val updater = appContainer().updater
+        val official by produceState<Int?>(null) { value = updater.latestOfficialCode() }
+        val newest = official ?: list.maxOfOrNull { it.build } ?: 0
         if (newest > 0) Text("على آخر نسخة: ${list.count { it.build >= newest }} من ${list.size}", fontWeight = FontWeight.Bold, color = Gold)
         list.forEach { u ->
             Row(

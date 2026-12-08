@@ -121,6 +121,17 @@ class Updater(private val context: Context) {
         newer
     }
 
+    /** The newest official (published) build number, as the app's own version code counts it (100 + build), or null. */
+    suspend fun latestOfficialCode(): Int? = withContext(Dispatchers.IO) {
+        runCatching {
+            http.newCall(Request.Builder().url(LATEST).header("Accept", "application/vnd.github+json").build()).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject["tag_name"]?.jsonPrimitive?.contentOrNull
+                    ?.removePrefix("build-")?.toIntOrNull()?.let { 100 + it }
+            }
+        }.getOrNull()
+    }
+
     /** "لاحقاً": hides this build's card until a newer one comes. */
     fun dismiss(update: AppUpdate) {
         prefs.edit().putInt(KEY_DISMISSED, update.build).apply()

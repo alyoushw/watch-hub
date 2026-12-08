@@ -641,9 +641,19 @@ class CloudSync(
         val docs = db?.collection("users")?.get()?.await()?.documents.orEmpty()
         return docs.mapNotNull { d ->
             if (d.getString("email") == null && d.getLong("lastSeen") == null) return@mapNotNull null
-            AdminUser(d.id, d.getString("email"), d.getString("name"), d.getLong("lastSeen") ?: 0, d.getString("device"), d.getString("photo"),
-                d.getLong("build")?.toInt() ?: 0, d.getString("version"))
+            val (b, v) = newestBuild(d)
+            AdminUser(d.id, d.getString("email"), d.getString("name"), d.getLong("lastSeen") ?: 0, d.getString("device"), d.getString("photo"), b, v)
         }.sortedByDescending { it.lastSeen }
+    }
+
+    /** The newest build among a person's devices (and its version name), not just the device that wrote last. */
+    private fun newestBuild(d: com.google.firebase.firestore.DocumentSnapshot): Pair<Int, String?> {
+        val builds = (d.get("builds") as? Map<*, *>).orEmpty()
+        val versions = (d.get("versions") as? Map<*, *>).orEmpty()
+        val top = builds.entries.maxByOrNull { (it.value as? Number)?.toInt() ?: 0 }
+        val own = d.getLong("build")?.toInt() ?: 0
+        val topBuild = (top?.value as? Number)?.toInt() ?: 0
+        return if (topBuild > own) topBuild to (versions[top?.key] as? String) else own to d.getString("version")
     }
 
     /** One person's history as they see it (newest first, removed entries left out). */
@@ -749,7 +759,10 @@ class CloudSync(
         val u = auth?.currentUser ?: return
         base.set(
             mapOf("email" to u.email, "name" to u.displayName, "lastSeen" to System.currentTimeMillis(), "device" to deviceName, "photo" to u.photoUrl?.toString(),
-                "build" to com.alyoushw.watchhub.BuildConfig.VERSION_CODE, "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME),
+                "build" to com.alyoushw.watchhub.BuildConfig.VERSION_CODE, "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME,
+                // Each device's own build too: a person's old TV no longer hides the phone they already updated.
+                "builds" to mapOf(myDeviceId to com.alyoushw.watchhub.BuildConfig.VERSION_CODE),
+                "versions" to mapOf(myDeviceId to com.alyoushw.watchhub.BuildConfig.VERSION_NAME)),
             SetOptions.merge(),
         ).addOnFailureListener { Log.w(TAG, "profile push failed", it) }
     }
@@ -835,11 +848,12 @@ class CloudSync(
                     if (e != null || snap == null) return@addSnapshotListener
                     snap.documentChanges.forEach { c ->
                         val d = c.document
-                        val b = d.getLong("build")?.toInt() ?: 0
-                        val before = builds.put(d.id, b)
+                        val (b, v) = newestBuild(d)
+                        val before = builds[d.id]
+                        if (before == null || b > before) builds[d.id] = b
                         if (before != null && b > before && d.id != uid) {
                             val who = d.getString("name")?.takeIf { it.isNotBlank() } ?: d.getString("email") ?: "مستخدم"
-                            android.widget.Toast.makeText(context, "📲 $who حدّث التطبيق (نسخة ${d.getString("version") ?: b})", android.widget.Toast.LENGTH_LONG).show()
+                            android.widget.Toast.makeText(context, "📲 $who حدّث التطبيق (نسخة ${v ?: b})", android.widget.Toast.LENGTH_LONG).show()
                         }
                     }
                 }.let { listOfNotNull(it) }.orEmpty()
