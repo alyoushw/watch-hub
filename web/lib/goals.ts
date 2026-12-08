@@ -61,7 +61,7 @@ export function mention(text: string, t: Team): number {
     const a = " " + foldAr(text).replace(/[^\u0621-\u064A\s]/g, " ") + " ";
     const names = [...(AR_NAMES[en(t.name)] ?? []), ...(AR_NAMES[en(t.short)] ?? [])].map(foldAr);
     for (const n of names.sort((x, y) => y.length - x.length)) {
-      const re = new RegExp(`(?:^|\\s)(?:و|ل|ب|و?ل|ف)?${n.replace(/^ال/, "(?:ال)?")}(?=\\s|$)`);
+      const re = new RegExp(`(?:^|\\s)(?:و|ل|ب|و?ل|ف|و?لل)?${n.replace(/^ال/, "(?:ال)?")}(?=\\s|$)`);
       const m = re.exec(a);
       if (m) return 1000 + m.index;
     }

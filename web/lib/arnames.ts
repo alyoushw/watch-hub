@@ -37,6 +37,11 @@ export const AR_NAMES: Record<string, string[]> = {
   "abha": ["ابها", "أبها"], "al ahli": ["الاهلي"], "al diriyah": ["الدرعيه"], "al ettifaq": ["الاتفاق"], "al faisaly": ["الفيصلي"], "al fateh": ["الفتح"],
   "al fayha": ["الفيحاء"], "al hazem": ["الحزم"], "al hilal": ["الهلال"], "al ittihad": ["الاتحاد"], "al khaleej": ["الخليج"], "al kholood": ["الخلود"],
   "al nassr": ["النصر"], "al qadsiah": ["القادسيه"], "al riyadh": ["الرياض"], "al shabab": ["الشباب"], "al taawoun": ["التعاون"], "neom sc": ["نيوم"],
+  // Asia's other regulars (AFC Champions League)
+  "al gharafa": ["الغرافه", "الغرافة"], "al sadd": ["السد"], "al duhail": ["الدحيل"], "al rayyan": ["الريان"], "al wakrah": ["الوكره"],
+  "al ain": ["العين"], "al wahda": ["الوحده"], "shabab al ahli": ["شباب الاهلي"], "sharjah": ["الشارقه"], "al wasl": ["الوصل"],
+  "al quwa al jawiya": ["القوه الجويه"], "al shorta": ["الشرطه"], "al zawraa": ["الزوراء"], "persepolis": ["برسبوليس"],
+  "esteghlal": ["استقلال طهران", "الاستقلال"], "tractor": ["تراكتور"], "sepahan": ["سباهان"], "pakhtakor": ["باختاكور"], "nasaf": ["ناساف"],
   // Europe's other regulars
   "benfica": ["بنفيكا"], "fc porto": ["بورتو"], "porto": ["بورتو"], "sporting cp": ["سبورتينغ لشبونة", "سبورتنغ لشبونة", "سبورتينج"], "psv eindhoven": ["ايندهوفن", "آيندهوفن"],
   "ajax amsterdam": ["اياكس", "أياكس"], "ajax": ["اياكس"], "feyenoord rotterdam": ["فينورد"], "galatasaray": ["غلطة سراي", "جالطة سراي"], "fenerbahce": ["فنربخشة", "فنربخشه"],
