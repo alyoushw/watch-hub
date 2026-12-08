@@ -209,13 +209,28 @@ fun SourceWatchScreen(
                 if (loading) CircularProgressIndicator()
                 result?.sources?.forEach { source ->
                     source.variants.forEach { variant ->
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(onClick = {
                             val ref = WatchSourceRef(source.providerId, source.id, query, variant.id, source.providerName)
                             if (onPlay != null) onPlay(ref)
                             else PlayerActivity.start(context, listOf(QueueItem(emptyList(), sourceEntry(lookup, ref))), 0)
                             chooseSource = false
-                        }, modifier = Modifier.fillMaxWidth().focusFrame()) {
+                        }, modifier = Modifier.weight(1f).focusFrame()) {
                             Text(source.providerName + " · " + sourceQualityLabel(variant.label))
+                        }
+                        // ⬇: saves this source's file (a direct video file only; a stream in pieces or a torrent cannot be saved).
+                        OutlinedButton(onClick = {
+                            val ref = WatchSourceRef(source.providerId, source.id, query, variant.id, source.providerName)
+                            val e = sourceEntry(lookup, ref)
+                            val ok = variant.transport in setOf(com.alyoushw.watchhub.data.SourceTransport.MP4, com.alyoushw.watchhub.data.SourceTransport.MKV) &&
+                                variant.httpHeaders.isEmpty() && variant.url.startsWith("http")
+                            val msg = when {
+                                container.downloads.has(e.key) -> "موجود في التحميلات"
+                                ok -> { container.downloads.start(e, variant.url); "بدأ التحميل، تلقاه في التحميلات" }
+                                else -> "هذا المصدر ما يدعم التحميل، جرّب مصدر ثاني"
+                            }
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        }, modifier = Modifier.focusFrame()) { Text("⬇") }
                         }
                         Text(variant.label, style = MaterialTheme.typography.bodySmall)
                         Text(source.attribution, style = MaterialTheme.typography.labelSmall)

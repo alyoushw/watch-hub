@@ -1067,6 +1067,22 @@ fun ContinueWatchingRow(
                             },
                         ) { Text("▶ مشاركة رابط التشغيل") }
                     }
+                    if (e.kind != WatchEntry.LIVE && e.sourceRef == null && e.fourURef == null) {
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth().focusFrame(),
+                            onClick = {
+                                menuFor = null
+                                val url = if (e.animeRef == null) container.xtream.playUrls(e).firstOrNull() else null
+                                val msg = when {
+                                    container.downloads.has(e.key) -> "موجود في التحميلات"
+                                    e.animeRef != null -> { container.downloads.startAnime(listOf(e)); "بدأ التحميل، تلقاه في التحميلات" }
+                                    url != null && ".m3u8" !in url -> { container.downloads.start(e, url); "بدأ التحميل، تلقاه في التحميلات" }
+                                    else -> "هذا المصدر ما يدعم التحميل"
+                                }
+                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                        ) { Text("⬇ تحميل") }
+                    }
                     if (e.kind != WatchEntry.LIVE && e.animeRef == null) {
                         OutlinedButton(
                             modifier = Modifier.fillMaxWidth().focusFrame(),

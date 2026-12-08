@@ -372,8 +372,8 @@ class PlayerActivity : ComponentActivity() {
                             e == null -> "ما أقدر أحمّل هذا الفيديو"
                             container.downloads.localUrl(e.key) != null || container.downloads.has(e.key) -> "موجود في التحميلات"
                             e.animeRef != null -> { container.downloads.startAnime(listOf(e)); "بدأ التحميل، تلقاه في التحميلات" }
-                            url != null && url.startsWith("http") -> { container.downloads.start(e, url); "بدأ التحميل، تلقاه في التحميلات" }
-                            else -> "ما أقدر أحمّل هذا الفيديو"
+                            url != null && url.startsWith("http") && "127.0.0.1" !in url && ".m3u8" !in url -> { container.downloads.start(e, url); "بدأ التحميل، تلقاه في التحميلات" }
+                            else -> "هذا المصدر ما يدعم التحميل، جرّب مصدر ثاني"
                         }
                         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
                     },
