@@ -716,20 +716,21 @@ private fun Header(info: DetailInfo, extra: @Composable () -> Unit = {}) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    // IMDb's rating; else TMDB's only when enough people rated (one vote of 10 is not a 10/10 show).
+                    // Every source side by side: IMDb, TMDB (only when enough people rated: one vote of 10 is not a 10/10 show), Metacritic.
                     var imdb by remember(info.imdbId) { mutableStateOf<com.alyoushw.watchhub.data.ImdbRatings.Rating?>(null) }
                     LaunchedEffect(info.imdbId) { imdb = info.imdbId?.let { com.alyoushw.watchhub.data.ImdbRatings.of(it) } }
-                    val shown = imdb?.let { Triple(it.value, it.votes, "IMDb") }
-                        ?: info.rating?.takeIf { (info.voteCount ?: 0) >= MIN_VOTES }?.let { Triple(it, info.voteCount ?: 0, null) }
-                    shown?.let { (value, count, from) ->
-                        val votes = count.takeIf { it > 0 }?.let { " · " + String.format(Locale.US, "%,d", it) + " تقييم" }.orEmpty()
-                        Text(
-                            "★ " + String.format(Locale.US, "%.1f", value) + " / 10" + (from?.let { " $it" } ?: "") + votes,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.secondary,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
+                    fun n(x: Int) = if (x >= 1000) String.format(Locale.US, "%.1fK", x / 1000.0).replace(".0K", "K") else x.toString()
+                    val parts = listOfNotNull(
+                        imdb?.let { "IMDb " + String.format(Locale.US, "%.1f", it.value) + (if (it.votes > 0) " (${n(it.votes)})" else "") },
+                        info.rating?.takeIf { (info.voteCount ?: 0) >= MIN_VOTES }?.let { "TMDB " + String.format(Locale.US, "%.1f", it) + " (${n(info.voteCount ?: 0)})" },
+                        imdb?.metacritic?.let { "Metacritic $it/100" },
+                    )
+                    if (parts.isNotEmpty()) Text(
+                        "★ " + parts.joinToString("  ·  "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontWeight = FontWeight.Bold,
+                    )
                     if (info.genres.any { "رسوم" in it || "Animation" in it }) AnimeifyRating(listOf(info.searchTitle, info.title, info.originalTitle), info.type == MediaType.MOVIE)
                     if (info.type == MediaType.TV) StatusBadge(info.id)
                     BadgeRow(info.availableServices)

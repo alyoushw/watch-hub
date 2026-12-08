@@ -99,7 +99,11 @@ object MatchClips {
             c.date != null -> runCatching { java.time.LocalDate.parse(c.date) }.getOrNull()?.let { it == day || it == day.plusDays(1) } ?: false
             else -> false
         }
-        return (byAr || byEn || byTitle) && sameDay
+        // A goal post that names one club only («… يدرك التعادل للغرافة»), posted while this match was on: that club's goal here.
+        val byOneClub = c.kind == "goal" && c.home.isBlank() && c.away.isBlank() && c.at != null &&
+            c.at in (m.startMs - 5 * 60_000L)..(m.startMs + 150 * 60_000L) &&
+            ar(c.title).let { t -> listOf(m.home, m.away).any { n -> ar(n).length >= 3 && t.contains(ar(n)) } }
+        return (byAr || byEn || byTitle || byOneClub) && sameDay
     }
 
     /** This match's clips: its goals (newest last) and its summaries. */
