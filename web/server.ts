@@ -898,14 +898,19 @@ async function imdbRating(id: string, errors: string[]) {
   try {
     const r = await fetch("https://caching.graphql.imdb.com/", {
       method: "POST",
-      headers: { "content-type": "application/json", "user-agent": ua, "x-imdb-user-country": "US" },
+      headers: {
+        "content-type": "application/json", "accept": "application/json", "user-agent": ua, "x-imdb-user-country": "US",
+        "x-imdb-client-name": "imdb-web-next-localized", "x-imdb-user-language": "en-US",
+        "origin": "https://www.imdb.com", "referer": "https://www.imdb.com/",
+      },
       body: JSON.stringify({
         query: "query($id: ID!) { title(id: $id) { ratingsSummary { aggregateRating voteCount } metacritic { metascore { score reviewCount } } } }",
         variables: { id },
       }),
       signal: AbortSignal.timeout(10_000),
     });
-    const j = await r.json();
+    const txt = await r.text();
+    const j = txt.trimStart().startsWith("{") ? JSON.parse(txt) : null;
     const t = j?.data?.title;
     const v = t?.ratingsSummary?.aggregateRating;
     if (typeof v === "number" && v > 0) {
@@ -920,15 +925,65 @@ async function imdbRating(id: string, errors: string[]) {
     if (typeof v === "number" && v > 0) return { value: v, votes: j.rating.voteCount ?? 0, metacritic: j.metacritic?.score ?? null, critics: j.metacritic?.reviewCount ?? 0 };
     errors.push(`imdbapi.dev: HTTP ${r.status}`);
   } catch (e) { errors.push(`imdbapi.dev: ${e}`); }
+  // The title page itself carries the rating in its JSON-LD block.
+  try {
+    const r = await fetch(`https://www.imdb.com/title/${id}/`, {
+      headers: { "user-agent": ua, "accept": "text/html", "accept-language": "en-US,en;q=0.9" },
+      signal: AbortSignal.timeout(12_000),
+    });
+    const html = await r.text();
+    const m = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    const ld = m ? JSON.parse(m[1]) : null;
+    const v = Number(ld?.aggregateRating?.ratingValue);
+    if (v > 0) {
+      const mc = html.match(/"metascore":\{"score":(\d+),"reviewCount":(\d+)/);
+      return { value: v, votes: Number(ld.aggregateRating.ratingCount) || 0, metacritic: mc ? Number(mc[1]) : null, critics: mc ? Number(mc[2]) : 0 };
+    }
+    errors.push(`imdb page: HTTP ${r.status}`);
+  } catch (e) { errors.push(`imdb page: ${e}`); }
+  // Optional: a free OMDb key set as OMDB_KEY on the server.
+  if (env("OMDB_KEY")) {
+    try {
+      const r = await fetch(`https://www.omdbapi.com/?i=${id}&apikey=${env("OMDB_KEY")}`, { signal: AbortSignal.timeout(10_000) });
+      const j = await r.json();
+      const v = Number(j?.imdbRating);
+      if (v > 0) {
+        const ms = Number(j.Metascore);
+        return { value: v, votes: Number(String(j.imdbVotes ?? "").replace(/,/g, "")) || 0, metacritic: ms > 0 ? ms : null, critics: 0 };
+      }
+      errors.push(`omdb: ${j?.Error ?? r.status}`);
+    } catch (e) { errors.push(`omdb: ${e}`); }
+  }
   return null;
 }
 
 async function malOf(names: string[], movie: boolean, year: string, errors: string[]) {
   const norm = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  // AniList first: free, quick, and it knows each show's MyAnimeList id.
+  for (const n of names) {
+    try {
+      const r = await fetch("https://graphql.anilist.co", {
+        method: "POST",
+        headers: { "content-type": "application/json", "accept": "application/json" },
+        body: JSON.stringify({
+          query: "query($q:String){Page(perPage:8){media(search:$q,type:ANIME){idMal format seasonYear title{romaji english native} synonyms}}}",
+          variables: { q: n },
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const list: any[] = (await r.json())?.data?.Page?.media ?? [];
+      if (!r.ok) errors.push(`anilist: HTTP ${r.status}`);
+      const ok = list.filter((a) => a.idMal && (movie ? a.format === "MOVIE" : a.format !== "MOVIE"));
+      const all = (a: any) => [a.title?.romaji, a.title?.english, a.title?.native, ...(a.synonyms ?? [])].filter(Boolean);
+      const hit = ok.find((a) => all(a).some((t: string) => norm(t) === norm(n)))
+        ?? ok.find((a) => year && String(a.seasonYear ?? "") === year);
+      if (hit) return { malId: hit.idMal, title: hit.title?.romaji ?? n, english: hit.title?.english ?? null };
+    } catch (e) { errors.push(`anilist: ${e}`); }
+  }
   for (const n of names) {
     try {
       const u = `https://api.jikan.moe/v4/anime?limit=8&type=${movie ? "movie" : "tv"}&q=${encodeURIComponent(n)}`;
-      const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
+      const r = await fetch(u, { signal: AbortSignal.timeout(20_000) });
       if (!r.ok) { errors.push(`jikan: HTTP ${r.status}`); continue; }
       const list: any[] = (await r.json())?.data ?? [];
       const all = (a: any) => [a.title, a.title_english, a.title_japanese, ...(a.title_synonyms ?? []), ...((a.titles ?? []).map((t: any) => t.title))].filter(Boolean);
