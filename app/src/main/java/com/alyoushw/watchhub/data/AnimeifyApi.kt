@@ -54,6 +54,7 @@ val AnimeifyTitle.displayName: String
         ?: alternativeTitles.firstOrNull { n -> n != title && n.all { it.code < 0x2E80 } && n.count { it == ' ' } >= 1 && Regex("(?i)\\b(the|of|is|a|to|and|in|my|season|part)\\b").containsMatchIn(n) }
         ?: title
 
+data class AnimeifyComment(val name: String, val body: String, val time: String, val likes: Int, val spoiler: Boolean, val replies: Int, val pinned: Boolean)
 data class AnimeifyEpisode(val number: String, val extra: String = "")
 data class AnimeifyServer(val key: String, val label: String, val value: String)
 data class AnimeifyUpdate(val title: AnimeifyTitle, val episode: AnimeifyEpisode)
@@ -141,6 +142,20 @@ class AnimeifyApi(
         val text = request(Request.Builder().url(base + path).post(form).build())
         return try { json.parseToJsonElement(text.trimStart('\uFEFF', ' ', '\r', '\n')) }
         catch (_: IllegalArgumentException) { throw AnimeifyException("ردّ مصدر Animeify ببيانات غير صالحة") }
+    }
+
+    /** Animeify's comments on a title, most liked first (name, text, when, likes; nothing else about the people). */
+    suspend fun comments(animeId: String, from: Int = 0): List<AnimeifyComment> = (post(
+        "comments/comments_loader.php", mapOf(
+            "AnimeID" to animeId, "CommType" to "ANIME", "UserID" to "0", "Episode" to "0", "Language" to "ar",
+            "From" to from.toString(), "OrderBy" to "Most_Popular", "ExcludedComments" to "",
+        ),
+    ) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { o ->
+        fun t(k: String) = (o[k] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+        val body = t("CommBody").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val name = ((o["User"] as? JsonObject)?.get("FullName") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        AnimeifyComment(name.ifBlank { "مستخدم" }, body, t("CommTime"), t("LikesCount").toIntOrNull() ?: 0,
+            t("Spoiler") == "1", t("RepliesCount").toIntOrNull() ?: 0, t("Pinned") == "1")
     }
 
     suspend fun episodes(id: String): List<AnimeifyEpisode> = parseEpisodes(post(
@@ -242,18 +257,17 @@ class AnimeifyApi(
                     .let { t -> ownRating(o)?.let { (r, of) -> t.copy(rating = r, ratingOutOf = of, ratingCount = raters(o)) } ?: t }
             }.distinctBy { it.id }
 
-        private fun raters(o: JsonObject): Int? = o.entries.firstNotNullOfOrNull { (k, el) ->
-            if (Regex("(?i)(rat|vote|score).*(count|num|users|people)|(count|num).*(rat|vote)|votes").containsMatchIn(k))
-                (el as? JsonPrimitive)?.contentOrNull?.trim()?.toIntOrNull()?.takeIf { it > 0 } else null
-        }
+        /** How many people gave each score 1..10 (rates_1..rates_10). */
+        private fun votes(o: JsonObject): List<Int> = (1..10).map { o.text("rates_$it").toIntOrNull()?.coerceAtLeast(0) ?: 0 }
 
-        /** Its own rating field (named like Rate / Rating / Score, never MyAnimeList's): out of 10, or out of 5 when small. */
+        private fun raters(o: JsonObject): Int? = votes(o).sum().takeIf { it > 0 }
+
+        /** Animeify's own rating: the average of its users' scores out of 10 (its app works it out the same way). */
         private fun ownRating(o: JsonObject): Pair<Double, Int>? {
-            val v = o.entries.firstNotNullOfOrNull { (k, el) ->
-                if (!Regex("(?i)rate|rating|score|stars").containsMatchIn(k) || Regex("(?i)mal|count|user|votes").containsMatchIn(k)) null
-                else (el as? JsonPrimitive)?.contentOrNull?.trim()?.toDoubleOrNull()?.takeIf { it > 0 && it <= 10 }
-            } ?: return null
-            return v to (if (v <= 5) 5 else 10)
+            val v = votes(o); val n = v.sum()
+            if (n <= 0) return null
+            // Shown with one decimal cut (not rounded), as Animeify shows it.
+            return kotlin.math.floor(v.withIndex().sumOf { (i, c) -> (i + 1) * c.toDouble() } / n * 10) / 10 to 10
         }
 
         internal fun parseEpisodes(element: JsonElement): List<AnimeifyEpisode> = (element as? JsonArray).orEmpty()

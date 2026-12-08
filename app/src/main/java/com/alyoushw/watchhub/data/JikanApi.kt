@@ -167,6 +167,10 @@ class JikanApi {
         get("schedules", mapOf("filter" to day, "sfw" to "true", "limit" to "25"), JList.serializer()).data.distinctBy { it.malId }
             .sortedBy { it.popularity ?: Int.MAX_VALUE }
 
+    /** MyAnimeList titles matching a name (to find the same anime elsewhere by its MAL id). */
+    suspend fun search(q: String, movie: Boolean): List<JAnime> =
+        get("anime", mapOf("q" to q, "limit" to "5", "type" to if (movie) "movie" else "tv"), JList.serializer()).data
+
     suspend fun anime(id: Int): JAnime = get("anime/$id/full", emptyMap(), JSingle.serializer()).data
 
     suspend fun characters(id: Int): List<JCharacterRole> =

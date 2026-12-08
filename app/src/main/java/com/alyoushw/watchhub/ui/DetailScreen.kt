@@ -653,6 +653,7 @@ private fun DetailContent(
         }
 
         item { RatingAndReviews(info) }
+        if (isAnime) item { AnimeifyComments(listOf(info.searchTitle, info.title, info.originalTitle), info.type == MediaType.MOVIE) }
 
         item { OtherProviders(info) }
 
@@ -729,7 +730,7 @@ private fun Header(info: DetailInfo, extra: @Composable () -> Unit = {}) {
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                    if (info.genres.any { "رسوم" in it || "Animation" in it }) AnimeifyRating(listOf(info.searchTitle, info.title), info.type == MediaType.MOVIE)
+                    if (info.genres.any { "رسوم" in it || "Animation" in it }) AnimeifyRating(listOf(info.searchTitle, info.title, info.originalTitle), info.type == MediaType.MOVIE)
                     if (info.type == MediaType.TV) StatusBadge(info.id)
                     BadgeRow(info.availableServices)
                     extra()
@@ -1284,24 +1285,90 @@ private fun LodyNetWatchButton(info: DetailInfo, onOpenSources: (SourceLookup) -
 }
 
 
-/** Animeify's own rating of the same anime (found by its name), under the general one; nothing when Animeify gives none. */
-@Composable
-internal fun AnimeifyRating(names: List<String>, movie: Boolean) {
-    val container = appContainer()
-    var found by remember(names) { mutableStateOf<com.alyoushw.watchhub.data.AnimeifyTitle?>(null) }
-    LaunchedEffect(names) {
+/**
+ * The same anime on Animeify: its MyAnimeList id (known, or looked up by name), then Animeify's title with that id.
+ * Animeify's search knows the romaji name, not the English one. Kept for the session.
+ */
+private val animeifyFound = java.util.concurrent.ConcurrentHashMap<String, com.alyoushw.watchhub.data.AnimeifyTitle>()
+
+internal suspend fun findAnimeify(container: com.alyoushw.watchhub.AppContainer, names: List<String>, movie: Boolean, malId: Int? = null): com.alyoushw.watchhub.data.AnimeifyTitle? {
+    val key = "$malId|$movie|" + names.joinToString("|")
+    animeifyFound[key]?.let { return it }
+    val clean = names.filter { it.isNotBlank() }.distinct()
+    val mal = malId ?: clean.firstNotNullOfOrNull { n ->
         fun norm(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
-        val wanted = names.map(::norm).filter { it.isNotBlank() }.toSet()
-        found = names.distinct().firstNotNullOfOrNull { n ->
-            runCatching { container.animeify.search(n, movie) }.getOrNull()
-                ?.firstOrNull { h -> h.rating != null && (listOf(h.title) + h.alternativeTitles).any { norm(it) in wanted } }
+        runCatching { container.jikan.search(n, movie) }.getOrNull()?.firstOrNull { a ->
+            listOfNotNull(a.title, a.titleEnglish, a.titleJapanese).any { norm(it) == norm(n) }
+        }
+    }?.malId
+    val romaji = if (mal != null && malId == null) runCatching { container.jikan.anime(mal).title }.getOrNull() else null
+    val found = (listOfNotNull(romaji) + clean).distinct().firstNotNullOfOrNull { n ->
+        runCatching { container.animeify.search(n, movie) }.getOrNull()?.let { hits ->
+            hits.firstOrNull { mal != null && it.malId == mal }
+                ?: hits.firstOrNull { h -> h.title.equals(n, ignoreCase = true) }.takeIf { mal == null }
         }
     }
+    return found?.also { animeifyFound[key] = it }
+}
+
+/** Animeify's own rating of the same anime, under the general one; nothing when Animeify does not have it. */
+@Composable
+internal fun AnimeifyRating(names: List<String>, movie: Boolean, malId: Int? = null) {
+    val container = appContainer()
+    var found by remember(names, malId) { mutableStateOf<com.alyoushw.watchhub.data.AnimeifyTitle?>(null) }
+    LaunchedEffect(names, malId) { found = findAnimeify(container, names, movie, malId) }
     val t = found ?: return
     val r = t.rating ?: return
     Text(
-        String.format(Locale.US, "%.1f", r) + " / ${t.ratingOutOf}" + (t.ratingCount?.let { " ($it شخص)" } ?: "") + " · تقييم أنمي فاي",
+        "★ " + String.format(Locale.US, "%.1f", r) + " / ${t.ratingOutOf}" + (t.ratingCount?.let { " (" + String.format(Locale.US, "%,d", it) + " شخص)" } ?: "") + " · تقييم أنمي فاي",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.secondary,
     )
+}
+
+/** «تعليقات أنمي فاي»: the most liked comments there on the same anime (name, text, likes; a spoiler is hidden until tapped). */
+@Composable
+internal fun AnimeifyComments(names: List<String>, movie: Boolean, malId: Int? = null) {
+    val container = appContainer()
+    var list by remember(names, malId) { mutableStateOf<List<com.alyoushw.watchhub.data.AnimeifyComment>?>(null) }
+    var more by remember(names, malId) { mutableStateOf(false) }
+    LaunchedEffect(names, malId) {
+        val t = findAnimeify(container, names, movie, malId) ?: return@LaunchedEffect
+        list = runCatching { container.animeify.comments(t.id) }.getOrNull()
+    }
+    val all = list?.takeIf { it.isNotEmpty() } ?: return
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle("تعليقات أنمي فاي")
+        Text("من تطبيق أنمي فاي، الأكثر إعجاباً أولاً", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        (if (more) all else all.take(5)).forEach { c ->
+            var open by remember(c) { mutableStateOf(!c.spoiler) }
+            Column(
+                Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                    .focusFrame(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).clickable { open = true }.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(c.name, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                    if (c.pinned) Text("📌", style = MaterialTheme.typography.bodySmall)
+                    Text(arabicAgo(c.time), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (open) Text(c.body, style = MaterialTheme.typography.bodyMedium)
+                else Text("⚠️ فيه حرق للأحداث — اضغط للعرض", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                Text(listOfNotNull("👍 ${c.likes}", c.replies.takeIf { it > 0 }?.let { "$it رد" }).joinToString("  ·  "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (!more && all.size > 5) androidx.compose.material3.TextButton(onClick = { more = true }, modifier = Modifier.focusFrame()) { Text("عرض كل التعليقات (${all.size})") }
+    }
+}
+
+/** "6 years ago" → «قبل 6 سنوات» (Animeify sends the time in English). */
+private fun arabicAgo(en: String): String {
+    val m = Regex("(\\d+)\\s+(second|minute|hour|day|week|month|year)s?", RegexOption.IGNORE_CASE).find(en) ?: return en.trim()
+    val n = m.groupValues[1].toInt()
+    val unit = when (m.groupValues[2].lowercase()) {
+        "second" -> "ثانية"; "minute" -> "دقيقة"; "hour" -> "ساعة"; "day" -> "يوم"; "week" -> "أسبوع"; "month" -> "شهر"; else -> "سنة"
+    }
+    return "قبل $n $unit"
 }

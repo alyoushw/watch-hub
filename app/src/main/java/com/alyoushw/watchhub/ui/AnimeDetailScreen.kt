@@ -261,6 +261,7 @@ private fun AnimeContent(vm: AnimeDetailViewModel, anime: JAnime, onOpen: (Media
         }
 
         item { AnimeScore(anime) }
+        item { AnimeifyComments(listOfNotNull(anime.title, anime.titleEnglish), anime.type == "Movie", anime.malId) }
 
         if (vm.reviews.isNotEmpty()) {
             item {
