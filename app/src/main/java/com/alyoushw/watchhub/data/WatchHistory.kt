@@ -378,10 +378,19 @@ class WatchHistory(context: Context) {
     fun continueList(): List<WatchEntry> {
         val hidden = _continueHidden.value
         val seen = mutableSetOf<String>()
+        // Both the TMDB id and the name: an Animeify episode (no TMDB id) and the same show from an IPTV account make one card.
+        fun firstOfGroup(e: WatchEntry): Boolean {
+            val base = if (e.isEpisode) "tv" else "movie"
+            val keys = listOfNotNull(e.tmdbId?.let { "$base:$it" },
+                XtreamApi.normalizeTitle(e.title).takeIf { it.isNotBlank() }?.let { "$base:$it" }).ifEmpty { listOf(e.key) }
+            val fresh = keys.none { it in seen }
+            seen.addAll(keys)
+            return fresh
+        }
         return _entries.value.filter { e ->
             val keep = when {
-                e.isEpisode -> seen.add(continueGroupKey(e))
-                e.kind == WatchEntry.MOVIE -> !e.finished && seen.add(continueGroupKey(e))
+                e.isEpisode -> firstOfGroup(e)
+                e.kind == WatchEntry.MOVIE -> !e.finished && firstOfGroup(e)
                 else -> true
             }
             // Hidden stays hidden until something newer than the moment it was hidden is watched.
