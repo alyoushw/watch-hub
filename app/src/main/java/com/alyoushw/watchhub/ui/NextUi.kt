@@ -2079,6 +2079,12 @@ fun PinDialog(title: String, check: (String) -> Boolean, onForgot: (() -> Unit)?
     var code by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val tv = isTv()
+    fun enter(v: String) {
+        val d = v.filter { it.isDigit() }.take(4)
+        code = d; wrong = false
+        if (d.length == 4) { if (check(d)) onDone(true) else { wrong = true; code = "" } }
+    }
     AlertDialog(
         onDismissRequest = { onDone(false) },
         title = { Text(title) },
@@ -2086,12 +2092,8 @@ fun PinDialog(title: String, check: (String) -> Boolean, onForgot: (() -> Unit)?
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                 androidx.compose.foundation.text.BasicTextField(
                     value = code,
-                    onValueChange = { v ->
-                        val d = v.filter { it.isDigit() }.take(4)
-                        code = d; wrong = false
-                        if (d.length == 4) { if (check(d)) onDone(true) else { wrong = true; code = "" } }
-                    },
-                    modifier = Modifier.focusRequester(focus),
+                    onValueChange = { v -> enter(v) },
+                    modifier = if (tv) Modifier else Modifier.focusRequester(focus),
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
                     decorationBox = {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2106,6 +2108,20 @@ fun PinDialog(title: String, check: (String) -> Boolean, onForgot: (() -> Unit)?
                     },
                 )
                 if (wrong) Text("الرقم غلط", color = Color(0xFFFF6B6B), modifier = Modifier.padding(top = 8.dp))
+                // TV: no keyboard pops up for the remote, so a number pad to move over and press.
+                if (tv) Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("⌫", "0", "")).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { k ->
+                                if (k.isEmpty()) Spacer(Modifier.size(56.dp, 44.dp))
+                                else TextButton(
+                                    onClick = { if (k == "⌫") { code = code.dropLast(1); wrong = false } else enter(code + k) },
+                                    modifier = Modifier.size(56.dp, 44.dp).focusFrame().let { if (k == "1") it.focusRequester(focus) else it },
+                                ) { Text(k, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {},
