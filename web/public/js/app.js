@@ -153,6 +153,22 @@ features.configure({ active: (id) => !stale(id), refresh: route, notify: toast }
 
 window.addEventListener("hashchange", route);
 
+// On an Android phone's browser, a title page offers «افتح في التطبيق» (the app opens the same title; without the app the page stays).
+function openInAppBar() {
+  document.getElementById("openApp")?.remove();
+  const m = (location.hash || "").match(/^#\/title\/(movie|tv)\/(\d+)/);
+  if (!m || !/Android/i.test(navigator.userAgent) || matchMedia("(display-mode: standalone)").matches) return;
+  const intent = `intent://detail/${m[1]}/${m[2]}#Intent;scheme=watchhub;package=com.alyoushw.watchhub;end`;
+  const bar = document.createElement("div");
+  bar.id = "openApp";
+  bar.style.cssText = "position:sticky;top:0;z-index:50;display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 14px;background:#e8a93a;color:#1c1206;font-weight:700";
+  bar.innerHTML = `<span>عندك تطبيق Watch Hub؟</span><span style="display:flex;gap:8px"><a href="${intent}" style="background:#1c1206;color:#e8a93a;padding:6px 14px;border-radius:999px;text-decoration:none">افتح في التطبيق</a><button aria-label="إغلاق" style="background:none;border:0;font-size:18px;color:#1c1206">✕</button></span>`;
+  bar.querySelector("button").onclick = () => bar.remove();
+  document.body.prepend(bar);
+}
+window.addEventListener("hashchange", openInAppBar);
+openInAppBar();
+
 // ---------- home ----------
 
 async function home(id) {
@@ -1373,7 +1389,7 @@ async function openPlatformPage(e) {
  * Xtream account, which carries the password). The phone's share sheet, else the link is copied.
  */
 async function shareTitle(title, type, id) {
-  const url = id ? `${location.origin}/#/title/${type}/${id}` : location.origin;
+  const url = id ? `${location.origin}/t/${type}/${id}` : location.origin;
   const text = `🎬 أنصحك بـ${type === "movie" ? "فيلم" : "مسلسل"} «${title}»`;
   try {
     if (navigator.share) {

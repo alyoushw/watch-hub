@@ -126,8 +126,9 @@ class MainActivity : ComponentActivity() {
             com.alyoushw.watchhub.player.PlayerActivity.start(this, if (sourced) emptyList() else container.xtream.playUrls(e), e)
             return
         }
-        if (intent.action == Intent.ACTION_VIEW && uri.scheme == "watchhub" && uri.host == "detail") {
-            val parts = uri.pathSegments
+        val shared = uri.scheme == "https" && uri.pathSegments.firstOrNull() == "t"
+        if (intent.action == Intent.ACTION_VIEW && (uri.scheme == "watchhub" && uri.host == "detail" || shared)) {
+            val parts = if (shared) uri.pathSegments.drop(1) else uri.pathSegments
             val type = parts.getOrNull(0)?.let { com.alyoushw.watchhub.data.MediaType.fromPath(it) }
             val id = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
             if (parts.size == 2 && type != null && id != null) {

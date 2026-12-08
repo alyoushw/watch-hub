@@ -1368,6 +1368,8 @@ Deno.serve({ port }, (req) => {
   if (req.method === "OPTIONS" && url.pathname.startsWith("/auth/")) return new Response(null, { status: 204, headers: CORS });
   if (url.pathname === "/config.json") return config();
   if (url.pathname === "/.well-known/assetlinks.json") return assetLinks();
+  // A shared title («/t/tv/123»): the app opens it on a phone that has it; a browser lands on the site's page.
+  { const t = url.pathname.match(/^\/t\/(movie|tv)\/(\d+)\/?$/); if (t) return new Response(null, { status: 302, headers: { location: `/#/title/${t[1]}/${t[2]}` } }); }
   // Opened by a phone's camera without the app: the web app's approval page.
   if (url.pathname === "/pair") return Response.redirect(`${url.origin}/#/pair?s=${encodeURIComponent(url.searchParams.get("s") || "")}`, 302);
   if (url.pathname === "/pair/start" && req.method === "POST") return pairStart(req, url);

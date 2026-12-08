@@ -496,7 +496,8 @@ fun android.content.Context.shareTitle(title: String, type: MediaType?, id: Int?
     val link = when {
         id == null || type == null -> null
         type == MediaType.ANIME -> "https://myanimelist.net/anime/$id"
-        else -> "$site/#/title/${type.path}/$id"
+        // «/t/…»: opens in the app on a phone that has it, else the site's page.
+        else -> "$site/t/${type.path}/$id"
     }
     val kind = when (type) {
         MediaType.MOVIE -> "فيلم"

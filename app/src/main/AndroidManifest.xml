@@ -92,6 +92,8 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="watch-hub-ddfg.onrender.com" android:pathPrefix="/pair" />
+                <!-- A shared title page («أنصحك بـ…»): opens the title in the app. -->
+                <data android:scheme="https" android:host="watch-hub-ddfg.onrender.com" android:pathPrefix="/t/" />
             </intent-filter>
         </activity>
         <activity
