@@ -87,7 +87,9 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
             first = false
             runCatching { ScoresApi.matchById(m.leagueSlug, m.id) }.getOrNull()?.let { f0 ->
                 // The clock never runs back within the same half (the list's answer can be ahead of the match summary's).
-                val fresh = if (f0.state == "in" && f0.statusName == m.statusName && f0.clockSec < m.clockSec) f0.copy(clockSec = m.clockSec, clock = m.clock) else f0
+                // A match clock only goes forward: a smaller one (or a missing status) from the summary keeps what is known.
+                val fresh = if (f0.state == "in" && m.state == "in" && f0.clockSec < m.clockSec)
+                    f0.copy(clockSec = m.clockSec, clock = m.clock, statusName = f0.statusName.ifBlank { m.statusName }) else f0
                 m = fresh.copy(home = m.home, away = m.away, homeLogo = fresh.homeLogo ?: m.homeLogo, awayLogo = fresh.awayLogo ?: m.awayLogo) }
         }
     }
