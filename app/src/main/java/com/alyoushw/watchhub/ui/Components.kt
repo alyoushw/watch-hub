@@ -193,6 +193,12 @@ fun daysLabel(days: Long): String = when {
     else -> "بعد $days يوم"
 }
 
+/** Fewer people than this rating a title on TMDB: its average means nothing, so it is not shown. */
+const val MIN_VOTES = 50
+
+/** A card's rating: hidden when only a few people rated it (unknown count, e.g. MyAnimeList, is shown). */
+val SearchResult.shownRating: Double? get() = voteAverage?.takeIf { voteCount == null || voteCount >= MIN_VOTES }
+
 fun ratingLabel(value: Double?): String? =
     value?.takeIf { it > 0 }?.let { "★ " + String.format(Locale.US, "%.1f", it) }
 
@@ -225,7 +231,7 @@ fun PosterCard(item: SearchResult, rank: Int? = null, width: Dp = if (isTv()) 12
     ) {
         Box {
             Poster(item.posterPath, width = width)
-            RatingChip(item.voteAverage, Modifier.align(Alignment.TopEnd).padding(4.dp))
+            RatingChip(item.shownRating, Modifier.align(Alignment.TopEnd).padding(4.dp))
             if (item.type == MediaType.TV) {
                 StatusBadge(item.id, Modifier.align(Alignment.TopStart).padding(4.dp))
             }
@@ -292,7 +298,7 @@ fun BackdropCard(item: SearchResult, width: Dp = if (isTv()) 280.dp else 232.dp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            ratingLabel(item.voteAverage)?.let {
+            ratingLabel(item.shownRating)?.let {
                 Text(it, color = Color.White, style = MaterialTheme.typography.labelMedium)
             }
         }

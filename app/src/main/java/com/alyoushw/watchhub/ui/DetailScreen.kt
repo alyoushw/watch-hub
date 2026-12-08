@@ -715,10 +715,15 @@ private fun Header(info: DetailInfo, extra: @Composable () -> Unit = {}) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    ratingLabel(info.rating)?.let { rating ->
-                        val votes = info.voteCount?.let { " · " + String.format(Locale.US, "%,d", it) + " تقييم" }.orEmpty()
+                    // IMDb's rating; else TMDB's only when enough people rated (one vote of 10 is not a 10/10 show).
+                    var imdb by remember(info.imdbId) { mutableStateOf<com.alyoushw.watchhub.data.ImdbRatings.Rating?>(null) }
+                    LaunchedEffect(info.imdbId) { imdb = info.imdbId?.let { com.alyoushw.watchhub.data.ImdbRatings.of(it) } }
+                    val shown = imdb?.let { Triple(it.value, it.votes, "IMDb") }
+                        ?: info.rating?.takeIf { (info.voteCount ?: 0) >= MIN_VOTES }?.let { Triple(it, info.voteCount ?: 0, null) }
+                    shown?.let { (value, count, from) ->
+                        val votes = count.takeIf { it > 0 }?.let { " · " + String.format(Locale.US, "%,d", it) + " تقييم" }.orEmpty()
                         Text(
-                            "$rating / 10$votes",
+                            "★ " + String.format(Locale.US, "%.1f", value) + " / 10" + (from?.let { " $it" } ?: "") + votes,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.secondary,
                             fontWeight = FontWeight.Bold,
@@ -1146,7 +1151,10 @@ private fun CastRow(cast: List<CastMember>, onOpenPerson: (Int) -> Unit) {
 private fun RatingAndReviews(info: DetailInfo) {
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionTitle("تقييم المشاهدين")
-        val rating = info.rating
+        var imdb by remember(info.imdbId) { mutableStateOf<com.alyoushw.watchhub.data.ImdbRatings.Rating?>(null) }
+        LaunchedEffect(info.imdbId) { imdb = info.imdbId?.let { com.alyoushw.watchhub.data.ImdbRatings.of(it) } }
+        val rating = imdb?.value ?: info.rating?.takeIf { (info.voteCount ?: 0) >= MIN_VOTES }
+        val by = imdb?.let { it.votes to "IMDb" } ?: info.voteCount?.let { it to "TMDB" }
         if (rating == null) {
             Text("ما فيه تقييمات كافية للحين.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
@@ -1159,9 +1167,9 @@ private fun RatingAndReviews(info: DetailInfo) {
                 )
                 Column {
                     Text("من 10", style = MaterialTheme.typography.bodyMedium)
-                    info.voteCount?.let {
+                    by?.let { (n, from) ->
                         Text(
-                            "حسب " + String.format(Locale.US, "%,d", it) + " مشاهد على TMDB",
+                            (if (n > 0) "حسب " + String.format(Locale.US, "%,d", n) + " مشاهد على " else "على ") + from,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -335,7 +335,7 @@ private fun HeroText(
             item.type?.label,
             item.country?.let { c -> countryLabel(c)?.let { "${countryFlag(c).orEmpty()} $it".trim() } },
             item.year,
-            ratingLabel(item.voteAverage),
+            ratingLabel(item.shownRating),
         ).joinToString("  ·  ")
         Text(meta, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
         if (!item.overview.isNullOrBlank() && (isTv() || compact)) {

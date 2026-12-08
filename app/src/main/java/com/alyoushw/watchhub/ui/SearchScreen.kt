@@ -893,7 +893,7 @@ private fun SearchRow(item: SearchResult, onClick: () -> Unit) {
                     item.type?.label,
                     item.country?.let { c -> countryLabel(c)?.let { "${countryFlag(c).orEmpty()} $it".trim() } },
                     item.year,
-                    ratingLabel(item.voteAverage),
+                    ratingLabel(item.shownRating),
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
