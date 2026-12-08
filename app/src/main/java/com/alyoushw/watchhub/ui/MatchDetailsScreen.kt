@@ -76,6 +76,7 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
     // The match itself is read again (every 30 s while on or about to start), so kick-off, the score and the minute move by
     // themselves: a page opened before the start does not stay at «VS 00:00:00».
     var m by remember(m0.id) { mutableStateOf(m0) }
+    var clockAt by remember(m0.id) { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(m0.id) {
         var first = true
         while (true) {
@@ -88,8 +89,11 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
             runCatching { ScoresApi.matchById(m.leagueSlug, m.id) }.getOrNull()?.let { f0 ->
                 // The clock never runs back within the same half (the list's answer can be ahead of the match summary's).
                 // A match clock only goes forward: a smaller one (or a missing status) from the summary keeps what is known.
-                val fresh = if (f0.state == "in" && m.state == "in" && f0.clockSec < m.clockSec)
-                    f0.copy(clockSec = m.clockSec, clock = m.clock, statusName = f0.statusName.ifBlank { m.statusName }) else f0
+                // It runs on from what is known by the time passed (not during the break), so it neither restarts nor stands still.
+                val ran = if ("HALFTIME" in m.statusName) 0.0 else ((System.currentTimeMillis() - clockAt) / 1000).toDouble()
+                val fresh = if (f0.state == "in" && m.state == "in" && f0.clockSec < m.clockSec + ran)
+                    f0.copy(clockSec = m.clockSec + ran, clock = m.clock, statusName = f0.statusName.ifBlank { m.statusName }) else f0
+                clockAt = System.currentTimeMillis()
                 m = fresh.copy(home = m.home, away = m.away, homeLogo = fresh.homeLogo ?: m.homeLogo, awayLogo = fresh.awayLogo ?: m.awayLogo) }
         }
     }
