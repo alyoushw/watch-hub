@@ -2,33 +2,67 @@ package com.alyoushw.watchhub.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
-/** IMDb's rating of a title (by its tt id) from the free imdbapi.dev service; kept for the session. Null when unknown. */
+/**
+ * IMDb's rating of a title (by its tt id), kept for the session. Tried in turn: IMDb's own public data service, the free
+ * imdbapi.dev mirror, then the rating written in IMDb's title page. Null when none answers.
+ */
 object ImdbRatings {
     /** IMDb's score out of 10 with its votes, and Metacritic's critics score out of 100 when known. */
     data class Rating(val value: Double, val votes: Int, val metacritic: Int? = null, val critics: Int = 0)
 
     private val cache = ConcurrentHashMap<String, Rating>()
+    private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
     suspend fun of(imdbId: String): Rating? {
         if (!imdbId.matches(Regex("tt\\d{5,10}"))) return null
         cache[imdbId]?.let { return it }
         return withContext(Dispatchers.IO) {
-            runCatching {
-                Net.streams.newCall(Request.Builder().url("https://api.imdbapi.dev/titles/$imdbId").build()).execute().use { r ->
-                    if (!r.isSuccessful) return@use null
-                    val body = r.body?.string()?.takeIf { it.length < 500_000 } ?: return@use null
-                    val j = JSONObject(body)
-                    val rating = j.optJSONObject("rating") ?: return@use null
-                    val v = rating.optDouble("aggregateRating", 0.0)
-                    val meta = j.optJSONObject("metacritic")
-                    if (v <= 0) null else Rating(v, rating.optInt("voteCount", 0),
-                        meta?.optInt("score", 0)?.takeIf { it in 1..100 }, meta?.optInt("reviewCount", 0) ?: 0)
-                }
-            }.getOrNull()?.also { cache[imdbId] = it }
+            (runCatching { graphql(imdbId) }.getOrNull()
+                ?: runCatching { mirror(imdbId) }.getOrNull()
+                ?: runCatching { page(imdbId) }.getOrNull())
+                ?.also { cache[imdbId] = it }
         }
+    }
+
+    private fun text(req: Request): String? = Net.streams.newCall(req).execute().use { r ->
+        if (!r.isSuccessful) null else r.body?.string()?.takeIf { it.length < 3_000_000 }
+    }
+
+    private fun graphql(id: String): Rating? {
+        val q = JSONObject()
+            .put("query", "query(\$id: ID!) { title(id: \$id) { ratingsSummary { aggregateRating voteCount } metacritic { metascore { score reviewCount } } } }")
+            .put("variables", JSONObject().put("id", id))
+        val body = text(Request.Builder().url("https://caching.graphql.imdb.com/")
+            .header("User-Agent", UA).header("x-imdb-user-country", "US")
+            .post(q.toString().toRequestBody("application/json".toMediaType())).build()) ?: return null
+        val t = JSONObject(body).optJSONObject("data")?.optJSONObject("title") ?: return null
+        val r = t.optJSONObject("ratingsSummary") ?: return null
+        val v = r.optDouble("aggregateRating", 0.0).takeIf { !it.isNaN() && it > 0 } ?: return null
+        val meta = t.optJSONObject("metacritic")?.optJSONObject("metascore")
+        return Rating(v, r.optInt("voteCount", 0), meta?.optInt("score", 0)?.takeIf { it in 1..100 }, meta?.optInt("reviewCount", 0) ?: 0)
+    }
+
+    private fun mirror(id: String): Rating? {
+        val j = JSONObject(text(Request.Builder().url("https://api.imdbapi.dev/titles/$id").build()) ?: return null)
+        val rating = j.optJSONObject("rating") ?: return null
+        val v = rating.optDouble("aggregateRating", 0.0).takeIf { it > 0 } ?: return null
+        val meta = j.optJSONObject("metacritic")
+        return Rating(v, rating.optInt("voteCount", 0), meta?.optInt("score", 0)?.takeIf { it in 1..100 }, meta?.optInt("reviewCount", 0) ?: 0)
+    }
+
+    /** The title page's own description for search engines carries the rating and its votes. */
+    private fun page(id: String): Rating? {
+        val html = text(Request.Builder().url("https://www.imdb.com/title/$id/").header("User-Agent", UA)
+            .header("Accept-Language", "en-US").build()) ?: return null
+        val agg = Regex("\"aggregateRating\"\\s*:\\s*\\{[^}]*\\}").find(html)?.value ?: return null
+        val v = Regex("\"ratingValue\"\\s*:\\s*\"?([0-9.]+)").find(agg)?.groupValues?.get(1)?.toDoubleOrNull()?.takeIf { it > 0 } ?: return null
+        val n = Regex("\"ratingCount\"\\s*:\\s*\"?([0-9]+)").find(agg)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        return Rating(v, n)
     }
 }
