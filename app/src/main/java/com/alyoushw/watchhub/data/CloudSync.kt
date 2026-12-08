@@ -179,7 +179,15 @@ class CloudSync(
                 ?: FirebaseApp.initializeApp(context, options, APP_NAME)
             val a = FirebaseAuth.getInstance(app)
             auth = a
-            db = FirebaseFirestore.getInstance(app)
+            db = FirebaseFirestore.getInstance(app).also { fs ->
+                // Once: drop the queue of saves piled up while the daily write limit was used up
+                // (old positions every 10 s). Must run before anything else uses Firestore.
+                if (!prefs.getBoolean("pending_cleared_1", false)) {
+                    fs.clearPersistence()
+                        .addOnSuccessListener { prefs.edit().putBoolean("pending_cleared_1", true).apply() }
+                        .addOnFailureListener { Log.w(TAG, "clear pending failed", it) }
+                }
+            }
             _state.value = State.SignedOut
             a.addAuthStateListener { onUser(it.currentUser) }
         } catch (e: Exception) {
