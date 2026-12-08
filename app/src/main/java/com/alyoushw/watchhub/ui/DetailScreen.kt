@@ -1296,13 +1296,15 @@ internal suspend fun findAnimeify(container: com.alyoushw.watchhub.AppContainer,
     val key = "$malId|$movie|" + names.joinToString("|")
     animeifyFound[key]?.let { return it }
     val clean = names.filter { it.isNotBlank() }.distinct()
-    val mal = malId ?: clean.firstNotNullOfOrNull { n ->
+    val viaServer = if (malId == null) com.alyoushw.watchhub.data.ImdbRatings.malOf(clean, movie, null) else null
+    val mal = malId ?: viaServer?.first ?: clean.firstNotNullOfOrNull { n ->
         fun norm(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
         runCatching { container.jikan.search(n, movie) }.getOrNull()?.firstOrNull { a ->
             listOfNotNull(a.title, a.titleEnglish, a.titleJapanese).any { norm(it) == norm(n) }
         }
     }?.malId
-    val romaji = if (mal != null && malId == null) runCatching { container.jikan.anime(mal).title }.getOrNull() else null
+    val romaji = viaServer?.second?.takeIf { it.isNotBlank() }
+        ?: if (mal != null && malId == null) runCatching { container.jikan.anime(mal).title }.getOrNull() else null
     val found = (listOfNotNull(romaji) + clean).distinct().firstNotNullOfOrNull { n ->
         runCatching { container.animeify.search(n, movie) }.getOrNull()?.let { hits ->
             hits.firstOrNull { mal != null && it.malId == mal }

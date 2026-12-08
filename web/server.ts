@@ -889,6 +889,78 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+// ---------- title ratings (IMDb, Metacritic) and the anime's MyAnimeList id, asked by the app ----------
+// Looked up here rather than on the phone: the services answer a server reliably. Kept 6 hours per question.
+const metaCache = new Map<string, { at: number; body: unknown }>();
+
+async function imdbRating(id: string, errors: string[]) {
+  const ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+  try {
+    const r = await fetch("https://caching.graphql.imdb.com/", {
+      method: "POST",
+      headers: { "content-type": "application/json", "user-agent": ua, "x-imdb-user-country": "US" },
+      body: JSON.stringify({
+        query: "query($id: ID!) { title(id: $id) { ratingsSummary { aggregateRating voteCount } metacritic { metascore { score reviewCount } } } }",
+        variables: { id },
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const j = await r.json();
+    const t = j?.data?.title;
+    const v = t?.ratingsSummary?.aggregateRating;
+    if (typeof v === "number" && v > 0) {
+      return { value: v, votes: t.ratingsSummary.voteCount ?? 0, metacritic: t.metacritic?.metascore?.score ?? null, critics: t.metacritic?.metascore?.reviewCount ?? 0 };
+    }
+    errors.push(`imdb graphql: HTTP ${r.status} ${JSON.stringify(j?.errors ?? "").slice(0, 160)}`);
+  } catch (e) { errors.push(`imdb graphql: ${e}`); }
+  try {
+    const r = await fetch(`https://api.imdbapi.dev/titles/${id}`, { signal: AbortSignal.timeout(10_000) });
+    const j = await r.json();
+    const v = j?.rating?.aggregateRating;
+    if (typeof v === "number" && v > 0) return { value: v, votes: j.rating.voteCount ?? 0, metacritic: j.metacritic?.score ?? null, critics: j.metacritic?.reviewCount ?? 0 };
+    errors.push(`imdbapi.dev: HTTP ${r.status}`);
+  } catch (e) { errors.push(`imdbapi.dev: ${e}`); }
+  return null;
+}
+
+async function malOf(names: string[], movie: boolean, year: string, errors: string[]) {
+  const norm = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  for (const n of names) {
+    try {
+      const u = `https://api.jikan.moe/v4/anime?limit=8&type=${movie ? "movie" : "tv"}&q=${encodeURIComponent(n)}`;
+      const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
+      if (!r.ok) { errors.push(`jikan: HTTP ${r.status}`); continue; }
+      const list: any[] = (await r.json())?.data ?? [];
+      const all = (a: any) => [a.title, a.title_english, a.title_japanese, ...(a.title_synonyms ?? []), ...((a.titles ?? []).map((t: any) => t.title))].filter(Boolean);
+      const hit = list.find((a) => all(a).some((t: string) => norm(t) === norm(n)))
+        ?? list.find((a) => year && String(a.aired?.prop?.from?.year ?? a.year ?? "") === year);
+      if (hit) return { malId: hit.mal_id, title: hit.title, english: hit.title_english ?? null };
+    } catch (e) { errors.push(`jikan: ${e}`); }
+    await new Promise((res) => setTimeout(res, 400));
+  }
+  return null;
+}
+
+async function metaTitle(url: URL): Promise<Response> {
+  const imdb = (url.searchParams.get("imdb") || "").trim();
+  const names = (url.searchParams.get("q") || "").split("|").map((x) => x.trim()).filter(Boolean).slice(0, 4);
+  const anime = url.searchParams.get("anime") === "1";
+  const movie = url.searchParams.get("movie") === "1";
+  const year = (url.searchParams.get("year") || "").trim();
+  const key = url.search;
+  const hit = metaCache.get(key);
+  if (hit && Date.now() - hit.at < 6 * 3600_000) return json(hit.body);
+  const errors: string[] = [];
+  const [rating, mal] = await Promise.all([
+    /^tt\d{5,10}$/.test(imdb) ? imdbRating(imdb, errors) : Promise.resolve(null),
+    anime && names.length ? malOf(names, movie, year, errors) : Promise.resolve(null),
+  ]);
+  const body = { imdb: rating, mal, errors };
+  if (rating || mal) metaCache.set(key, { at: Date.now(), body });
+  if (metaCache.size > 3000) metaCache.clear();
+  return json(body);
+}
+
 /** Public settings every device (phone, TV, browser) reads to sign in and sync. */
 function config(): Response {
   const projectId = env("FIREBASE_PROJECT_ID");
@@ -1234,6 +1306,7 @@ Deno.serve({ port }, (req) => {
   // For an outside «keep awake» ping: a few bytes, nothing fetched.
   if (url.pathname === "/ping") return new Response("ok", { headers: { "cache-control": "no-store" } });
   if (url.pathname === "/clips/match") return clipsForMatch(url);
+  if (url.pathname === "/meta/title") return metaTitle(url);
   if (url.pathname.startsWith("/fouru/")) return fourU(req, url);
   if (url.pathname === "/proxy") return proxy(req, url);
   if (url.pathname.startsWith("/remux/")) return fail(410, "تحويل الفيديو على السيرفر متوقف. افتحه في VLC.");
