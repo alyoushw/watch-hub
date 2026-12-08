@@ -222,12 +222,36 @@ fun EpisodeScreen(
             }
             src == "anime:animeify" -> {
                 val names = listOfNotNull(details?.originalName, details?.name, entry.title).distinct()
-                val base = names.firstNotNullOfOrNull { n -> runCatching { container.animeify.search(n, false) }.getOrNull()?.firstOrNull() } ?: return null
+                fun norm(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
+                val wanted = names.map(::norm).toSet()
+                // The search's first hit can be another show with a similar name: take the one whose name is the same when there is one.
+                val base = names.firstNotNullOfOrNull { n ->
+                    runCatching { container.animeify.search(n, false) }.getOrNull()?.let { hits ->
+                        hits.firstOrNull { h -> (listOf(h.title) + h.alternativeTitles).any { norm(it) in wanted } } ?: hits.firstOrNull()
+                    }
+                } ?: return null
                 val seasons = runCatching { container.animeify.related(base) }.getOrDefault(listOf(base)).filter { it.type == "SERIES" }
                 val (aSeason, aEp) = if (runIndex >= 0 && inRun != null) (runIndex + 1) to inRun else season to ep.episodeNumber
-                val t = seasons.firstOrNull { it.season == aSeason } ?: seasons.firstOrNull { it.season == season } ?: base.takeIf { aSeason <= 1 } ?: return null
-                val epsA = container.animeify.episodes(t.id)
-                val ae = (epsA.firstOrNull { it.number.toDoubleOrNull()?.toInt() == (if (t.season == aSeason) aEp else ep.episodeNumber) }) ?: return null
+                // Episode number as counted from the show's first episode (some catalogues number every season on).
+                val absolute = if (runIndex >= 0 && inRun != null) runs.take(runIndex).sumOf { it.second.size } + inRun
+                    else ep.episodeNumber
+                fun num(e: com.alyoushw.watchhub.data.AnimeifyEpisode) = e.number.toDoubleOrNull()?.takeIf { it == kotlin.math.floor(it) }?.toInt()
+                // Several entries can carry the same season number (parts): the one that has this episode, never a guess from another season.
+                var pick: Pair<com.alyoushw.watchhub.data.AnimeifyTitle, com.alyoushw.watchhub.data.AnimeifyEpisode>? = null
+                for (t in seasons.filter { it.season == aSeason }.ifEmpty { listOfNotNull(base.takeIf { aSeason <= 1 }) }) {
+                    val epsA = runCatching { container.animeify.episodes(t.id) }.getOrNull().orEmpty()
+                    val first = epsA.firstNotNullOfOrNull(::num) ?: continue
+                    val ae = epsA.firstOrNull { num(it) == aEp }
+                        ?: epsA.firstOrNull { num(it) == absolute }
+                        ?: epsA.firstOrNull { num(it) == first + aEp - 1 }.takeIf { first > 1 }
+                    if (ae != null) { pick = t to ae; break }
+                }
+                if (pick == null) for (t in seasons) {
+                    // No entry for that season: a show whose seasons continue the numbering in one entry.
+                    val ae = runCatching { container.animeify.episodes(t.id) }.getOrNull().orEmpty().firstOrNull { num(it) == absolute && absolute > aEp }
+                    if (ae != null) { pick = t to ae; break }
+                }
+                val (t, ae) = pick ?: return null
                 val ref = com.alyoushw.watchhub.data.AnimeEpisodeRef(t.id, t.malId ?: 0, t.type, t.season, ae.number, "auto",
                     detailType = MediaType.TV.path, detailId = tmdb)
                 WatchEntry(key = "animeify:${t.id}:${ae.number}", kind = WatchEntry.ANIME, itemId = ae.number, title = t.title,

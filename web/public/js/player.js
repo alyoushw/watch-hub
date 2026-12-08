@@ -324,7 +324,7 @@ function playAt(i) {
   ui.prev.hidden = !many || i === 0;
   ui.next.hidden = !many || i === queue.length - 1;
   ui.prev.title = live ? "القناة السابقة" : "الحلقة السابقة";
-  ui.next.title = live ? "القناة الجاية" : "الحلقة الجاية";
+  ui.next.title = live ? "القناة التالية" : "الحلقة التالية";
   ui.quality.hidden = true;
   if (live && many) showBanner(item);
   return playHere(item.urls, item.entry);

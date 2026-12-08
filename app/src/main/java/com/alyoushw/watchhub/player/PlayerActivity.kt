@@ -592,13 +592,19 @@ class PlayerActivity : ComponentActivity() {
                 // In auto, pick the server by the measured speed (or the one already chosen after a downgrade).
                 val effective = if (ref.server == "auto" || ref.server.isBlank()) {
                     if (autoServers.isEmpty() || autoServer == null) {
-                        autoServers = servers.sortedByDescending { qualityRank(it.label) }.map { it.key to it.label }
+                        // OK never in auto (it stalls); only when it is the episode's only server.
+                        autoServers = (servers.filter { it.key != "OKLink" }.ifEmpty { servers })
+                            .sortedByDescending { qualityRank(it.label) }.map { it.key to it.label }
                         val mbps = bandwidth.bitrateEstimate / 1_000_000.0
+                        val hd = autoServers.indexOfFirst { qualityRank(it.second) == 3 }
+                        val sd = autoServers.indexOfFirst { qualityRank(it.second) == 2 }
+                        // HD by default; FHD only on a clearly fast line, SD only on a clearly slow one.
                         autoIndex = when {
                             autoServers.isEmpty() -> 0
-                            mbps <= 0 || mbps >= 4.5 -> 0
-                            mbps >= 2.0 -> minOf(1, autoServers.lastIndex)
-                            else -> autoServers.lastIndex
+                            mbps >= 8.0 -> 0
+                            mbps in 0.01..1.5 && sd >= 0 -> sd
+                            hd >= 0 -> hd
+                            else -> 0
                         }
                         autoServer = autoServers.getOrNull(autoIndex)?.first
                     }
@@ -755,7 +761,7 @@ class PlayerActivity : ComponentActivity() {
         // Pressed in the last minutes: that is where this series' end credits start.
         if (e?.isEpisode == true && e.seriesId != null && player.duration > 0) {
             val remaining = player.duration - player.currentPosition
-            if (remaining < 240_000) marks.setCredits(seriesKey(e), remaining)
+            if (remaining < 240_000) { marks.setCredits(seriesKey(e), remaining); showKey(e)?.let { marks.setCredits(it, remaining) } }
         }
         if (position < queue.lastIndex) playAt(position + 1)
     }
@@ -767,9 +773,13 @@ class PlayerActivity : ComponentActivity() {
     /** Intro skip waiting to be learned: (series, pressed at, landed at, when). */
     private var introPending: IntroLearn? = null
 
-    private data class IntroLearn(val series: String, val start: Long, var end: Long, val at: Long)
+    private data class IntroLearn(val series: String, val start: Long, var end: Long, val at: Long, val show: String? = null)
 
     private fun seriesKey(e: WatchEntry) = "${e.accountId}:${e.seriesId}"
+    /** The same show from any source (IPTV, Animeify…): what was learned on one is used on the others when they have nothing of their own. */
+    private fun showKey(e: WatchEntry) = e.tmdbId?.let { "tmdb:$it" }
+    private fun introOf(e: WatchEntry) = marks.intro(seriesKey(e)) ?: showKey(e)?.let(marks::intro)
+    private fun creditsOf(e: WatchEntry) = marks.credits(seriesKey(e)) ?: showKey(e)?.let(marks::credits)
 
     /** Twice a second: shows / hides the intro and next-episode buttons, counts down. */
     private suspend fun watchMarkers() {
@@ -792,7 +802,7 @@ class PlayerActivity : ComponentActivity() {
             lastPos = pos
 
             // Intro: where this series' intro was learned, else the first four minutes.
-            val learned = marks.intro(key)
+            val learned = introOf(e)
             session.skipIntroLabel = when {
                 introPending != null -> null
                 learned != null && pos in (learned.first - 3_000)..(learned.last - 5_000) -> "تخطي المقدمة"
@@ -804,12 +814,13 @@ class PlayerActivity : ComponentActivity() {
                 if (seeked && pos > p.start && pos - p.start < 600_000) p.end = pos
                 if (System.currentTimeMillis() - p.at > 30_000) {
                     marks.setIntro(p.series, p.start, p.end)
+                    p.show?.let { marks.setIntro(it, p.start, p.end) }
                     introPending = null
                 }
             }
 
             // End credits: learned, else the last ~3.5 % (between 30 s and 2 min).
-            val credits = marks.credits(key) ?: (dur * 0.035).toLong().coerceIn(30_000, 120_000)
+            val credits = creditsOf(e) ?: (dur * 0.035).toLong().coerceIn(30_000, 120_000)
             val remaining = dur - pos
             val next = queue.getOrNull(position + 1)
             if (next != null && dur > 300_000 && remaining in 1..credits && upNextDismissedFor != e.key) {
@@ -829,13 +840,14 @@ class PlayerActivity : ComponentActivity() {
     private fun skipIntro() {
         val e = entry ?: return
         val key = seriesKey(e)
-        val learned = marks.intro(key)
+        val learned = introOf(e)
         val from = player.currentPosition
         val to = learned?.last ?: (from + 85_000)
         player.seekTo(to)
         session.skipIntroLabel = null
         // Watched for 30 s: a seek right after corrects where this series' intro ends.
-        introPending = IntroLearn(key, learned?.first ?: from, to, System.currentTimeMillis())
+        // Where it was pressed is where the intro starts (after any opening scene), so the button waits for it next time.
+        introPending = IntroLearn(key, learned?.first ?: from, to, System.currentTimeMillis(), showKey(e))
     }
 
     // ---------- the same channel in other accounts ----------

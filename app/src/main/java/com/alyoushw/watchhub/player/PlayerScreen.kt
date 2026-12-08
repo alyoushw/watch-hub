@@ -1184,7 +1184,7 @@ private fun Controls(
                     badges.forEach { QualityBadge(it) }
                     Spacer(Modifier.weight(1f))
                     if (hasPrevious) PillButton("⏮ السابقة", small = true, onClick = onPrevious)
-                    if (hasNext) PillButton("الحلقة الجاية ⏭", small = true, onClick = onNext)
+                    if (hasNext) PillButton("الحلقة التالية ⏭", small = true, onClick = onNext)
                     Text(if (duration > 0) "-" + formatTime(duration - position) else "--:--", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
                 }
             }
@@ -1717,7 +1717,7 @@ private fun UpNextCard(next: String, seconds: Int, tvHint: Boolean, modifier: Mo
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("الحلقة الجاية", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text("الحلقة التالية", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(next, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         LinearProgressIndicator(
             progress = { (10 - seconds) / 10f },
