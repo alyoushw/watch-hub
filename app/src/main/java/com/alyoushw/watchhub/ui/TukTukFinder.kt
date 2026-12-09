@@ -23,6 +23,10 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -78,7 +82,7 @@ private data class FoundVideo(val server: String, val stream: KoraNativeStream)
 @SuppressLint("SetJavaScriptEnabled")
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = false, onBack: () -> Unit) {
+fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = false, compact: Boolean = false, onBack: () -> Unit) {
     val context = LocalContext.current
     val probe = remember { StreamProbe() }
     val query = lookup.query
@@ -104,9 +108,22 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = f
     var lockHost by remember { mutableStateOf<String?>(null) }
     var titlePageRef by remember { mutableStateOf<String?>(null) }
 
+    // Compact (from an episode's sheet): a small card over the page while the episode is found, then it plays by itself.
+    // «التفاصيل» opens the full list of servers when nothing played.
+    var details by remember { mutableStateOf(false) }
+    @Composable
+    fun Frame(content: @Composable () -> Unit) {
+        if (!compact) content()
+        else androidx.compose.ui.window.Dialog(
+            onDismissRequest = { if (manual != null) manual = null else if (details) details = false else onBack() },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) { content() }
+    }
     manual?.let { url ->
-        BackHandler { manual = null }
-        KoraScreen(onBack = { manual = null }, homeUrl = url, pageTitle = "TukTuk · ${lookup.title}", detectVideos = true, siteKeyword = "tuktuk")
+        Frame {
+            BackHandler { manual = null }
+            KoraScreen(onBack = { manual = null }, homeUrl = url, pageTitle = "TukTuk · ${lookup.title}", detectVideos = true, siteKeyword = "tuktuk")
+        }
         return
     }
 
@@ -299,11 +316,12 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = f
 
     DisposableEffect(Unit) { onDispose { web?.apply { stopLoading(); destroy() } } }
 
-    Scaffold(topBar = {
+    val topBar: @Composable () -> Unit = {
         TopAppBar(title = { Text("TukTuk · ${lookup.title}", maxLines = 1) }, navigationIcon = {
             IconButton(onClick = onBack, modifier = Modifier.focusFrame()) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع") }
         }, actions = { if (done) TextButton(onClick = { retry++ }, modifier = Modifier.focusFrame()) { Text("إعادة البحث") } })
-    }) { padding ->
+    }
+    Frame {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                     // The hidden browser that does the work (it must be attached to run).
                     androidx.compose.foundation.layout.Box(Modifier.size(1.dp)) {
@@ -363,6 +381,8 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = f
                         }
                     })
                     }
+        if (compact && !details) TukTukCard(lookup.title, status, done, videos.isNotEmpty(), onDetails = { details = true }, onRetry = { retry++ }, onClose = onBack)
+        else Scaffold(topBar = topBar) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -407,6 +427,33 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = f
                 }
             }
         }
+        }
+        }
+    }
+}
+
+/** The compact card: what is happening now, one bar, and the way out (the remote starts on it). */
+@Composable
+private fun TukTukCard(title: String, status: String, done: Boolean, found: Boolean, onDetails: () -> Unit, onRetry: () -> Unit, onClose: () -> Unit) {
+    val first = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(done) { runCatching { first.requestFocus() } }
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.padding(24.dp).widthIn(max = 460.dp).fillMaxWidth()
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("TukTuk · $title", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            Text(status, color = Gold, style = MaterialTheme.typography.bodyMedium)
+            if (!done) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Gold)
+            androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (done && !found) {
+                    OutlinedButton(onClick = onRetry, modifier = Modifier.focusFrame()) { Text("إعادة البحث") }
+                    OutlinedButton(onClick = onDetails, modifier = Modifier.focusFrame()) { Text("التفاصيل") }
+                }
+                Button(onClick = onClose, modifier = Modifier.focusRequester(first).focusFrame()) { Text(if (done) "إغلاق" else "إلغاء") }
+            }
         }
     }
 }

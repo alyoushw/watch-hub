@@ -553,8 +553,9 @@ private fun DetailContent(
     }
     tukFor?.let { q ->
         androidx.activity.compose.BackHandler { tukFor = null }
-        TukTukFinderScreen(SourceLookup(q, info.title, poster = TmdbApi.image(info.backdropPath, "w500"), providerId = "tuktuk"), TUKTUK_HOME, autoPlay = true) { tukFor = null }
-        return
+        // A small card over the page: the episode plays as soon as a server works (like EgyBest).
+        TukTukFinderScreen(SourceLookup(q, info.title, poster = TmdbApi.image(info.backdropPath, "w500"), providerId = "tuktuk"), TUKTUK_HOME,
+            autoPlay = true, compact = true) { tukFor = null }
     }
 
     sheetFor?.let { r -> SeriesEpisodeSheet(info, isAnime, showNames, lastEp, seasonMap, r, { q -> tukFor = q }) { sheetFor = null } }
