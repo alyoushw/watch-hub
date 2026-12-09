@@ -409,7 +409,7 @@ private fun EpisodeSheet(
                     Text(
                         when {
                             seen -> "شاهدتها (اضغط للإلغاء)"
-                            part != null -> "وقفت عند ${clock(part.positionMs)} · اضغط إذا شاهدتها"
+                            part != null -> "وقفت عند ${epClock(part.positionMs)} · اضغط إذا شاهدتها"
                             else -> "ما شاهدتها · اضغط إذا شاهدتها"
                         },
                         fontSize = d.small, color = if (seen) Gold else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -420,7 +420,7 @@ private fun EpisodeSheet(
                         onClick = { onDismiss(); playEntry(context, container, part) },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).focusFrame(),
                         colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
-                    ) { Text("▶  كمّل من ${clock(part.positionMs)}", fontWeight = FontWeight.Bold, fontSize = d.body) }
+                    ) { Text("▶  كمّل من ${epClock(part.positionMs)}", fontWeight = FontWeight.Bold, fontSize = d.body) }
                 }
                 if (subs.isNotEmpty()) {
                     Text("اشتراكاتي", fontSize = d.body, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
@@ -449,7 +449,7 @@ private fun SourceLine(label: String, busy: Boolean, canDownload: Boolean, d: Se
     }
 }
 
-private fun clock(ms: Long): String {
+private fun epClock(ms: Long): String {
     val s = ms / 1000
     return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
 }
