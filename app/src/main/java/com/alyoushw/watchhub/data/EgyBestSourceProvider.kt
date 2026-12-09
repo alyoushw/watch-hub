@@ -26,6 +26,8 @@ class EgyBestSourceProvider : WatchSourceProvider {
      */
     override suspend fun search(query: SourceQuery): List<WatchSource> = withContext(Dispatchers.IO) {
         if (!query.valid) return@withContext emptyList()
+        // The real EgyBest first: its search names each title's TMDB id, so the match is exact and quick.
+        try { coSearch(query)?.let { return@withContext listOf(it) } } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         val titles = aliases(query)
         val names = titles.toMutableList()
         val tv = query.type == MediaType.TV
@@ -69,6 +71,102 @@ class EgyBestSourceProvider : WatchSourceProvider {
         emptyList()
     }
 
+    // ---------------- www.egybest.co.in ----------------
+    // Its pages carry their data as JSON («bootstrapData»): a search lists titles with their TMDB / IMDb ids, an episode's
+    // page lists its videos (embeds on egybestvid.com, whose page holds a plain HLS link). Seasons and episodes as TMDB counts them.
+
+    private fun coId(id: String): Int? = Regex("egyco-(\\d{1,9})").matchEntire(id)?.groupValues?.get(1)?.toIntOrNull()
+
+    private fun coPage(path: String): kotlinx.serialization.json.JsonObject? {
+        val url = (CO_BASE + path).toHttpUrlOrNull()?.takeIf { it.host == CO_HOST } ?: return null
+        val html = SourceHttp.client.newCall(Request.Builder().url(url).header("User-Agent", AGENT).build()).execute().use { response ->
+            if (!response.isSuccessful) throw SourceException("تعذر الوصول إلى EgyBest (${response.code})")
+            val source = response.body?.source() ?: return null
+            if (source.request(4 * 1024 * 1024L + 1)) throw SourceException("صفحة EgyBest أكبر من الحد المسموح")
+            source.readByteArray().toString(Charsets.UTF_8)
+        }
+        val start = html.indexOf("window.bootstrapData").takeIf { it >= 0 } ?: return null
+        val open = html.indexOf('{', start).takeIf { it >= 0 } ?: return null
+        val end = html.indexOf("</script>", open).takeIf { it > 0 } ?: return null
+        val text = html.substring(open, end).trimEnd().trimEnd(';')
+        return (CO_JSON.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject)?.get("loaders") as? kotlinx.serialization.json.JsonObject
+    }
+
+    private fun kotlinx.serialization.json.JsonElement?.str(): String? = (this as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString || it.toString() != "null" }?.content
+    private operator fun kotlinx.serialization.json.JsonElement?.get(key: String): kotlinx.serialization.json.JsonElement? = (this as? kotlinx.serialization.json.JsonObject)?.get(key)
+
+    /** The site's title for this TMDB id (searched by every name at once), or null when the site does not have it. */
+    private suspend fun coTitle(query: SourceQuery): Int? = coroutineScope {
+        val tv = query.type == MediaType.TV
+        val terms = listOfNotNull(query.searchTitle, query.originalTitle, query.arabicTitle).flatMap { t ->
+            listOf(t, t.split(Regex("\\s*[:–-]\\s+|:\\s*")).first().trim())
+        }.map { it.trim() }.filter { it.length >= 2 }.distinctBy { it.lowercase() }.take(5)
+        val results = terms.map { t -> async {
+            try {
+                (coPage("search/" + java.net.URLEncoder.encode(t, "UTF-8").replace("+", "%20"))["searchPage"]["results"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        } }.awaitAll().flatten()
+        val titles = results.filter { it["model_type"].str() == "title" && (it["is_series"].str() == "true") == tv }
+        (titles.firstOrNull { it["tmdb_id"].str()?.toIntOrNull() == query.tmdbId }
+            ?: titles.firstOrNull { !query.imdbId.isNullOrBlank() && it["imdb_id"].str() == query.imdbId })
+            ?.get("id").str()?.toIntOrNull()
+    }
+
+    private suspend fun coSearch(query: SourceQuery): WatchSource? {
+        val id = coTitle(query) ?: return null
+        return coResolve(id, query)
+    }
+
+    /** The videos of this film or episode, as playable links. */
+    private suspend fun coResolve(titleId: Int, query: SourceQuery): WatchSource? {
+        val tv = query.type == MediaType.TV
+        val path = if (tv) "titles/$titleId/x/season/${query.season}/episode/${query.episode}" else "titles/$titleId/x"
+        val page = coPage(path) ?: return null
+        val data = page[if (tv) "episodePage" else "titlePage"] ?: return null
+        val videos = mutableListOf<kotlinx.serialization.json.JsonObject>()
+        fun walk(e: kotlinx.serialization.json.JsonElement?) {
+            when (e) {
+                is kotlinx.serialization.json.JsonObject -> { if (e["model_type"].str() == "video" && e["src"].str() != null) videos += e; e.values.forEach(::walk) }
+                is kotlinx.serialization.json.JsonArray -> e.forEach(::walk)
+                else -> Unit
+            }
+        }
+        walk(data)
+        val mine = videos.filter { v ->
+            (v["category"].str() ?: "full") == "full" &&
+                (!tv || (v["season_num"].str()?.toIntOrNull() == query.season && v["episode_num"].str()?.toIntOrNull() == query.episode))
+        }.distinctBy { it["src"].str() }
+        if (mine.isEmpty()) return null
+        val links = mine.mapNotNull { v -> v["src"].str()?.toHttpUrlOrNull()?.takeIf { it.isHttps }?.let { SourceWebLink(v["name"].str() ?: it.host, it.toString()) } }
+        val variants = coroutineScope {
+            links.take(4).mapIndexed { i, link -> async {
+                try {
+                    val host = link.url.toHttpUrl().host
+                    if (host == VID_HOST) coHls(link.url)?.let { listOf(SourceVariant("egyco-$i", "EgyBest HD", it, SourceTransport.HLS)) }.orEmpty()
+                    else if (host in EMBED_HOSTS) embeds.resolveEmbed(link.url, CO_BASE, link.label, i.toString(), EMBED_HOSTS).filter { probe.compatible(it) }
+                    else emptyList()
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            } }.awaitAll().flatten().distinctBy { it.url }
+        }
+        if (variants.isEmpty() && links.isEmpty()) return null
+        val page0 = "$CO_BASE$path"
+        return WatchSource("egyco-$titleId", "egybest", "EgyBest", query, variants,
+            attribution = "EgyBest · ${query.originalTitle} (${query.year}) · $page0", licenceUrl = page0, webLinks = links)
+    }
+
+    /** egybestvid.com's player page: its HLS link (`sources: [{file:"…master.m3u8…"}]`). */
+    private fun coHls(embed: String): String? {
+        val url = embed.toHttpUrlOrNull()?.takeIf { it.isHttps && it.host == VID_HOST } ?: return null
+        val html = SourceHttp.client.newCall(Request.Builder().url(url).header("User-Agent", AGENT).header("Referer", CO_BASE).build()).execute().use { r ->
+            if (!r.isSuccessful) return null
+            val src = r.body?.source() ?: return null
+            if (src.request(1024 * 1024L + 1)) return null
+            src.readByteArray().toString(Charsets.UTF_8)
+        }
+        val link = Regex("file\\s*:\\s*\"(https://[^\"]+\\.m3u8[^\"]*)\"").find(html)?.groupValues?.get(1) ?: return null
+        return link.toHttpUrlOrNull()?.takeIf { it.isHttps && (it.host == VID_HOST || it.host.endsWith(".$VID_HOST")) }?.toString()
+    }
+
     /** One search page: (link, name) of each result. */
     private fun list(term: String, tv: Boolean): List<Pair<String, String>> {
         val url = BASE.toHttpUrl().newBuilder().addQueryParameter("s", term)
@@ -101,6 +199,7 @@ class EgyBestSourceProvider : WatchSourceProvider {
 
     override suspend fun find(query: SourceQuery, id: String): WatchSource? = withContext(Dispatchers.IO) {
         if (!query.valid) return@withContext null
+        coId(id)?.let { return@withContext coResolve(it, query) }
         val post = Regex("egybest-(\\d{1,10})").matchEntire(id)?.groupValues?.get(1) ?: return@withContext null
         // Our own earlier find: the page was checked then (its name can be the site's own).
         safelyResolve(read("$BASE?p=$post"), query, aliases(query), trusted = true)
@@ -108,6 +207,7 @@ class EgyBestSourceProvider : WatchSourceProvider {
 
     override suspend fun findVariant(query: SourceQuery, id: String, variantId: String): WatchSource? = withContext(Dispatchers.IO) {
         if (!query.valid) return@withContext null
+        coId(id)?.let { t -> return@withContext coResolve(t, query)?.let { src -> src.copy(variants = src.variants.filter { it.id == variantId }.ifEmpty { src.variants }) } }
         val post = Regex("egybest-(\\d{1,10})").matchEntire(id)?.groupValues?.get(1) ?: return@withContext null
         resolve(read("$BASE?p=$post"), query, aliases(query), variantId, trusted = true)
     }
@@ -227,6 +327,10 @@ class EgyBestSourceProvider : WatchSourceProvider {
 
     companion object {
         private const val HOST = "egytbest.live"
+        private const val CO_HOST = "www.egybest.co.in"
+        private const val CO_BASE = "https://www.egybest.co.in/"
+        private const val VID_HOST = "egybestvid.com"
+        private val CO_JSON = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
         private const val BASE = "https://egytbest.live/"
         private const val AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
         private val EMBED_HOSTS = setOf("uqload.vc", "uqload.net", "www.mp4upload.com", "mp4upload.com", "vidspeed.org", "vidmoly.org", "1vid.xyz", "mp4plus.org",
