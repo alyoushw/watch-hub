@@ -29,3 +29,11 @@ Big features
 Update notes (every release)
 
 - Before pushing anything that will be published, rewrite docs/whats-new.md: short Arabic bullet points of what is new in this build, for the owner (no technical jargon). The app shows this file in the "يوجد تحديث جديد" dialog.
+
+Every change, without being reminded (the owner checks each one on a phone, an Android TV with a remote, and a car screen)
+
+- TV remote: every new screen, sheet, dialog and overlay must be fully usable with the D-pad. Focus must start on the main action (FocusRequester), every button must show focusFrame, and a dim background that closes on tap must use pointerInput/detectTapGestures, never clickable (a clickable background takes the remote's focus and nothing can be selected).
+- Light: small images (w300/w500, never original), lists lazy or paged, no heavy work on the main thread, no new big libraries.
+- Old devices: minSdk 26; keep working on Android 8 and 9 (no API above 26 without a version check).
+- No crashes: network and parsing in try/catch (rethrow CancellationException), no `!!` on data from sites or servers.
+- Layout: text and spacing fit a normal phone, then a tablet / car screen / TV (see SeriesDims).

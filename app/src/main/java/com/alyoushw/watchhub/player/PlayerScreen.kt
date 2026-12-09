@@ -1238,7 +1238,7 @@ private fun MenuPanel(
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(menu) { runCatching { firstFocus.requestFocus() } }
 
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onClose)) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier
                 .align(Alignment.CenterEnd)
@@ -1341,7 +1341,7 @@ private fun PicturePanel(
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
     // Light backdrop: the picture behind stays visible while adjusting.
-    Box(Modifier.fillMaxSize().clickable(onClick = onClose)) {
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier
                 .align(Alignment.CenterEnd)
@@ -1482,7 +1482,7 @@ private fun QualityPanel(
         val rate = listOf(f.averageBitrate, f.bitrate, f.peakBitrate).firstOrNull { it > 0 }
         return "${h}p" + (rate?.let { " · " + String.format(Locale.US, "%.1f Mbps", it / 1_000_000f) } ?: "")
     }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onClose)) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier
                 .align(Alignment.CenterEnd)
@@ -1542,7 +1542,7 @@ private fun SectionLabel(text: String) {
 private fun InfoPanel(info: MediaInfo?, onClose: () -> Unit, onReport: () -> Unit = {}) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onClose)) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier
                 .align(Alignment.CenterEnd)
@@ -1746,7 +1746,7 @@ private fun SourcesPanel(title: String, load: suspend () -> List<ChannelSource>,
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(sources) { runCatching { firstFocus.requestFocus() } }
 
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onClose)) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier
                 .align(Alignment.CenterEnd)
