@@ -521,10 +521,12 @@ class PlayerActivity : ComponentActivity() {
             val key = entry?.key
             resolveJob = lifecycleScope.launch {
                 try {
-                    val f = com.alyoushw.watchhub.data.TukTukHttp.find(this@PlayerActivity, tuk.query)
+                    // Directly when the site allows it, else a tiny hidden browser here opens the episode's page.
+                    val f = com.alyoushw.watchhub.data.TukTukHttp.find(this@PlayerActivity, tuk.query,
+                        browser = { url -> TukTukWebReader.read(this@PlayerActivity, url) })
                     if (entry?.key != key) return@launch
                     if (f == null) {
-                        session.sourceMessage = "ما قدرنا نجهّز هالحلقة من توك توك هنا. افتحها من صفحة المسلسل."
+                        session.sourceMessage = "ما لقينا هالحلقة في توك توك."
                         Toast.makeText(this@PlayerActivity, session.sourceMessage, Toast.LENGTH_LONG).show()
                         return@launch
                     }

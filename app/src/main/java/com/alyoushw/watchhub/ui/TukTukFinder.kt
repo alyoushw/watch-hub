@@ -157,6 +157,9 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = f
         if (autoPlay && !autoStarted && videos.isNotEmpty()) {
             autoStarted = true
             val v = videos.first()
+            // Kept for this session: «كمّل» on it later plays at once.
+            com.alyoushw.watchhub.data.TukTukHttp.keep(context, query, com.alyoushw.watchhub.data.SourceVariant("tuktuk", v.server, v.stream.url, v.stream.transport,
+                httpHeaders = v.stream.headers), titlePageRef ?: home)
             val ref = com.alyoushw.watchhub.data.WatchSourceRef("tuktuk", query.tmdbId.toString(), query, "tuktuk", "TukTuk")
             PlayerActivity.start(context, listOf(QueueItem(listOf(v.stream.url), sourceEntry(lookup, ref), mimeType = v.stream.mimeType, httpHeaders = v.stream.headers)), 0)
             onBack()
