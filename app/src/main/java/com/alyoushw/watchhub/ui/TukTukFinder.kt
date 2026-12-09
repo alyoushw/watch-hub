@@ -171,6 +171,22 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = f
             return@LaunchedEffect
         }
         videos.clear(); downloads.clear(); others.clear(); done = false; log.clear()
+        // Quick way first: the site's page read directly with this device's pass (no page drawing). Seconds, not 15.
+        if (retry == 0) try {
+            status = "نجهّز الحلقة من توك توك…"
+            com.alyoushw.watchhub.data.TukTukHttp.find(context, query) { status = it }?.let { f ->
+                val v = f.variant
+                val mime = when (v.transport) {
+                    SourceTransport.HLS -> androidx.media3.common.MimeTypes.APPLICATION_M3U8
+                    SourceTransport.MKV -> androidx.media3.common.MimeTypes.VIDEO_MATROSKA
+                    else -> androidx.media3.common.MimeTypes.VIDEO_MP4
+                }
+                note("direct read ${f.page}")
+                videos += FoundVideo(v.label, KoraNativeStream(v.url, v.transport, mime, v.httpHeaders))
+                status = "جاهز"; done = true
+                return@LaunchedEffect
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { note("direct read error $e") }
         try {
             // 1. Search and pick the matching film / series page.
             status = "نبحث عن «$title» في توك توك…"
@@ -260,6 +276,7 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = f
             // 2. The page only loads its player after a press: press the watch buttons ourselves.
             status = "وصلنا: ${view.title ?: view.url}"
             lockHost = Uri.parse(view.url).host
+            com.alyoushw.watchhub.data.TukTukHttp.remember(context, view.url)
             note("dump " + (js(view, DUMP_SCRIPT) ?: "").take(2500))
             downloads += frameLinks.values.filter { it.download }.distinctBy { it.url }.take(12)
 

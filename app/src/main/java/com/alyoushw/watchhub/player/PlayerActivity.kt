@@ -512,7 +512,38 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun setMedia(startAt: Long) {
-        // TukTuk plays a link already found in the page, so there is nothing to resolve again.
+        // TukTuk plays a link already found in the page; another episode of it (next / previous) is found here.
+        val tuk = entry?.sourceRef?.takeIf { it.providerId == "tuktuk" }
+        if (tuk != null && queue.getOrNull(position)?.urls.isNullOrEmpty()) {
+            resolveJob?.cancel()
+            session.preparingSource = true
+            session.sourceProgress = null
+            val key = entry?.key
+            resolveJob = lifecycleScope.launch {
+                try {
+                    val f = com.alyoushw.watchhub.data.TukTukHttp.find(this@PlayerActivity, tuk.query)
+                    if (entry?.key != key) return@launch
+                    if (f == null) {
+                        session.sourceMessage = "ما قدرنا نجهّز هالحلقة من توك توك هنا. افتحها من صفحة المسلسل."
+                        Toast.makeText(this@PlayerActivity, session.sourceMessage, Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    val mime = when (f.variant.transport) {
+                        com.alyoushw.watchhub.data.SourceTransport.HLS -> androidx.media3.common.MimeTypes.APPLICATION_M3U8
+                        com.alyoushw.watchhub.data.SourceTransport.MKV -> androidx.media3.common.MimeTypes.VIDEO_MATROSKA
+                        else -> androidx.media3.common.MimeTypes.VIDEO_MP4
+                    }
+                    queue = queue.toMutableList().also { it[position] = it[position].copy(urls = listOf(f.variant.url), mimeType = mime, httpHeaders = f.variant.httpHeaders) }
+                    urlIndex = 0
+                    setResolvedMedia(startAt)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) {
+                    session.sourceMessage = "تعذّر تشغيل الحلقة من توك توك"
+                    Toast.makeText(this@PlayerActivity, session.sourceMessage, Toast.LENGTH_LONG).show()
+                } finally { if (isActive) session.preparingSource = false }
+            }
+            return
+        }
         val sourceRef = entry?.sourceRef?.takeIf { it.providerId != "tuktuk" }
         if (sourceRef != null) {
             resolveJob?.cancel()
@@ -722,9 +753,42 @@ class PlayerActivity : ComponentActivity() {
     /**
      * Opened from "تابع المشاهدة" (one episode only): fetch the series so "الحلقة الجاية" works.
      */
+    /**
+     * An episode from a site (TukTuk, EgyBest…): the season's other episodes join the queue, each found on the same
+     * site when it is its turn, so «الحلقة الجاية» and «السابقة» work.
+     */
+    private fun loadSourceQueue(e: WatchEntry) {
+        val ref = e.sourceRef ?: return
+        val q = ref.query
+        if (q.type != com.alyoushw.watchhub.data.MediaType.TV || q.season == null || q.episode == null || queue.size > 1) return
+        lifecycleScope.launch {
+            val numbers = try { container.api.seasonEpisodes(q.tmdbId, q.season).map { it.episodeNumber }.filter { it > 0 }.distinct().sorted() }
+                catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+            if (numbers.size < 2 || entry?.key != e.key) return@launch
+            val current = queue.getOrNull(position) ?: return@launch
+            val items = numbers.map { n ->
+                if (n == q.episode) current else {
+                    val nq = q.copy(episode = n)
+                    QueueItem(emptyList(), e.copy(
+                        key = "source:${nq.type.path}:${nq.tmdbId}:${nq.season ?: 0}:$n", itemId = "$n",
+                        subtitle = "الموسم ${nq.season} · الحلقة $n", sourceRef = ref.copy(query = nq),
+                        positionMs = 0, durationMs = 0,
+                    ))
+                }
+            }
+            val at = numbers.indexOf(q.episode)
+            if (at >= 0 && entry?.key == e.key) {
+                queue = items
+                position = at
+                session.hasPrevious = at > 0
+                session.hasNext = at < items.lastIndex
+            }
+        }
+    }
+
     private fun loadSeriesQueue() {
         val e = entry ?: return
-        if (e.sourceRef != null) return
+        if (e.sourceRef != null) { loadSourceQueue(e); return }
         e.animeRef?.let { ref ->
             if (queue.size > 1) return
             lifecycleScope.launch {
