@@ -536,13 +536,22 @@ private fun DetailContent(
     val showNames = rememberShowNames(info, isAnime)
     val lastEp = remember(entries, showNames) { if (series) lastOf(entries, info, showNames) else null }
     var sheetFor by remember(info.id) { mutableStateOf<EpisodeReq?>(null) }
+    val seasonMap = rememberSeasonMap(info)
+    // Opened from a Continue Watching card: that episode's sheet at once (once the seasons are counted).
+    val pending by container.pendingSheet.collectAsStateWithLifecycle()
+    LaunchedEffect(pending, seasonMap.ready, entries.isNotEmpty()) {
+        val k = pending ?: return@LaunchedEffect
+        if (!series || !seasonMap.ready) return@LaunchedEffect
+        container.pendingSheet.value = null
+        entries.firstOrNull { it.key == k }?.let { e -> nextReq(e, seasonMap)?.let { sheetFor = it } }
+    }
     tukFor?.let { q ->
         androidx.activity.compose.BackHandler { tukFor = null }
         TukTukFinderScreen(SourceLookup(q, info.title, poster = TmdbApi.image(info.backdropPath, "w500"), providerId = "tuktuk"), TUKTUK_HOME, autoPlay = true) { tukFor = null }
         return
     }
 
-    sheetFor?.let { r -> SeriesEpisodeSheet(info, isAnime, showNames, lastEp, r, { q -> tukFor = q }) { sheetFor = null } }
+    sheetFor?.let { r -> SeriesEpisodeSheet(info, isAnime, showNames, lastEp, seasonMap, r, { q -> tukFor = q }) { sheetFor = null } }
     LazyColumn(
         modifier = Modifier.tvScrollAssist(listState),
         state = listState,
@@ -551,7 +560,7 @@ private fun DetailContent(
     ) {
         if (series) {
             item(key = "hero") {
-                SeriesHero(info, saved != null, lastEp,
+                SeriesHero(info, saved != null, lastEp, seasonMap,
                     onToggleSaved = { if (saved == null) onAdd() else scope.launch { container.store.removeWatch(saved.key) } },
                     onResume = { sheetFor = it },
                     onEpisodes = { scope.launch { listState.animateScrollToItem(if (isAnime) 4 else 5) } })
@@ -582,7 +591,7 @@ private fun DetailContent(
                     ExtraSourcesButton(info, isAnime, onOpenSources, filled = false)
                 }
             }
-            item(key = "episodes") { SeriesEpisodes(info, isAnime, showNames, lastEp, sheetFor, { sheetFor = it }) { q -> tukFor = q } }
+            item(key = "episodes") { SeriesEpisodes(info, isAnime, showNames, lastEp, seasonMap) { sheetFor = it } }
         }
         if (!series) item {
             Header(info) {

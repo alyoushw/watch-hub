@@ -33,6 +33,8 @@ class AppContainer(context: Context) {
     val watchNextRequest = kotlinx.coroutines.flow.MutableStateFlow<Pair<MediaType, Int>?>(null)
     /** An episode page asked for from anywhere (the downloads page): the key of its watch entry. */
     val openEpisode = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    /** A Continue Watching card of a series: its page opens with this entry's episode sheet (the entry's key). */
+    val pendingSheet = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     /** A genre tapped on an anime page: the anime tab opens filtered by it (a Genres key). */
     val animeGenreRequest = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     // Saudi Arabia always: the region choice was removed from Settings.

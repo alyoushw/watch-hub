@@ -81,6 +81,7 @@ private fun NavHostController.switchTab(route: String) = navigate(route) {
 @Composable
 fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
     val container = appContainer()
+    val continueScope = androidx.compose.runtime.rememberCoroutineScope()
     val watchNextRequest by container.watchNextRequest.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(watchNextRequest) {
         watchNextRequest?.let { (type, id) ->
@@ -198,7 +199,7 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                     onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
                     onOpenAnime = { lookup -> nav.navigate(lookup.route()) },
                     onLiveChange = { homeLive = it },
-                    onOpenEpisode = { e -> nav.navigate("episode/" + Uri.encode(e.key)) },
+                    onOpenEpisode = { e -> openContinue(continueScope, container, nav, e) },
                     onSeeAll = { section ->
                         val source = section.source
                         if (source != null) {

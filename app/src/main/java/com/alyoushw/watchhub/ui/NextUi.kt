@@ -616,6 +616,7 @@ class NextHomeViewModel(private val container: AppContainer) : ViewModel() {
 
 @Composable
 private fun NextHome(nav: NavHostController) {
+    val continueScope = androidx.compose.runtime.rememberCoroutineScope()
     val container = appContainer()
     val vm: NextHomeViewModel = viewModel { NextHomeViewModel(container) }
     LaunchedEffect(Unit) { vm.load() }
@@ -639,7 +640,7 @@ private fun NextHome(nav: NavHostController) {
                 onOpenTitle = { t, i -> nav.openDetail(t, i) },
                 onOpenLive = { nav.navigate("live") },
                 onOpenAnime = { nav.navigate(it.animeLookup().route()) },
-                onOpenEpisode = { e -> nav.navigate("episode/" + Uri.encode(e.key)) },
+                onOpenEpisode = { e -> openContinue(continueScope, container, nav, e) },
             )
         }
         item(key = "matches") { MatchesStrip(nav) }
