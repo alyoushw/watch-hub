@@ -788,6 +788,8 @@ class CloudSync(
             }
             // The first meeting gets at most 20 seconds: after that the live link starts anyway, so a slow
             // or stuck first sync never leaves this device without instant updates from the others.
+            // Once per account on this device: the whole history again (account switches before this fix left it empty here).
+            if (!prefs.getBoolean("hist_refetch_1_$uid", false)) prefs.edit().remove("hist_since_$uid").putBoolean("hist_refetch_1_$uid", true).commit()
             if (withTimeoutOrNull(20_000) { firstSync(base) } == null) Log.w(TAG, "first sync slow: live link started anyway")
             if (this@CloudSync.uid != uid) return@launch
             // 2) From now on, every change from another device arrives within a second or so.
