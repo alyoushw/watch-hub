@@ -393,14 +393,23 @@ class WatchHistory(context: Context) {
     fun continueList(): List<WatchEntry> {
         val hidden = _continueHidden.value
         val seen = mutableSetOf<String>()
-        // Both the TMDB id and the name: an Animeify episode (no TMDB id) and the same show from an IPTV account make one card.
+        val seenNames = mutableListOf<String>()
+        // One name inside the other, as whole words: «nia liston» (IPTV) and «kyouran reijou nia liston» (Animeify) are one show.
+        fun sameShow(a: String, b: String): Boolean {
+            if (a == b) return true
+            val (short, long) = if (a.length <= b.length) a to b else b to a
+            return short.length >= 6 && " $long ".contains(" $short ")
+        }
+        // The TMDB id and the name: an Animeify episode (no TMDB id) and the same show from an IPTV account make one card.
         fun firstOfGroup(e: WatchEntry): Boolean {
             val base = if (e.isEpisode) "tv" else "movie"
             val tmdb = e.tmdbId ?: e.sourceRef?.query?.tmdbId ?: e.animeRef?.takeIf { it.detailType == base }?.detailId
-            val keys = listOfNotNull(tmdb?.let { "$base:$it" },
-                XtreamApi.normalizeTitle(e.title).takeIf { it.isNotBlank() }?.let { "$base:$it" }).ifEmpty { listOf(e.key) }
-            val fresh = keys.none { it in seen }
+            val name = XtreamApi.normalizeTitle(e.title).lowercase().replace(Regex("\\s+"), " ").trim()
+            val keys = listOfNotNull(tmdb?.let { "$base:$it" }, name.takeIf { it.isNotBlank() }?.let { "$base:$it" }).ifEmpty { listOf(e.key) }
+            val named = name.isNotBlank() && seenNames.any { it.startsWith("$base:") && sameShow(it.removePrefix("$base:"), name) }
+            val fresh = keys.none { it in seen } && !named
             seen.addAll(keys)
+            if (name.isNotBlank()) seenNames += "$base:$name"
             return fresh
         }
         return _entries.value.filter { e ->
