@@ -39,6 +39,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
@@ -1365,7 +1367,8 @@ private fun MenuPanel(
                         if (onMoreAudio != null) item { MenuRow("ما لقيت كل الأصوات؟ اعرض أصوات القناة كلها", selected = false, onClick = onMoreAudio) }
                         if (options.size <= 1 && onMoreAudio == null) item { Hint("هذا الملف فيه صوت واحد بس") }
                         item { SectionLabel("خيارات") }
-                        item { MenuRow(if (boost) "🔊  تحسين الصوت: شغّال  ›" else "🔈  تحسين الصوت: طافي  ›", selected = boost, modifier = if (options.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier, onClick = onBoost) }
+                        item { MenuRow("تحسين الصوت", selected = boost, icon = if (boost) PlayerIcons.Volume else PlayerIcons.VolumeLow, about = if (boost) "شغّال" else "طافي",
+                            trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Color.White.copy(alpha = 0.6f)) }, modifier = if (options.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier, onClick = onBoost) }
                         item { MenuRow("ما فيه صوت؟ استخدم قارئ الصوت الداخلي", selected = softwareAudio, onClick = onSoftwareAudio) }
                     }
                 }
@@ -1591,8 +1594,18 @@ private fun QualityPanel(
     }
 }
 
-private val SoundModes = listOf("بدون وضع" to "", "🔉  الأصوات الهادئة" to "يرفع الصوت كله بقوة", "🎬  سينما" to "باس أعمق وصوت أعرض",
-    "🗣️  حوار" to "الكلام أوضح فوق الموسيقى", "🌙  ليلي" to "يرفع الهادي ويخفّض العالي", "🎵  موسيقى" to "متوازن للأغاني")
+private val SoundModes = listOf("بدون وضع" to "باس وتكبير بس، من الخيارات تحت", "الأصوات الهادئة" to "يرفع الصوت كله بقوة", "سينما" to "باس أعمق وصوت أعرض",
+    "حوار" to "الكلام أوضح فوق الموسيقى", "ليلي" to "يرفع الهادي ويخفّض العالي", "موسيقى" to "متوازن للأغاني")
+private val SoundModeIcons get() = listOf(PlayerIcons.VolumeLow, PlayerIcons.Volume, PlayerIcons.Movie, PlayerIcons.Voice, PlayerIcons.Sleep, PlayerIcons.Audio)
+
+/** A small on/off switch drawn in the player's colours (the whole row is what the remote presses). */
+@Composable
+private fun SoundSwitch(on: Boolean) {
+    Box(Modifier.size(width = 44.dp, height = 24.dp).clip(RoundedCornerShape(12.dp)).background(if (on) Gold else Color.White.copy(alpha = 0.25f)).padding(3.dp),
+        contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) {
+        Box(Modifier.size(18.dp).clip(CircleShape).background(if (on) Color(0xFF1C1206) else Color.White))
+    }
+}
 private val SoundBass = listOf("إيقاف", "خفيف", "متوسط", "قوي")
 private val SoundGains = listOf(100, 130, 160, 200, 280)
 
@@ -1606,7 +1619,7 @@ private fun SoundPanel(
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
     fun summary(m: Int = mode, b: Int = bass, g: Int = gain) =
-        listOfNotNull(SoundModes[m].first.trim().takeIf { m != 0 }, "باس ${SoundBass[b]}".takeIf { b != 0 }, "$g%".takeIf { g != 100 })
+        listOfNotNull(SoundModes[m].first.takeIf { m != 0 }, "باس ${SoundBass[b]}".takeIf { b != 0 }, "$g%".takeIf { g != 100 })
             .joinToString(" · ").ifBlank { "الصوت عادي" }.let { "تحسين الصوت شغّال: $it" }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
@@ -1617,24 +1630,26 @@ private fun SoundPanel(
             LazyColumn(contentPadding = PaddingValues(vertical = 6.dp)) {
                 // The switch comes first, and the remote starts on it: one press back to the plain sound, one more to bring my choices back.
                 item {
-                    MenuRow(if (on) "✓  تحسين الصوت شغّال — اضغط لإيقافه" else "تحسين الصوت طافي (الصوت الأصلي) — اضغط لتشغيله", selected = on,
-                        modifier = Modifier.focusRequester(firstFocus)) {
-                        onToggle(); flash(if (on) "🔈 الصوت الأصلي بدون تحسين" else "🔊 تحسين الصوت شغّال")
+                    MenuRow(if (on) "شغّال" else "طافي", selected = on, modifier = Modifier.focusRequester(firstFocus),
+                        icon = if (on) PlayerIcons.Volume else PlayerIcons.VolumeLow,
+                        about = if (on) summary().removePrefix("تحسين الصوت شغّال: ") else "الصوت الأصلي بدون أي تحسين",
+                        trailing = { SoundSwitch(on) }) {
+                        onToggle(); flash(if (on) "الصوت الأصلي بدون تحسين" else "تحسين الصوت شغّال")
                     }
                 }
-                item { MenuRow("‹  رجوع للأصوات", selected = false, onClick = onBack) }
+                item { MenuRow("رجوع للأصوات", selected = false, icon = Icons.AutoMirrored.Filled.ArrowBack, onClick = onBack) }
                 item { SectionLabel("الوضع") }
                 items(SoundModes.size) { i ->
                     val (name, about) = SoundModes[i]
-                    MenuRow(if (about.isEmpty()) name else "$name — $about", selected = on && i == mode) { onMode(i); flash("🔊 " + summary(m = i)) }
+                    MenuRow(name, selected = on && i == mode, icon = SoundModeIcons[i], about = about) { onMode(i); flash(summary(m = i)) }
                 }
                 item { SectionLabel("الباس") }
-                items(SoundBass.size) { i -> MenuRow(SoundBass[i], selected = on && i == bass) { onBass(i); flash("🔊 " + summary(b = i)) } }
+                items(SoundBass.size) { i -> MenuRow(SoundBass[i], selected = on && i == bass) { onBass(i); flash(summary(b = i)) } }
                 item { SectionLabel("تكبير الصوت") }
-                items(SoundGains) { g -> MenuRow(if (g == 100) "عادي (100%)" else "$g%", selected = on && g == gain) { onGain(g); flash("🔊 " + summary(g = g)) } }
+                items(SoundGains) { g -> MenuRow(if (g == 100) "عادي (100%)" else "$g%", selected = on && g == gain) { onGain(g); flash(summary(g = g)) } }
                 item { SectionLabel("ثبات الصوت") }
                 if (android.os.Build.VERSION.SDK_INT >= 28) item {
-                    MenuRow("صوت ثابت بين الحلقات والمصادر", selected = on && even) { onEven(); flash(if (!even) "🔊 صوت ثابت شغّال" else "🔊 صوت ثابت طافي") }
+                    MenuRow("صوت ثابت بين الحلقات والمصادر", selected = on && even) { onEven(); flash(if (!even) "صوت ثابت شغّال" else "صوت ثابت طافي") }
                 } else item { Hint("يحتاج أندرويد 9 أو أحدث") }
                 item { Hint("اختيارك يتحفظ ويشتغل على كل المسلسلات والأفلام والقنوات.") }
             }
@@ -1693,7 +1708,10 @@ private fun Hint(text: String) {
 }
 
 @Composable
-private fun MenuRow(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun MenuRow(
+    text: String, selected: Boolean, modifier: Modifier = Modifier,
+    icon: ImageVector? = null, about: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     Row(
         modifier
@@ -1706,8 +1724,18 @@ private fun MenuRow(text: String, selected: Boolean, modifier: Modifier = Modifi
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, color = if (selected) Gold else Color.White, fontSize = 16.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
-        if (selected) Text("✓", color = Gold, fontWeight = FontWeight.Bold)
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = if (selected) Gold else Color.White.copy(alpha = 0.8f), modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(14.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(text, color = if (selected) Gold else Color.White, fontSize = 16.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+            if (about != null) Text(about, color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        when {
+            trailing != null -> trailing()
+            selected -> Icon(Icons.Filled.Check, contentDescription = null, tint = Gold, modifier = Modifier.size(20.dp))
+        }
     }
 }
 
@@ -1914,6 +1942,9 @@ object PlayerIcons {
     val Aspect = icon("Aspect", "M19 12h-2v3h-3v2h5v-5zM7 9h3V7H5v5h2V9zm14-6H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16.01H3V4.99h18v14.02z")
     val Speed = icon("Speed", "M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z")
     val Brightness = icon("Brightness", "M20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12 20 8.69zM12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6 6 2.69 6 6-2.69 6-6 6zm0-10c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4z")
+    val VolumeLow = icon("VolumeLow", "M18.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z")
+    val Movie = icon("Movie", "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z")
+    val Voice = icon("Voice", "M9 13c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4zm7.76-9.64l-1.68 1.69c.84 1.18.84 2.71 0 3.89l1.68 1.69c2.02-2.02 2.02-5.07 0-7.27zM20.07 2l-1.63 1.63c2.77 3.02 2.77 7.56 0 10.74L20.07 16c3.9-3.89 3.91-9.95 0-14z")
     val Volume = icon("Volume", "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z")
     val Lock = Icons.Filled.Lock
     val Quality = icon("Quality", "M19 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-8 12H9.5v-2h-2v2H6V9h1.5v2.5h2V9H11v6zm7-1c0 .55-.45 1-1 1h-.75v1.5h-1.5V15H14c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v4zm-3.5-.5h2v-3h-2v3z")
