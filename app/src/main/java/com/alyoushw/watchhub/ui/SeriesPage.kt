@@ -19,6 +19,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -625,12 +628,17 @@ private fun EpisodeSheet(
         else android.widget.Toast.makeText(context, "اختر المصدر واضغط ⬇", android.widget.Toast.LENGTH_SHORT).show()
     }
 
+    // TV: the remote starts on the main button (the dim background must never hold the focus).
+    val firstFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(120); runCatching { firstFocus.requestFocus() } }
+    fun Modifier.first(on: Boolean) = if (on) this.focusRequester(firstFocus) else this
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().clickable(onClick = onDismiss), contentAlignment = if (d.tv || d.wide) Alignment.Center else Alignment.BottomCenter) {
+        // A tap outside closes it (a touch only: nothing here a remote can land on).
+        Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onDismiss() } }, contentAlignment = if (d.tv || d.wide) Alignment.Center else Alignment.BottomCenter) {
             Column(
                 Modifier.widthIn(max = 640.dp).fillMaxWidth().heightIn(max = (d.screenH * 0.92f).dp)
                     .clip(if (d.tv || d.wide) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow).clickable(enabled = false) {}
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow).pointerInput(Unit) { detectTapGestures { } }
                     .verticalScroll(rememberScrollState()).padding(horizontal = d.side, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -647,7 +655,7 @@ private fun EpisodeSheet(
                     fontSize = d.small, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ep.overview?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = d.body, lineHeight = d.body * 1.6f) }
                 Row(
-                    Modifier.focusFrame().clip(RoundedCornerShape(50)).clickable { markWatched(!seen) }.padding(vertical = 6.dp, horizontal = 4.dp),
+                    Modifier.first(part == null && pref == null).focusFrame().clip(RoundedCornerShape(50)).clickable { markWatched(!seen) }.padding(vertical = 6.dp, horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(Modifier.size(26.dp).clip(CircleShape).then(if (seen) Modifier.background(Gold) else Modifier.border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape)),
@@ -664,7 +672,7 @@ private fun EpisodeSheet(
                 if (part != null) {
                     Button(
                         onClick = { onDismiss(); playEntry(context, container, part) },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).focusFrame(),
+                        modifier = Modifier.first(true).fillMaxWidth().heightIn(min = 52.dp).focusFrame(),
                         colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
                     ) { Text("▶  كمّل من ${epClock(part.positionMs)}", fontWeight = FontWeight.Bold, fontSize = d.body) }
                 }
@@ -672,7 +680,7 @@ private fun EpisodeSheet(
                 if (part == null && pref != null) {
                     Button(
                         onClick = { go(pref.first, pref.second, false) }, enabled = busy == null,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).focusFrame(),
+                        modifier = Modifier.first(true).fillMaxWidth().heightIn(min = 52.dp).focusFrame(),
                         colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
                     ) {
                         if (busy == pref.first) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF1C1206))
