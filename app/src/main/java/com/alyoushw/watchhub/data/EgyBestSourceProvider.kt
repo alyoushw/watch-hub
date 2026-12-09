@@ -99,8 +99,9 @@ class EgyBestSourceProvider : WatchSourceProvider {
     private suspend fun coTitle(query: SourceQuery): Int? = coroutineScope {
         val tv = query.type == MediaType.TV
         val terms = listOfNotNull(query.searchTitle, query.originalTitle, query.arabicTitle).flatMap { t ->
-            listOf(t, t.split(Regex("\\s*[:–-]\\s+|:\\s*")).first().trim())
-        }.map { it.trim() }.filter { it.length >= 2 }.distinctBy { it.lowercase() }.take(5)
+            val plain = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
+            listOf(t, plain, t.split(Regex("\\s*[:–-]\\s+|:\\s*")).first().trim())
+        }.map { it.trim() }.filter { it.length >= 2 }.distinctBy { it.lowercase() }.take(6)
         val results = terms.map { t -> async {
             try {
                 (coPage("search/" + java.net.URLEncoder.encode(t, "UTF-8").replace("+", "%20"))["searchPage"]["results"] as? kotlinx.serialization.json.JsonArray).orEmpty()

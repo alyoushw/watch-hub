@@ -458,6 +458,8 @@ class PlayerActivity : ComponentActivity() {
         session.title = e.title
         session.subtitle = e.subtitle
         session.live = e.isLive
+        session.source = if (!e.isLive) null else (container.settings.xtreamAccount(e.accountId)
+            ?: com.alyoushw.watchhub.data.FourU.account.takeIf { it.id == e.accountId })?.label?.takeIf { it.isNotBlank() }
         session.moreAudio = if (e.isLive) ::showAllLiveAudio else null
         session.number = item.number
         session.hasPrevious = i > 0

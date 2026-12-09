@@ -139,6 +139,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.okhttp)
+    // Encrypted address lookup for film sites some providers hide (17 KB).
+    implementation(libs.okhttp.doh)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.coil.compose)

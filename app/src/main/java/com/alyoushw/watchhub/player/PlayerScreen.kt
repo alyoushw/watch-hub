@@ -172,7 +172,7 @@ fun PlayerScreen(
     /** «تحميل»: saves the episode or movie being played (none for live channels). */
     onDownload: (() -> Unit)? = null,
 ) {
-    val title = session.title
+    val title = session.title + session.source?.let { "  ·  $it" }.orEmpty()
     val subtitle = session.subtitle
     val live = session.live
     val context = LocalContext.current

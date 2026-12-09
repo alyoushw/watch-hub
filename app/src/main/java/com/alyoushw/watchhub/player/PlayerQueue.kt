@@ -48,6 +48,8 @@ data class ChannelSource(val label: String, val account: String, val item: Queue
 class PlayerSession {
     var title by mutableStateOf("")
     var subtitle by mutableStateOf<String?>(null)
+    /** For channels: which IPTV account it plays from ("Strong", "Vulture"…), shown after the name. */
+    var source by mutableStateOf<String?>(null)
     var live by mutableStateOf(false)
     var number by mutableStateOf<Int?>(null)
     var hasPrevious by mutableStateOf(false)

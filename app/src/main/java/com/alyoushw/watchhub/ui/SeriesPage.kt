@@ -314,7 +314,10 @@ internal fun belongsTo(e: WatchEntry, info: DetailInfo, names: Set<String>): Boo
     if (!e.isEpisode) return false
     if (e.tmdbId == info.id || e.sourceRef?.query?.tmdbId == info.id || (e.animeRef?.detailType == MediaType.TV.path && e.animeRef.detailId == info.id)) return true
     val t = norm(e.title)
-    return t.isNotEmpty() && names.any { n -> t == n || (n.length >= 6 && t.startsWith(n)) }
+    // One name inside the other: «nia liston» (an IPTV folder) is «kyouran reijou nia liston» (TMDB / Animeify).
+    return t.isNotEmpty() && names.any { n ->
+        t == n || (n.length >= 6 && t.startsWith(n)) || (minOf(n.length, t.length) >= 8 && (t.contains(n) || n.contains(t)))
+    }
 }
 
 /** The last episode of this show I played, from any source (the «كمّل» button), or null. */

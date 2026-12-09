@@ -234,7 +234,7 @@ class StreamProbe(private val http: OkHttpClient = SourceHttp.client, private va
 }
 
 internal object SourceHttp {
-    val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
+    val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).dns(SafeDns).build()
     fun read(http: OkHttpClient, url: String, limit: Int): String = bytes(http, url, limit).toString(Charsets.UTF_8)
     fun bytes(http: OkHttpClient, url: String, limit: Int): ByteArray = http.newCall(Request.Builder().url(url).build()).execute().use { res ->
         if (!res.isSuccessful) throw SourceException("المصدر أعاد HTTP ${res.code}")

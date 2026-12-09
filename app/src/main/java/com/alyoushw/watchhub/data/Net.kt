@@ -19,6 +19,7 @@ object Net {
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .dns(SafeDns)
         .build()
 
     private val _changes = MutableStateFlow(0)
