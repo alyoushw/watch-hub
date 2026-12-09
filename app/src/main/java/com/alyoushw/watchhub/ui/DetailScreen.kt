@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -72,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -526,6 +528,16 @@ private fun DetailContent(
     val subscribedKeys = data.subscriptions.mapNotNull { it.serviceKey }.toSet()
     val onWatch: (StreamingService) -> Unit = { service -> context.watchOn(service, links?.get(service), info.searchTitle) }
     val isAnime = 16 in info.genreIds && (info.originalLanguage == "ja" || "JP" in info.countries)
+    // A series gets the new page (big picture, episodes with their sheet); a film keeps the classic one.
+    val series = info.type == MediaType.TV
+    val dims = rememberSeriesDims()
+    val entries by container.history.entries.collectAsStateWithLifecycle()
+    var tukFor by remember(info.id) { mutableStateOf<com.alyoushw.watchhub.data.SourceQuery?>(null) }
+    tukFor?.let { q ->
+        androidx.activity.compose.BackHandler { tukFor = null }
+        TukTukFinderScreen(SourceLookup(q, info.title, poster = TmdbApi.image(info.backdropPath, "w500"), providerId = "tuktuk"), TUKTUK_HOME, autoPlay = true) { tukFor = null }
+        return
+    }
 
     LazyColumn(
         modifier = Modifier.tvScrollAssist(listState),
@@ -533,7 +545,42 @@ private fun DetailContent(
         contentPadding = PaddingValues(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        item {
+        if (series) {
+            item(key = "hero") {
+                SeriesHero(info, saved != null, resumeOf(entries, info),
+                    onToggleSaved = { if (saved == null) onAdd() else scope.launch { container.store.removeWatch(saved.key) } },
+                    onResume = { playEntry(context, container, it) },
+                    onEpisodes = { scope.launch { listState.animateScrollToItem(if (isAnime) 4 else 5) } })
+            }
+            item(key = "story") { SeriesColumn(dims) { Story(info, pad = 0.dp) } }
+            item(key = "where") {
+                SeriesColumn(dims) {
+                    SeriesSection("وين تشاهده", dims)
+                    Text("اشتراكاتي", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
+                    XtreamWatchButton(
+                        isSeries = true, tmdbId = info.id,
+                        titles = listOf(info.title, info.searchTitle).filter { it.isNotBlank() }.distinct(),
+                        year = info.year, onOpenSeries = onOpenXtreamSeries,
+                    )
+                }
+            }
+            if (!isAnime) item(key = "services") { WatchButtons(info, links, subscribedKeys, onWatch) }
+            item(key = "extras") {
+                SeriesColumn(dims) {
+                    Text("مصادر إضافية", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
+                    if (isAnime) {
+                        AnimeifyWatchButton(AnimeLookup(info.title, info.searchTitle, false,
+                            info.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }, info.type, info.id,
+                            overview = info.overview, overviewIsEnglish = info.overviewIsEnglish,
+                            backdrop = info.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }), onOpenAnime, Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    ExtraSourcesButton(info, isAnime, onOpenSources, filled = false)
+                }
+            }
+            item(key = "episodes") { SeriesEpisodes(info, isAnime) { q -> tukFor = q } }
+        }
+        if (!series) item {
             Header(info) {
                 // Same «watch in my accounts» check for every title, anime included.
                 XtreamWatchButton(
@@ -547,32 +594,12 @@ private fun DetailContent(
         }
 
         // One clean «مشاهدة» button: the sources (4U, TukTuk, Moviz, TopCinema, EgyBest, LodyNet) live in its picker, not on the page.
-        if (!isAnime) {
+        if (!isAnime && !series) {
             item { WatchButtons(info, links, subscribedKeys, onWatch) }
         }
-        item { Column(Modifier.padding(horizontal = 16.dp)) {
-            var picker by rememberSaveable(info.id) { mutableStateOf(false) }
-            Button(
-                onClick = { picker = true }, modifier = Modifier.fillMaxWidth().height(48.dp).focusFrame(),
-                colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
-            ) { Icon(Icons.Filled.PlayArrow, contentDescription = null); Text("  مصادر إضافية", fontWeight = FontWeight.Bold) }
-            if (picker) androidx.compose.material3.AlertDialog(
-                onDismissRequest = { picker = false },
-                title = { Text("اختر المصدر") },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SourceWatchButton(info.sourceLookup().copy(providerId = "4u"), { picker = false; onOpenSources(it) }, Modifier.fillMaxWidth(), label = "4U")
-                        if (!isAnime) listOf("tuktuk" to "TukTuk", "moviz-time" to "Moviz Time", "topcinema" to "TopCinema", "egybest" to "EgyBest").forEach { (id, label) ->
-                            SourceWatchButton(info.sourceLookup().copy(providerId = id), { picker = false; onOpenSources(it) }, Modifier.fillMaxWidth(), label = label)
-                        }
-                        LodyNetWatchButton(info) { picker = false; onOpenSources(it) }
-                    }
-                },
-                confirmButton = { androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = { picker = false }) { Text("إغلاق") } },
-            )
-        } }
+        if (!series) item { Column(Modifier.padding(horizontal = 16.dp)) { ExtraSourcesButton(info, isAnime, onOpenSources) } }
 
-        if (isAnime) {
+        if (isAnime && !series) {
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     AnimeifyWatchButton(AnimeLookup(info.title, info.searchTitle, info.type == MediaType.MOVIE,
@@ -585,7 +612,8 @@ private fun DetailContent(
 
         item {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (saved == null) {
+                if (saved == null && series) Unit
+                else if (saved == null) {
                     OutlinedButton(onClick = onAdd, modifier = Modifier.fillMaxWidth().focusFrame()) {
                         Icon(Icons.Filled.FavoriteBorder, contentDescription = null)
                         Text("  أضفه للمفضلة")
@@ -637,13 +665,13 @@ private fun DetailContent(
             item { Trailers(info.trailers) { context.openUrl(it.url) } }
         }
 
-        item { Story(info) }
+        if (!series) item { Story(info) }
 
         if (info.facts.isNotEmpty() || info.genres.isNotEmpty()) {
             item { Facts(info, onOpenLink) }
         }
 
-        if (info.type == MediaType.TV && info.seasonDetails.isNotEmpty()) {
+        if (!series && info.type == MediaType.TV && info.seasonDetails.isNotEmpty()) {
             item { SectionTitle("المواسم", Modifier.padding(horizontal = 16.dp)) }
             item(key = "seasons") { SeasonsList(info.id, info.seasonDetails) }
         }
@@ -841,8 +869,8 @@ fun Trailers(trailers: List<Trailer>, onPlay: (Trailer) -> Unit) {
 }
 
 @Composable
-private fun Story(info: DetailInfo) {
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun Story(info: DetailInfo, pad: androidx.compose.ui.unit.Dp = 16.dp) {
+    Column(Modifier.padding(horizontal = pad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionTitle("القصة")
         if (info.overview.isBlank()) {
             Text("ما فيه وصف لهذا العمل للحين.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1380,4 +1408,33 @@ private fun arabicAgo(en: String): String {
         "second" -> "ثانية"; "minute" -> "دقيقة"; "hour" -> "ساعة"; "day" -> "يوم"; "week" -> "أسبوع"; "month" -> "شهر"; else -> "سنة"
     }
     return "قبل $n $unit"
+}
+
+/** «مصادر إضافية»: the sites (4U, TukTuk, Moviz, TopCinema, EgyBest, LodyNet) in one picker, apart from my subscriptions. */
+@Composable
+private fun ExtraSourcesButton(info: DetailInfo, isAnime: Boolean, onOpenSources: (SourceLookup) -> Unit, filled: Boolean = true) {
+    Column {
+            var picker by rememberSaveable(info.id) { mutableStateOf(false) }
+            if (filled) Button(
+                onClick = { picker = true }, modifier = Modifier.fillMaxWidth().height(48.dp).focusFrame(),
+                colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
+            ) { Icon(Icons.Filled.PlayArrow, contentDescription = null); Text("  مصادر إضافية", fontWeight = FontWeight.Bold) }
+            else OutlinedButton(onClick = { picker = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).focusFrame()) {
+                Text("▶  TukTuk · EgyBest · 4U والمزيد", fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (picker) androidx.compose.material3.AlertDialog(
+                onDismissRequest = { picker = false },
+                title = { Text("اختر المصدر") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SourceWatchButton(info.sourceLookup().copy(providerId = "4u"), { picker = false; onOpenSources(it) }, Modifier.fillMaxWidth(), label = "4U")
+                        if (!isAnime) listOf("tuktuk" to "TukTuk", "moviz-time" to "Moviz Time", "topcinema" to "TopCinema", "egybest" to "EgyBest").forEach { (id, label) ->
+                            SourceWatchButton(info.sourceLookup().copy(providerId = id), { picker = false; onOpenSources(it) }, Modifier.fillMaxWidth(), label = label)
+                        }
+                        LodyNetWatchButton(info) { picker = false; onOpenSources(it) }
+                    }
+                },
+                confirmButton = { androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = { picker = false }) { Text("إغلاق") } },
+            )
+    }
 }

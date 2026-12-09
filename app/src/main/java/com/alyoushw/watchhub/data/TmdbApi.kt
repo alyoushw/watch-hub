@@ -118,6 +118,11 @@ data class AiredEpisodeDto(
     val runtime: Int? = null,
 )
 @Serializable
+data class ImageDto(@SerialName("file_path") val filePath: String = "", @SerialName("iso_639_1") val lang: String? = null)
+@Serializable
+data class ImagesDto(val logos: List<ImageDto> = emptyList())
+
+@Serializable
 data class SeasonEpisodesDto(val episodes: List<AiredEpisodeDto> = emptyList())
 
 @Serializable
@@ -595,6 +600,19 @@ class TmdbApi(private val settings: SettingsStore) {
         get("${type.path}/$id/recommendations", mapOf("language" to "ar"), SearchResponse.serializer())
             .results.map { if (it.mediaType == null) it.copy(mediaType = type.path) else it }
             .filter { it.type != null }
+
+    private val logoCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** The title's name drawn as a logo (Arabic first, else English or language-free), or null. Kept for the session. */
+    suspend fun logo(type: MediaType, id: Int): String? {
+        val k = "${type.path}:$id"
+        logoCache[k]?.let { return it.ifBlank { null } }
+        val list = runCatching { get("${type.path}/$id/images", mapOf("include_image_language" to "ar,en,null"), ImagesDto.serializer()).logos }
+            .getOrNull() ?: return null
+        val pick = list.firstOrNull { it.lang == "ar" } ?: list.firstOrNull { it.lang == "en" } ?: list.firstOrNull()
+        logoCache[k] = pick?.filePath.orEmpty()
+        return pick?.filePath
+    }
 
     private suspend fun <T> get(
         path: String,
