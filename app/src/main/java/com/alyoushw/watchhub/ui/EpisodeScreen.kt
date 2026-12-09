@@ -97,9 +97,23 @@ internal suspend fun resolveWork(container: com.alyoushw.watchhub.AppContainer, 
     }
     val type = if (e.kind == WatchEntry.EPISODE) MediaType.TV else MediaType.MOVIE
     e.tmdbId?.let { return type to it }
+    // An IPTV series: the account's own list often carries its TMDB id (Arabic shows included).
+    if (type == MediaType.TV && e.seriesId != null) {
+        val account = container.settings.xtreamAccount(e.accountId)
+        if (account != null) try {
+            container.xtream.all(com.alyoushw.watchhub.data.XtreamKind.SERIES, account).firstOrNull { it.id == e.seriesId }
+                ?.tmdb?.trim()?.toIntOrNull()?.takeIf { it > 0 }?.let { return type to it }
+        } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
+    }
+    // Else TMDB's search: the name as written (Arabic letters kept: «لعبة», not «لعبه»), then the cleaned one.
+    val plain = e.title.replace(Regex("^\\s*[|\\[]?[A-Za-z0-9-]{2,6}[|\\]:]\\s*"), "").replace(Regex("\\(.*?\\)|\\[.*?]"), " ")
+        .replace(Regex("\\b(19|20)\\d{2}\\b"), " ").replace(Regex("\\s+"), " ").trim()
     val name = com.alyoushw.watchhub.data.XtreamApi.normalizeTitle(e.title)
-    val hit = runCatching { container.api.search(name).firstOrNull { it.type == type } }.getOrNull() ?: return null
-    return type to hit.id
+    for (q in listOf(plain, name).filter { it.length >= 2 }.distinct()) {
+        val hit = try { container.api.search(q).firstOrNull { it.type == type } } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
+        if (hit != null) return type to hit.id
+    }
+    return null
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -693,7 +707,9 @@ internal suspend fun resolveEpisodeSource(
                 val query = com.alyoushw.watchhub.data.SourceQuery(MediaType.TV, tmdb, w.originalName ?: w.title, w.year?.toIntOrNull() ?: 0,
                     season, ep.episodeNumber, w.imdbId, w.englishName ?: w.name, country = w.country, language = w.language,
                     arabicTitle = listOfNotNull(w.title, w.name).firstOrNull { t -> t.any { it in '\u0600'..'\u06FF' } })
-                val found = repo.search(query).sources.firstOrNull { it.variants.isNotEmpty() } ?: return null
+                val result = repo.search(query)
+                val found = result.sources.firstOrNull { it.variants.isNotEmpty() }
+                    ?: result.errors.firstOrNull()?.let { throw com.alyoushw.watchhub.data.SourceException(it) } ?: return null
                 val variant = found.variants.first()
                 val ref = com.alyoushw.watchhub.data.WatchSourceRef(found.providerId, found.id, query, variant.id, found.providerName)
                 sourceEntry(SourceLookup(query, w.title, poster = TmdbApi.image(ep.stillPath, "w500")), ref) to null

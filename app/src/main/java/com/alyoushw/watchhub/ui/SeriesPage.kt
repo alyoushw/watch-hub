@@ -605,9 +605,15 @@ private fun EpisodeSheet(
         }
         scope.launch {
             busy = src
-            val r = try { resolveEpisodeSource(container, src, accounts, work, req.tmdbSeason, tmdbEp, map.runs) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            var why: String? = null
+            val r = try { resolveEpisodeSource(container, src, accounts, work, req.tmdbSeason, tmdbEp, map.runs) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: com.alyoushw.watchhub.data.SourceException) { why = e.message; null } catch (_: Exception) { null }
             busy = null
-            if (r == null) { android.widget.Toast.makeText(context, "ما لقينا الحلقة ${ep.episodeNumber} في «$label». جرّب مصدر ثاني.", android.widget.Toast.LENGTH_LONG).show(); return@launch }
+            if (r == null) {
+                android.widget.Toast.makeText(context, why ?: "«$label» ما عنده الحلقة ${ep.episodeNumber}. جرّب مصدر ثاني.", android.widget.Toast.LENGTH_LONG).show()
+                return@launch
+            }
             val (e0, urls) = r
             // Same episode, other source: it continues from where I stopped.
             val e = if (part != null && e0.positionMs == 0L) e0.copy(positionMs = part.positionMs, durationMs = part.durationMs) else e0

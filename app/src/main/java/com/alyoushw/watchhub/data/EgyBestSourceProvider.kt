@@ -27,7 +27,16 @@ class EgyBestSourceProvider : WatchSourceProvider {
     override suspend fun search(query: SourceQuery): List<WatchSource> = withContext(Dispatchers.IO) {
         if (!query.valid) return@withContext emptyList()
         // The real EgyBest first: its search names each title's TMDB id, so the match is exact and quick.
-        try { coSearch(query)?.let { return@withContext listOf(it) } } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        // Why it failed (site unreachable, or the show there without this episode) is said when the old copy has nothing either.
+        var why: SourceException? = null
+        try { coSearch(query)?.let { return@withContext listOf(it) } } catch (e: CancellationException) { throw e }
+        catch (e: SourceException) { why = e } catch (e: Exception) { why = SourceException("ما قدرنا نوصل لموقع EgyBest (${e.javaClass.simpleName})") }
+        val result = oldSearch(query)
+        if (result.isEmpty()) why?.let { throw it }
+        result
+    }
+
+    private suspend fun oldSearch(query: SourceQuery): List<WatchSource> = withContext(Dispatchers.IO) {
         val titles = aliases(query)
         val names = titles.toMutableList()
         val tv = query.type == MediaType.TV
@@ -102,11 +111,16 @@ class EgyBestSourceProvider : WatchSourceProvider {
             val plain = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
             listOf(t, plain, t.split(Regex("\\s*[:–-]\\s+|:\\s*")).first().trim())
         }.map { it.trim() }.filter { it.length >= 2 }.distinctBy { it.lowercase() }.take(6)
+        val failures = java.util.concurrent.atomic.AtomicInteger()
+        var lastError: Exception? = null
         val results = terms.map { t -> async {
             try {
                 (coPage("search/" + java.net.URLEncoder.encode(t, "UTF-8").replace("+", "%20"))["searchPage"]["results"] as? kotlinx.serialization.json.JsonArray).orEmpty()
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { failures.incrementAndGet(); lastError = e; emptyList() }
         } }.awaitAll().flatten()
+        // Every search failed: the site did not answer (blocked or down), which is not «not on the site».
+        if (terms.isNotEmpty() && failures.get() == terms.size)
+            throw SourceException("ما قدرنا نوصل لموقع EgyBest: " + (lastError?.message?.take(60) ?: lastError?.javaClass?.simpleName ?: ""))
         val titles = results.filter { it["model_type"].str() == "title" && (it["is_series"].str() == "true") == tv }
         (titles.firstOrNull { it["tmdb_id"].str()?.toIntOrNull() == query.tmdbId }
             ?: titles.firstOrNull { !query.imdbId.isNullOrBlank() && it["imdb_id"].str() == query.imdbId })
@@ -115,7 +129,7 @@ class EgyBestSourceProvider : WatchSourceProvider {
 
     private suspend fun coSearch(query: SourceQuery): WatchSource? {
         val id = coTitle(query) ?: return null
-        return coResolve(id, query)
+        return coResolve(id, query) ?: throw SourceException("المسلسل موجود في EgyBest بس هالحلقة مو موجودة فيه")
     }
 
     /** The videos of this film or episode, as playable links. */
