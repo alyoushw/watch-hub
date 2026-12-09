@@ -69,6 +69,16 @@ fun SourceWatchScreen(
     onPlay: ((WatchSourceRef) -> Unit)? = null,
 ) {
     if (lookup.providerId == "4u") { FourUScreen(lookup, onBack); return }
+    if (lookup.providerId == "fasel" && lookup.query.type != MediaType.TV) {
+        // FaselHD: the player finds the film on the site itself and plays it.
+        val ctx = LocalContext.current
+        LaunchedEffect(Unit) {
+            val ref = WatchSourceRef("fasel", lookup.query.tmdbId.toString(), lookup.query, "fasel", "فاصل HD")
+            PlayerActivity.start(ctx, listOf(QueueItem(emptyList(), sourceEntry(lookup, ref))), 0)
+            onBack()
+        }
+        return
+    }
     val tuktuk = lookup.providerId == "tuktuk"
     if (tuktuk && lookup.query.type != MediaType.TV) {
         // TukTuk sits behind Cloudflare: a hidden in-app browser finds the film's servers.
@@ -80,7 +90,7 @@ fun SourceWatchScreen(
     var tukEpisode by remember { mutableStateOf<com.alyoushw.watchhub.data.SourceQuery?>(null) }
     val container = appContainer()
     val context = LocalContext.current
-    val website = when (lookup.providerId) { "moviz-time" -> "Moviz Time"; "topcinema" -> "TopCinema"; "egybest" -> "EgyBest"; "lodynet" -> "لودي نت"; "tuktuk" -> "TukTuk"; else -> null }
+    val website = when (lookup.providerId) { "moviz-time" -> "Moviz Time"; "topcinema" -> "TopCinema"; "egybest" -> "EgyBest"; "lodynet" -> "لودي نت"; "tuktuk" -> "TukTuk"; "fasel" -> "فاصل HD"; else -> null }
     val repository = sources ?: when (lookup.providerId) {
         "moviz-time" -> container.movizTimeSources
         "topcinema" -> container.topCinemaSources

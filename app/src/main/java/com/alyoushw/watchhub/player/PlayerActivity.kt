@@ -546,7 +546,36 @@ class PlayerActivity : ComponentActivity() {
             }
             return
         }
-        val sourceRef = entry?.sourceRef?.takeIf { it.providerId != "tuktuk" }
+        // FaselHD: a tiny hidden browser here finds the film / episode on the site and takes its player's video link.
+        val fasel = entry?.sourceRef?.takeIf { it.providerId == "fasel" }
+        if (fasel != null && queue.getOrNull(position)?.urls.isNullOrEmpty()) {
+            resolveJob?.cancel()
+            session.preparingSource = true
+            session.sourceProgress = null
+            val key = entry?.key
+            resolveJob = lifecycleScope.launch {
+                try {
+                    val f = FaselResolver.find(this@PlayerActivity, fasel.query) { s -> if (entry?.key == key) session.sourceStatus = s }
+                    if (entry?.key != key) return@launch
+                    if (f == null) {
+                        session.sourceMessage = session.sourceStatus ?: "ما لقيناها في فاصل."
+                        Toast.makeText(this@PlayerActivity, session.sourceMessage, Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    val mime = if (f.transport == com.alyoushw.watchhub.data.SourceTransport.HLS) androidx.media3.common.MimeTypes.APPLICATION_M3U8
+                        else androidx.media3.common.MimeTypes.VIDEO_MP4
+                    queue = queue.toMutableList().also { it[position] = it[position].copy(urls = listOf(f.url), mimeType = mime, httpHeaders = f.headers) }
+                    urlIndex = 0
+                    setResolvedMedia(startAt)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) {
+                    session.sourceMessage = "تعذّر التشغيل من فاصل"
+                    Toast.makeText(this@PlayerActivity, session.sourceMessage, Toast.LENGTH_LONG).show()
+                } finally { if (isActive) { session.preparingSource = false; session.sourceStatus = null } }
+            }
+            return
+        }
+        val sourceRef = entry?.sourceRef?.takeIf { it.providerId != "tuktuk" && it.providerId != "fasel" }
         if (sourceRef != null) {
             resolveJob?.cancel()
             session.preparingSource = true

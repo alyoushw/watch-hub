@@ -785,7 +785,7 @@ fun PlayerScreen(
                 Column(Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(12.dp)).padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CircularProgressIndicator(color = Gold)
-                    Text(if (session.sourceProgress != null) "تجهيز ملف الفيديو · ${(session.sourceProgress!! * 100).toInt()}%" else "جارٍ تجهيز مصدر المشاهدة…", color = Color.White)
+                    Text(if (session.sourceProgress != null) "تجهيز ملف الفيديو · ${(session.sourceProgress!! * 100).toInt()}%" else session.sourceStatus ?: "جارٍ تجهيز مصدر المشاهدة…", color = Color.White)
                     Text("الرجوع يلغي التجهيز", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
                 }
             }

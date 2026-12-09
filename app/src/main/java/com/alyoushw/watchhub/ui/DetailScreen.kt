@@ -1448,7 +1448,7 @@ private fun ExtraSourcesButton(info: DetailInfo, isAnime: Boolean, onOpenSources
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SourceWatchButton(info.sourceLookup().copy(providerId = "4u"), { picker = false; onOpenSources(it) }, Modifier.fillMaxWidth(), label = "4U")
-                        if (!isAnime) listOf("tuktuk" to "TukTuk", "moviz-time" to "Moviz Time", "topcinema" to "TopCinema", "egybest" to "EgyBest").forEach { (id, label) ->
+                        if (!isAnime) listOf("fasel" to "فاصل HD", "tuktuk" to "TukTuk", "moviz-time" to "Moviz Time", "topcinema" to "TopCinema", "egybest" to "EgyBest").forEach { (id, label) ->
                             SourceWatchButton(info.sourceLookup().copy(providerId = id), { picker = false; onOpenSources(it) }, Modifier.fillMaxWidth(), label = label)
                         }
                         LodyNetWatchButton(info) { picker = false; onOpenSources(it) }

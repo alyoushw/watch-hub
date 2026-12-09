@@ -591,11 +591,23 @@ private fun EpisodeSheet(
     val extras = buildList {
         if (isAnime) add("anime:animeify" to "أنمي فاي")
         if (!isAnime) {
-            add("prov:tuktuk" to "TukTuk"); add("prov:egybest" to "EgyBest"); add("prov:topcinema" to "TopCinema"); add("prov:moviz-time" to "Moviz Time")
+            add("prov:fasel" to "فاصل HD"); add("prov:tuktuk" to "TukTuk"); add("prov:egybest" to "EgyBest"); add("prov:topcinema" to "TopCinema"); add("prov:moviz-time" to "Moviz Time")
             if (lodynetOn) add("prov:lodynet" to "لودي نت")
         }
     }
     fun go(src: String, label: String, download: Boolean) {
+        if (src == "prov:fasel" && !download) {
+            // FaselHD: the player finds this episode on the site and plays it; next / previous work the same way.
+            val q = SourceQuery(MediaType.TV, info.id, info.originalTitle.ifBlank { info.title }, info.year?.toIntOrNull() ?: 0, req.tmdbSeason, tmdbEp.episodeNumber,
+                info.imdbId, info.searchTitle, country = info.countries.firstOrNull(), language = info.originalLanguage,
+                arabicTitle = info.title.takeIf { t -> t.any { it in '\u0600'..'\u06FF' } })
+            val ref = com.alyoushw.watchhub.data.WatchSourceRef("fasel", info.id.toString(), q, "fasel", "فاصل HD")
+            val e0 = sourceEntry(SourceLookup(q, info.title, poster = TmdbApi.image(info.posterPath, "w300"), backdrop = TmdbApi.image(info.backdropPath, "w500"), providerId = "fasel"), ref)
+            val e = if (part != null) e0.copy(positionMs = part.positionMs, durationMs = part.durationMs) else e0
+            PlayerActivity.start(context, listOf(QueueItem(emptyList(), e)), 0)
+            onDismiss()
+            return
+        }
         if (src == "prov:tuktuk") {
             onDismiss()
             onTukTuk(SourceQuery(MediaType.TV, info.id, info.originalTitle.ifBlank { info.title }, info.year?.toIntOrNull() ?: 0, req.tmdbSeason, tmdbEp.episodeNumber,

@@ -68,6 +68,8 @@ class PlayerSession {
     /** "تلقائي دايماً": load ahead by itself whenever it starts to stall. */
     var autoPreload by mutableStateOf(false)
     var preparingSource by mutableStateOf(false)
+    /** What the preparing step is doing now («نبحث في فاصل…»). */
+    var sourceStatus by mutableStateOf<String?>(null)
     var sourceProgress by mutableStateOf<Float?>(null)
     var sourceQualities by mutableStateOf<List<Pair<String, String>>>(emptyList())
     var sourceQuality by mutableStateOf<String?>(null)
