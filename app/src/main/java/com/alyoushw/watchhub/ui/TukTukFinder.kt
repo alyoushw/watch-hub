@@ -177,7 +177,7 @@ fun TukTukFinderScreen(lookup: SourceLookup, home: String, autoPlay: Boolean = f
         // Quick way first: the site's page read directly with this device's pass (no page drawing). Seconds, not 15.
         if (retry == 0) try {
             status = "نجهّز الحلقة من توك توك…"
-            com.alyoushw.watchhub.data.TukTukHttp.find(context, query) { status = it }?.let { f ->
+            com.alyoushw.watchhub.data.TukTukHttp.find(context, query, onProgress = { status = it })?.let { f ->
                 val v = f.variant
                 val mime = when (v.transport) {
                     SourceTransport.HLS -> androidx.media3.common.MimeTypes.APPLICATION_M3U8
