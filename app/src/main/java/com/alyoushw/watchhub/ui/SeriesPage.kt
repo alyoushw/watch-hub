@@ -530,7 +530,7 @@ private fun EpisodeRow(ep: AiredEpisodeDto, seen: Boolean, progress: Float?, d: 
         }
         // The ✓: one tap marks it watched (or not); a 44dp target, easy for a thumb.
         Box(
-            Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onToggle), contentAlignment = Alignment.Center,
+            Modifier.size(44.dp).focusFrame(CircleShape).clip(CircleShape).clickable(onClick = onToggle), contentAlignment = Alignment.Center,
         ) { Box(
             Modifier.size(30.dp).clip(CircleShape).then(
                 if (seen) Modifier.background(Gold) else Modifier.border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape),

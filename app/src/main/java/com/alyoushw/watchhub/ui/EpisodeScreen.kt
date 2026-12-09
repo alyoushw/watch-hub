@@ -634,7 +634,7 @@ internal suspend fun resolveEpisodeSource(
             src.startsWith("xt:") -> {
                 val account = accounts.firstOrNull { it.id == src.removePrefix("xt:") } ?: return null
                 val item = container.xtream.findMatches(com.alyoushw.watchhub.data.XtreamKind.SERIES, tmdb,
-                    listOfNotNull(w.name, w.originalName, w.title), w.year, account).firstOrNull() ?: return null
+                    listOfNotNull(w.name, w.originalName, w.title, w.englishName).distinct(), w.year, account).firstOrNull() ?: return null
                 val series = container.xtream.series(item.id, account)
                 val xe = series.episodes.firstOrNull { it.season == season && it.number == ep.episodeNumber }
                     ?: (if (runIndex >= 0 && inRun != null) series.episodes.firstOrNull { it.season == runIndex + 1 && it.number == inRun } else null)
@@ -642,16 +642,22 @@ internal suspend fun resolveEpisodeSource(
                 WatchEntry.episode(account, item.id, series.name, series.cover, xe).copy(tmdbId = tmdb) to container.xtream.playUrls(xe, account)
             }
             src == "anime:animeify" -> {
-                val names = listOfNotNull(w.originalName, w.name, w.title).distinct()
+                // Every name the show goes by: the English one first (Animeify knows it), then the original, the Arabic one, the romaji.
+                val names = listOfNotNull(w.englishName, w.originalName, w.name, w.title).filter { it.isNotBlank() }.distinct()
                 fun norm(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
                 val wanted = names.map(::norm).toSet()
-                // The search's first hit can be another show with a similar name: take the one whose name is the same when there is one.
-                val base = names.firstNotNullOfOrNull { n ->
+                // The same title the page found (English, romaji, the MAL id); else the search's hit whose name is the same.
+                val base = runCatching { findAnimeify(container, names, false) }.getOrNull() ?: names.firstNotNullOfOrNull { n ->
                     runCatching { container.animeify.search(n, false) }.getOrNull()?.let { hits ->
                         hits.firstOrNull { h -> (listOf(h.title) + h.alternativeTitles).any { norm(it) in wanted } } ?: hits.firstOrNull()
                     }
                 } ?: return null
-                val seasons = runCatching { container.animeify.related(base) }.getOrDefault(listOf(base)).filter { it.type == "SERIES" }
+                // Its other seasons: the linked ones, and those Animeify keeps unlinked («… 2nd Season», «… Season 3»).
+                val root = norm(base.title)
+                val family = if (root.length < 4) emptyList() else runCatching { container.animeify.search(base.title, false) }.getOrDefault(emptyList())
+                    .filter { h -> norm(h.title).startsWith(root) || h.alternativeTitles.any { t -> base.alternativeTitles.any { b -> norm(b).length >= 6 && norm(t).startsWith(norm(b)) } } }
+                val seasons = (runCatching { container.animeify.related(base) }.getOrDefault(listOf(base)) + family)
+                    .distinctBy { it.id }.filter { it.type == "SERIES" }
                 val (aSeason, aEp) = if (runIndex >= 0 && inRun != null) (runIndex + 1) to inRun else season to ep.episodeNumber
                 // Episode number as counted from the show's first episode (some catalogues number every season on).
                 val absolute = if (runIndex >= 0 && inRun != null) runs.take(runIndex).sumOf { it.second.size } + inRun
