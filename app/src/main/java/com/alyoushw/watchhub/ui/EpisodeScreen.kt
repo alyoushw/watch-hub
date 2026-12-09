@@ -691,7 +691,8 @@ internal suspend fun resolveEpisodeSource(
                     "moviz-time" -> container.movizTimeSources; "lodynet" -> container.lodyNetSources; else -> null
                 } ?: return null
                 val query = com.alyoushw.watchhub.data.SourceQuery(MediaType.TV, tmdb, w.originalName ?: w.title, w.year?.toIntOrNull() ?: 0,
-                    season, ep.episodeNumber, w.imdbId, w.englishName ?: w.name, country = w.country, language = w.language)
+                    season, ep.episodeNumber, w.imdbId, w.englishName ?: w.name, country = w.country, language = w.language,
+                    arabicTitle = listOfNotNull(w.title, w.name).firstOrNull { t -> t.any { it in '\u0600'..'\u06FF' } })
                 val found = repo.search(query).sources.firstOrNull { it.variants.isNotEmpty() } ?: return null
                 val variant = found.variants.first()
                 val ref = com.alyoushw.watchhub.data.WatchSourceRef(found.providerId, found.id, query, variant.id, found.providerName)

@@ -22,6 +22,8 @@ data class SourceQuery(
     val seasonYear: Int? = null,
     /** TMDB's country of origin (ISO, e.g. "KR") and original language: a shared title must be the right version (Korean, not American). */
     val country: String? = null, val language: String? = null,
+    /** The Arabic name (TMDB's): Arabic sites often know a show only by it («المؤسس عثمان»). */
+    val arabicTitle: String? = null,
 ) {
     val valid: Boolean get() = type in setOf(MediaType.MOVIE, MediaType.TV) && tmdbId > 0 &&
         originalTitle.isNotBlank() && year in 1888..2200 &&

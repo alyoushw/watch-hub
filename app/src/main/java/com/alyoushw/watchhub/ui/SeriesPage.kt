@@ -593,7 +593,8 @@ private fun EpisodeSheet(
         if (src == "prov:tuktuk") {
             onDismiss()
             onTukTuk(SourceQuery(MediaType.TV, info.id, info.originalTitle.ifBlank { info.title }, info.year?.toIntOrNull() ?: 0, req.tmdbSeason, tmdbEp.episodeNumber,
-                info.imdbId, info.searchTitle, country = info.countries.firstOrNull(), language = info.originalLanguage))
+                info.imdbId, info.searchTitle, country = info.countries.firstOrNull(), language = info.originalLanguage,
+                arabicTitle = info.title.takeIf { t -> t.any { it in '\u0600'..'\u06FF' } }))
             return
         }
         scope.launch {
