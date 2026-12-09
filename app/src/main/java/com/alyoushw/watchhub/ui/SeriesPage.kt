@@ -86,9 +86,9 @@ internal fun SeriesColumn(d: SeriesDims, content: @Composable ColumnScope.() -> 
 internal fun SeriesHero(
     info: DetailInfo,
     saved: Boolean,
-    resume: WatchEntry?,
+    last: WatchEntry?,
     onToggleSaved: () -> Unit,
-    onResume: (WatchEntry) -> Unit,
+    onResume: (EpisodeReq) -> Unit,
     onEpisodes: () -> Unit,
 ) {
     val d = rememberSeriesDims()
@@ -123,9 +123,15 @@ internal fun SeriesHero(
     }
     SeriesColumn(d) {
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            val label = resume?.seasonEpisode()?.let { (s, e) -> "▶  كمّل · الموسم $s الحلقة $e" } ?: "▶  الحلقات"
+            // «كمّل» from the last episode I played (any source); after a finished one, the next episode.
+            val req = last?.let(::nextReq)
+            val label = when {
+                req == null -> "▶  الحلقات"
+                last.finished -> "▶  الحلقة التالية · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
+                else -> "▶  كمّل · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
+            }
             Button(
-                onClick = { if (resume != null) onResume(resume) else onEpisodes() },
+                onClick = { if (req != null) onResume(req) else onEpisodes() },
                 modifier = Modifier.weight(1f).heightIn(min = if (d.tv) 56.dp else 52.dp).focusFrame(),
                 colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
             ) { Text(label, fontWeight = FontWeight.Bold, fontSize = d.body, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -163,8 +169,26 @@ private fun RatingChips(info: DetailInfo, d: SeriesDims) {
         info.rating?.takeIf { (info.voteCount ?: 0) >= MIN_VOTES }?.let { RatingChip("TMDB", Color(0xFF01B4E4), String.format(Locale.US, "%.1f", it), d) }
         imdb?.metacritic?.let { RatingChip("MC", Color(0xFF66CC33), "$it", d) }
     }
-    if (info.genres.any { "رسوم" in it || "Animation" in it }) {
-        Box(Modifier.padding(top = 8.dp)) { AnimeifyRating(listOf(info.searchTitle, info.title, info.originalTitle), info.type == MediaType.MOVIE) }
+    if (info.genres.any { "رسوم" in it || "Animation" in it }) AnimeifyChip(info, d)
+}
+
+/** Animeify's own rating with its logo and how many rated it (only when Animeify has the show). */
+@Composable
+private fun AnimeifyChip(info: DetailInfo, d: SeriesDims) {
+    val container = appContainer()
+    var t by remember(info.id) { mutableStateOf<com.alyoushw.watchhub.data.AnimeifyTitle?>(null) }
+    LaunchedEffect(info.id) { t = findAnimeify(container, listOf(info.searchTitle, info.title, info.originalTitle), info.type == MediaType.MOVIE) }
+    val r = t?.rating ?: return
+    Row(
+        Modifier.padding(top = 8.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50)).padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.alyoushw.watchhub.R.drawable.animeify_logo), contentDescription = "أنمي فاي",
+            modifier = Modifier.size(24.dp).clip(CircleShape))
+        Text("أنمي فاي", fontSize = d.small, fontWeight = FontWeight.Bold)
+        Text(String.format(Locale.US, "%.1f", r) + " / ${t!!.ratingOutOf}", fontSize = d.small, fontWeight = FontWeight.SemiBold)
+        t!!.ratingCount?.let { Text("(" + String.format(Locale.US, "%,d", it) + ")", fontSize = d.small, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
@@ -192,10 +216,54 @@ internal fun SeriesSection(text: String, d: SeriesDims, sub: String? = null) {
 
 // ---------------- episodes ----------------
 
+/** An episode to open in the sheet. A bare episode (no picture yet) gets its TMDB details there. */
+internal data class EpisodeReq(val season: Int, val ep: AiredEpisodeDto)
+
+private fun norm(x: String) = com.alyoushw.watchhub.data.XtreamApi.normalizeTitle(x).lowercase().filter { it.isLetterOrDigit() }
+
+/** The show's names as the history may have them: TMDB's, and for an anime Animeify's (romaji) ones. */
+@Composable
+internal fun rememberShowNames(info: DetailInfo, isAnime: Boolean): Set<String> {
+    val container = appContainer()
+    val base = remember(info.id) { listOf(info.title, info.searchTitle, info.originalTitle).map(::norm).filter { it.length >= 4 }.toSet() }
+    var names by remember(info.id) { mutableStateOf(base) }
+    LaunchedEffect(info.id, isAnime) {
+        if (!isAnime) return@LaunchedEffect
+        val t = runCatching { findAnimeify(container, listOf(info.searchTitle, info.title, info.originalTitle), false) }.getOrNull() ?: return@LaunchedEffect
+        names = base + (listOf(t.title) + t.alternativeTitles).map(::norm).filter { it.length >= 4 }
+    }
+    return names
+}
+
+/** True when a history entry is an episode of this show (by its TMDB id, or by name: «Kusuriya no Hitorigoto 3rd Season» too). */
+internal fun belongsTo(e: WatchEntry, info: DetailInfo, names: Set<String>): Boolean {
+    if (!e.isEpisode) return false
+    if (e.tmdbId == info.id || e.sourceRef?.query?.tmdbId == info.id || (e.animeRef?.detailType == MediaType.TV.path && e.animeRef.detailId == info.id)) return true
+    val t = norm(e.title)
+    return t.isNotEmpty() && names.any { n -> t == n || (n.length >= 6 && t.startsWith(n)) }
+}
+
+/** The last episode of this show I played, from any source (the «كمّل» button), or null. */
+internal fun lastOf(entries: List<WatchEntry>, info: DetailInfo, names: Set<String>): WatchEntry? =
+    entries.filter { it.positionMs > 0 && it.seasonEpisode() != null && belongsTo(it, info, names) }.maxByOrNull { it.updatedAt }
+
+/** Where «كمّل» goes: the same episode while unfinished, the next one once finished. */
+internal fun nextReq(last: WatchEntry): EpisodeReq? {
+    val (s, e) = last.seasonEpisode() ?: return null
+    return EpisodeReq(s, AiredEpisodeDto(episodeNumber = if (last.finished) e + 1 else e))
+}
+
+/** The source an entry was played from, as the sheet names sources. */
+private fun sourceOf(e: WatchEntry): String? = when {
+    e.animeRef != null -> "anime:animeify"
+    e.sourceRef != null -> "prov:" + e.sourceRef.providerId
+    e.accountId != null -> "xt:" + e.accountId
+    else -> null
+}
+
 /** The history entries of one episode of this show (any source). */
-private fun episodeEntries(entries: List<WatchEntry>, tmdb: Int, title: String, s: Int, n: Int) = entries.filter { e ->
-    val se = e.seasonEpisode() ?: return@filter false
-    se == (s to n) && (e.tmdbId == tmdb || e.sourceRef?.query?.tmdbId == tmdb || e.animeRef?.detailId == tmdb || e.title == title)
+private fun episodeEntries(entries: List<WatchEntry>, info: DetailInfo, names: Set<String>, s: Int, n: Int) = entries.filter { e ->
+    e.seasonEpisode() == (s to n) && belongsTo(e, info, names)
 }
 
 /** Plays a history entry again from where it stopped (IPTV through its links, the other sources by themselves). */
@@ -205,33 +273,29 @@ internal fun playEntry(context: android.content.Context, container: com.alyoushw
     else PlayerActivity.start(context, container.xtream.playUrls(e), e)
 }
 
-/** The show's newest unfinished episode in the history (the «كمّل» button), or null. */
-internal fun resumeOf(entries: List<WatchEntry>, info: DetailInfo): WatchEntry? = entries
-    .filter { e -> !e.finished && e.positionMs > 0 && e.seasonEpisode() != null &&
-        (e.tmdbId == info.id || e.sourceRef?.query?.tmdbId == info.id || e.animeRef?.detailId == info.id) }
-    .maxByOrNull { it.updatedAt }
 
 /**
  * Seasons as chips and every episode of the chosen season: picture, name, date, a ✓ when watched and a bar where I stopped.
  * A tap opens the episode's sheet. Long seasons show 30 episodes at a time (a 1000-episode anime stays light).
  */
 @Composable
-internal fun SeriesEpisodes(info: DetailInfo, isAnime: Boolean, onTukTuk: (SourceQuery) -> Unit) {
+internal fun SeriesEpisodes(
+    info: DetailInfo, isAnime: Boolean, names: Set<String>, last: WatchEntry?,
+    open: EpisodeReq?, onOpen: (EpisodeReq?) -> Unit, onTukTuk: (SourceQuery) -> Unit,
+) {
     val d = rememberSeriesDims()
     val container = appContainer()
     val entries by container.history.entries.collectAsStateWithLifecycle()
     val seasons = info.seasonDetails
     if (seasons.isEmpty()) return
-    val resume = remember(entries) { resumeOf(entries, info) }
-    var season by rememberSaveableInt(info.id, resume?.seasonEpisode()?.first?.takeIf { s -> seasons.any { it.number == s } } ?: seasons.first().number)
+    var season by rememberSaveableInt(info.id, last?.seasonEpisode()?.first?.takeIf { s -> seasons.any { it.number == s } } ?: seasons.first().number)
     var episodes by remember(info.id, season) { mutableStateOf<List<AiredEpisodeDto>?>(null) }
     var shown by remember(info.id, season) { mutableIntStateOf(30) }
-    var open by remember { mutableStateOf<AiredEpisodeDto?>(null) }
     LaunchedEffect(info.id, season) { episodes = runCatching { container.api.seasonEpisodes(info.id, season) }.getOrDefault(emptyList()) }
-    val watched = remember(entries, season, info.id) {
+    val watched = remember(entries, season, info.id, names) {
         entries.filter { it.finished }.mapNotNull { e ->
             val se = e.seasonEpisode() ?: return@mapNotNull null
-            if (se.first == season && (e.tmdbId == info.id || e.sourceRef?.query?.tmdbId == info.id || e.animeRef?.detailId == info.id || e.title == info.title)) se.second else null
+            if (se.first == season && belongsTo(e, info, names)) se.second else null
         }.toSet()
     }
 
@@ -258,9 +322,9 @@ internal fun SeriesEpisodes(info: DetailInfo, isAnime: Boolean, onTukTuk: (Sourc
                 modifier = Modifier.padding(vertical = 16.dp))
             else -> {
                 list.take(shown).forEach { ep ->
-                    val mine = episodeEntries(entries, info.id, info.title, season, ep.episodeNumber)
+                    val mine = episodeEntries(entries, info, names, season, ep.episodeNumber)
                     val part = mine.filter { !it.finished && it.durationMs > 0 }.maxByOrNull { it.updatedAt }
-                    EpisodeRow(ep, ep.episodeNumber in watched, part?.let { it.positionMs.toFloat() / it.durationMs }, d) { open = ep }
+                    EpisodeRow(ep, ep.episodeNumber in watched, part?.let { it.positionMs.toFloat() / it.durationMs }, d) { onOpen(EpisodeReq(season, ep)) }
                 }
                 if (list.size > shown) {
                     TextButton(onClick = { shown += 30 }, modifier = Modifier.fillMaxWidth().focusFrame()) {
@@ -270,7 +334,6 @@ internal fun SeriesEpisodes(info: DetailInfo, isAnime: Boolean, onTukTuk: (Sourc
             }
         }
     }
-    open?.let { ep -> EpisodeSheet(info, isAnime, season, ep, entries, d, onTukTuk) { open = null } }
 }
 
 @Composable
@@ -314,17 +377,30 @@ private fun arabicShortDate(d: java.time.LocalDate) = "${d.dayOfMonth} ${MONTHS[
  * One episode: its picture, story, watched or not, «كمّل» from where I stopped, then every source to play it from or download it:
  * «اشتراكاتي» (my IPTV accounts) first, the «مصادر إضافية» (Animeify, TukTuk, EgyBest…) grouped apart.
  */
+/** The episode sheet, drawn by the page itself (it opens from «كمّل» before the episode list is on screen). */
+@Composable
+internal fun SeriesEpisodeSheet(info: DetailInfo, isAnime: Boolean, names: Set<String>, last: WatchEntry?, req: EpisodeReq, onTukTuk: (SourceQuery) -> Unit, onDismiss: () -> Unit) {
+    val entries by appContainer().history.entries.collectAsStateWithLifecycle()
+    EpisodeSheet(info, isAnime, names, req.season, req.ep, entries, last?.let(::sourceOf), rememberSeriesDims(), onTukTuk, onDismiss)
+}
+
 @Composable
 private fun EpisodeSheet(
-    info: DetailInfo, isAnime: Boolean, season: Int, ep: AiredEpisodeDto, entries: List<WatchEntry>, d: SeriesDims,
-    onTukTuk: (SourceQuery) -> Unit, onDismiss: () -> Unit,
+    info: DetailInfo, isAnime: Boolean, names: Set<String>, season: Int, bare: AiredEpisodeDto, entries: List<WatchEntry>, lastSource: String?,
+    d: SeriesDims, onTukTuk: (SourceQuery) -> Unit, onDismiss: () -> Unit,
 ) {
     val container = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val accounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     val lodynetOn by container.settings.lodynetEnabled.collectAsStateWithLifecycle()
-    val mine = episodeEntries(entries, info.id, info.title, season, ep.episodeNumber)
+    // Opened from «كمّل»: the episode's picture, name and story come from TMDB here (none when TMDB counts it otherwise).
+    var ep by remember(season, bare.episodeNumber) { mutableStateOf(bare) }
+    LaunchedEffect(season, bare.episodeNumber) {
+        if (bare.name == null && bare.stillPath == null) runCatching { container.api.seasonEpisodes(info.id, season) }.getOrNull()
+            ?.firstOrNull { it.episodeNumber == bare.episodeNumber }?.let { ep = it }
+    }
+    val mine = episodeEntries(entries, info, names, season, ep.episodeNumber)
     val seen = mine.any { it.finished }
     val part = mine.filter { !it.finished && it.positionMs > 0 }.maxByOrNull { it.updatedAt }
     var busy by remember { mutableStateOf<String?>(null) }
@@ -421,6 +497,18 @@ private fun EpisodeSheet(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).focusFrame(),
                         colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
                     ) { Text("▶  كمّل من ${epClock(part.positionMs)}", fontWeight = FontWeight.Bold, fontSize = d.body) }
+                }
+                // The source I watched this show from: one press for the next episode.
+                val pref = lastSource?.let { id -> (subs + extras).firstOrNull { it.first == id } }
+                if (part == null && pref != null) {
+                    Button(
+                        onClick = { go(pref.first, pref.second, false) }, enabled = busy == null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).focusFrame(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
+                    ) {
+                        if (busy == pref.first) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF1C1206))
+                        else Text("▶  شاهد من ${pref.second}", fontWeight = FontWeight.Bold, fontSize = d.body)
+                    }
                 }
                 if (subs.isNotEmpty()) {
                     Text("اشتراكاتي", fontSize = d.body, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))

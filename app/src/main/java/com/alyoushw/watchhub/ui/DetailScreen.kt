@@ -533,12 +533,16 @@ private fun DetailContent(
     val dims = rememberSeriesDims()
     val entries by container.history.entries.collectAsStateWithLifecycle()
     var tukFor by remember(info.id) { mutableStateOf<com.alyoushw.watchhub.data.SourceQuery?>(null) }
+    val showNames = rememberShowNames(info, isAnime)
+    val lastEp = remember(entries, showNames) { if (series) lastOf(entries, info, showNames) else null }
+    var sheetFor by remember(info.id) { mutableStateOf<EpisodeReq?>(null) }
     tukFor?.let { q ->
         androidx.activity.compose.BackHandler { tukFor = null }
         TukTukFinderScreen(SourceLookup(q, info.title, poster = TmdbApi.image(info.backdropPath, "w500"), providerId = "tuktuk"), TUKTUK_HOME, autoPlay = true) { tukFor = null }
         return
     }
 
+    sheetFor?.let { r -> SeriesEpisodeSheet(info, isAnime, showNames, lastEp, r, { q -> tukFor = q }) { sheetFor = null } }
     LazyColumn(
         modifier = Modifier.tvScrollAssist(listState),
         state = listState,
@@ -547,9 +551,9 @@ private fun DetailContent(
     ) {
         if (series) {
             item(key = "hero") {
-                SeriesHero(info, saved != null, resumeOf(entries, info),
+                SeriesHero(info, saved != null, lastEp,
                     onToggleSaved = { if (saved == null) onAdd() else scope.launch { container.store.removeWatch(saved.key) } },
-                    onResume = { playEntry(context, container, it) },
+                    onResume = { sheetFor = it },
                     onEpisodes = { scope.launch { listState.animateScrollToItem(if (isAnime) 4 else 5) } })
             }
             item(key = "story") { SeriesColumn(dims) { Story(info, pad = 0.dp) } }
@@ -578,7 +582,7 @@ private fun DetailContent(
                     ExtraSourcesButton(info, isAnime, onOpenSources, filled = false)
                 }
             }
-            item(key = "episodes") { SeriesEpisodes(info, isAnime) { q -> tukFor = q } }
+            item(key = "episodes") { SeriesEpisodes(info, isAnime, showNames, lastEp, sheetFor, { sheetFor = it }) { q -> tukFor = q } }
         }
         if (!series) item {
             Header(info) {
