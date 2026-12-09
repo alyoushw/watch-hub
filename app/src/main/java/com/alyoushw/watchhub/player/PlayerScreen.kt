@@ -253,11 +253,13 @@ fun PlayerScreen(
     }
     if (attachSubtitles) SubtitleAttachmentDialog(onDismiss = { attachSubtitles = false }, onUrl = onAttachSubtitle, onFile = onAttachSubtitleFile)
     // «تحسين الصوت»: a mode, the bass, how much louder, and even loudness. Kept for every episode and film.
-    var soundMode by remember { mutableIntStateOf(prefs.getInt("soundMode", 0)) }
+    // One switch over everything: off = the sound exactly as the file has it; on = my last choices (kept for every show).
+    var soundOn by remember { mutableStateOf(prefs.getBoolean("soundOn", false)) }
+    var soundMode by remember { mutableIntStateOf(prefs.getInt("soundMode2", 1)) }
     var soundBass by remember { mutableIntStateOf(prefs.getInt("soundBass", 0)) }
     var soundGain by remember { mutableIntStateOf(prefs.getInt("soundGain", 100)) }
     var soundEven by remember { mutableStateOf(prefs.getBoolean("soundEven", false)) }
-    val boost = soundMode != 0 || soundBass != 0 || soundGain != 100 || soundEven
+    val boost = soundOn && (soundMode != 0 || soundBass != 0 || soundGain != 100 || soundEven)
     /** Sleep timer: when to stop (ms clock), or stop at the end of this item. */
     var sleepAt by remember { mutableStateOf<Long?>(null) }
     var sleepAtEnd by remember { mutableStateOf(false) }
@@ -380,29 +382,30 @@ fun PlayerScreen(
 
     // «تحسين الصوت»: Android's own sound effects on the player's audio session (light, no extra library). Each one is optional:
     // a device that lacks one simply goes without it.
-    DisposableEffect(soundMode, soundBass, soundGain, soundEven, player.audioSessionId) {
+    DisposableEffect(soundOn, soundMode, soundBass, soundGain, soundEven, player.audioSessionId) {
         val session = player.audioSessionId
         val made = mutableListOf<android.media.audiofx.AudioEffect>()
         val dynamics = mutableListOf<Any>()
         if (session != 0 && boost) {
             // Louder: the chosen level plus what the mode adds (in millibels).
-            val modeGain = when (soundMode) { 1 -> 200; 2 -> 300; 3 -> 500; else -> 0 }
-            val mb = (2000.0 * kotlin.math.log10(soundGain / 100.0)).toInt() + modeGain
+            // Each mode is clearly louder in its own way («الأصوات الهادئة» is the old strong boost, +9 dB).
+            val modeGain = when (soundMode) { 1 -> 900; 2 -> 600; 3 -> 700; 4 -> 800; 5 -> 400; else -> 0 }
+            val mb = ((2000.0 * kotlin.math.log10(soundGain / 100.0)).toInt() + modeGain).coerceAtMost(1500)
             if (mb > 0) runCatching { made += android.media.audiofx.LoudnessEnhancer(session).apply { setTargetGain(mb); enabled = true } }
-            val bassStrength = (listOf(0, 350, 650, 1000)[soundBass.coerceIn(0, 3)] + when (soundMode) { 1 -> 300; 4 -> 200; else -> 0 }).coerceAtMost(1000)
+            val bassStrength = (listOf(0, 350, 650, 1000)[soundBass.coerceIn(0, 3)] + when (soundMode) { 2 -> 700; 5 -> 400; else -> 0 }).coerceAtMost(1000)
             if (bassStrength > 0) runCatching {
                 made += android.media.audiofx.BassBoost(0, session).apply { if (strengthSupported) setStrength(bassStrength.toShort()); enabled = true }
             }
-            if (soundMode != 0) runCatching {
+            if (soundMode >= 2) runCatching {
                 val eq = android.media.audiofx.Equalizer(0, session)
                 val (lo, hi) = eq.bandLevelRange.let { it[0].toInt() to it[1].toInt() }
                 for (band in 0 until eq.numberOfBands) {
                     val hz = eq.getCenterFreq(band.toShort()) / 1000
                     val level = when (soundMode) {
-                        1 -> when { hz < 250 -> 300; hz > 6000 -> 250; else -> 0 }            // سينما: أعمق وأوضح
-                        2 -> when { hz < 250 -> -400; hz in 1000..4500 -> 500; else -> 0 }    // حوار: الكلام فوق
-                        3 -> when { hz < 200 -> -300; hz in 800..4000 -> 300; else -> 0 }     // ليلي: بدون هدير
-                        4 -> when { hz < 250 -> 250; hz in 500..2000 -> -100; hz > 5000 -> 250; else -> 0 }
+                        2 -> when { hz < 250 -> 600; hz > 6000 -> 400; else -> 0 }            // سينما: أعمق وأوضح
+                        3 -> when { hz < 250 -> -600; hz in 1000..4500 -> 900; else -> 0 }    // حوار: الكلام فوق
+                        4 -> when { hz < 200 -> -500; hz in 800..4000 -> 400; else -> 0 }     // ليلي: بدون هدير
+                        5 -> when { hz < 250 -> 500; hz in 500..2000 -> -200; hz > 5000 -> 500; else -> 0 }
                         else -> 0
                     }
                     eq.setBandLevel(band.toShort(), level.coerceIn(lo, hi).toShort())
@@ -411,7 +414,7 @@ fun PlayerScreen(
                 made += eq
             }
             // Even loudness (and the night mode): quiet parts up, loud parts down. Android 9 and newer.
-            if ((soundEven || soundMode == 3) && android.os.Build.VERSION.SDK_INT >= 28) runCatching {
+            if ((soundEven || soundMode == 4) && android.os.Build.VERSION.SDK_INT >= 28) runCatching {
                 val cfg = android.media.audiofx.DynamicsProcessing.Config.Builder(
                     android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, false, 0, true, 1, false, 0, true,
                 ).build()
@@ -915,11 +918,17 @@ fun PlayerScreen(
                 )
             } else if (menu == Menu.SOUND) {
                 SoundPanel(
-                    mode = soundMode, bass = soundBass, gain = soundGain, even = soundEven,
-                    onMode = { soundMode = it; prefs.edit().putInt("soundMode", it).apply() },
-                    onBass = { soundBass = it; prefs.edit().putInt("soundBass", it).apply() },
-                    onGain = { soundGain = it; prefs.edit().putInt("soundGain", it).apply() },
-                    onEven = { soundEven = !soundEven; prefs.edit().putBoolean("soundEven", soundEven).apply() },
+                    on = soundOn, mode = soundMode, bass = soundBass, gain = soundGain, even = soundEven,
+                    // Any choice switches it on; switching on with nothing chosen gives «الأصوات الهادئة».
+                    onToggle = {
+                        soundOn = !soundOn
+                        if (soundOn && soundMode == 0 && soundBass == 0 && soundGain == 100 && !soundEven) { soundMode = 1; prefs.edit().putInt("soundMode2", 1).apply() }
+                        prefs.edit().putBoolean("soundOn", soundOn).apply()
+                    },
+                    onMode = { soundMode = it; soundOn = true; prefs.edit().putInt("soundMode2", it).putBoolean("soundOn", true).apply() },
+                    onBass = { soundBass = it; soundOn = true; prefs.edit().putInt("soundBass", it).putBoolean("soundOn", true).apply() },
+                    onGain = { soundGain = it; soundOn = true; prefs.edit().putInt("soundGain", it).putBoolean("soundOn", true).apply() },
+                    onEven = { soundEven = !soundEven; soundOn = true; prefs.edit().putBoolean("soundEven", soundEven).putBoolean("soundOn", true).apply() },
                     flash = { flash(Indicator(PlayerIcons.Volume, it)) },
                     onBack = { menu = Menu.AUDIO },
                     onClose = { menu = null },
@@ -1356,7 +1365,7 @@ private fun MenuPanel(
                         if (onMoreAudio != null) item { MenuRow("ما لقيت كل الأصوات؟ اعرض أصوات القناة كلها", selected = false, onClick = onMoreAudio) }
                         if (options.size <= 1 && onMoreAudio == null) item { Hint("هذا الملف فيه صوت واحد بس") }
                         item { SectionLabel("خيارات") }
-                        item { MenuRow("🔊  تحسين الصوت  ›", selected = boost, modifier = if (options.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier, onClick = onBoost) }
+                        item { MenuRow(if (boost) "🔊  تحسين الصوت: شغّال  ›" else "🔈  تحسين الصوت: طافي  ›", selected = boost, modifier = if (options.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier, onClick = onBoost) }
                         item { MenuRow("ما فيه صوت؟ استخدم قارئ الصوت الداخلي", selected = softwareAudio, onClick = onSoftwareAudio) }
                     }
                 }
@@ -1582,23 +1591,23 @@ private fun QualityPanel(
     }
 }
 
-private val SoundModes = listOf("عادي" to "", "🎬  سينما" to "باس أعمق وصوت أعرض", "🗣️  حوار" to "الكلام أوضح فوق الموسيقى",
-    "🌙  ليلي" to "يرفع الهادي ويخفّض العالي", "🎵  موسيقى" to "متوازن للأغاني")
+private val SoundModes = listOf("بدون وضع" to "", "🔉  الأصوات الهادئة" to "يرفع الصوت كله بقوة", "🎬  سينما" to "باس أعمق وصوت أعرض",
+    "🗣️  حوار" to "الكلام أوضح فوق الموسيقى", "🌙  ليلي" to "يرفع الهادي ويخفّض العالي", "🎵  موسيقى" to "متوازن للأغاني")
 private val SoundBass = listOf("إيقاف", "خفيف", "متوسط", "قوي")
 private val SoundGains = listOf(100, 130, 160, 200, 280)
 
 /** «تحسين الصوت»: its own page under the sound menu, every choice one row (easy with a TV remote). */
 @Composable
 private fun SoundPanel(
-    mode: Int, bass: Int, gain: Int, even: Boolean,
-    onMode: (Int) -> Unit, onBass: (Int) -> Unit, onGain: (Int) -> Unit, onEven: () -> Unit,
+    on: Boolean, mode: Int, bass: Int, gain: Int, even: Boolean,
+    onToggle: () -> Unit, onMode: (Int) -> Unit, onBass: (Int) -> Unit, onGain: (Int) -> Unit, onEven: () -> Unit,
     flash: (String) -> Unit, onBack: () -> Unit, onClose: () -> Unit,
 ) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
     fun summary(m: Int = mode, b: Int = bass, g: Int = gain) =
         listOfNotNull(SoundModes[m].first.trim().takeIf { m != 0 }, "باس ${SoundBass[b]}".takeIf { b != 0 }, "$g%".takeIf { g != 100 })
-            .joinToString(" · ").ifBlank { "الصوت عادي" }
+            .joinToString(" · ").ifBlank { "الصوت عادي" }.let { "تحسين الصوت شغّال: $it" }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(340.dp).background(Color(0xF2141210))
@@ -1606,22 +1615,28 @@ private fun SoundPanel(
         ) {
             Text("تحسين الصوت", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             LazyColumn(contentPadding = PaddingValues(vertical = 6.dp)) {
+                // The switch comes first, and the remote starts on it: one press back to the plain sound, one more to bring my choices back.
+                item {
+                    MenuRow(if (on) "✓  تحسين الصوت شغّال — اضغط لإيقافه" else "تحسين الصوت طافي (الصوت الأصلي) — اضغط لتشغيله", selected = on,
+                        modifier = Modifier.focusRequester(firstFocus)) {
+                        onToggle(); flash(if (on) "🔈 الصوت الأصلي بدون تحسين" else "🔊 تحسين الصوت شغّال")
+                    }
+                }
                 item { MenuRow("‹  رجوع للأصوات", selected = false, onClick = onBack) }
                 item { SectionLabel("الوضع") }
                 items(SoundModes.size) { i ->
                     val (name, about) = SoundModes[i]
-                    MenuRow(if (about.isEmpty()) name else "$name — $about", selected = i == mode,
-                        modifier = if (i == mode) Modifier.focusRequester(firstFocus) else Modifier) { onMode(i); flash("🔊 " + summary(m = i)) }
+                    MenuRow(if (about.isEmpty()) name else "$name — $about", selected = on && i == mode) { onMode(i); flash("🔊 " + summary(m = i)) }
                 }
                 item { SectionLabel("الباس") }
-                items(SoundBass.size) { i -> MenuRow(SoundBass[i], selected = i == bass) { onBass(i); flash("🔊 " + summary(b = i)) } }
+                items(SoundBass.size) { i -> MenuRow(SoundBass[i], selected = on && i == bass) { onBass(i); flash("🔊 " + summary(b = i)) } }
                 item { SectionLabel("تكبير الصوت") }
-                items(SoundGains) { g -> MenuRow(if (g == 100) "عادي (100%)" else "$g%", selected = g == gain) { onGain(g); flash("🔊 " + summary(g = g)) } }
+                items(SoundGains) { g -> MenuRow(if (g == 100) "عادي (100%)" else "$g%", selected = on && g == gain) { onGain(g); flash("🔊 " + summary(g = g)) } }
                 item { SectionLabel("ثبات الصوت") }
                 if (android.os.Build.VERSION.SDK_INT >= 28) item {
-                    MenuRow("صوت ثابت بين الحلقات والمصادر", selected = even) { onEven(); flash(if (!even) "🔊 صوت ثابت شغّال" else "🔊 صوت ثابت طافي") }
+                    MenuRow("صوت ثابت بين الحلقات والمصادر", selected = on && even) { onEven(); flash(if (!even) "🔊 صوت ثابت شغّال" else "🔊 صوت ثابت طافي") }
                 } else item { Hint("يحتاج أندرويد 9 أو أحدث") }
-                item { Hint("اختيارك يتحفظ لكل الحلقات والأفلام.") }
+                item { Hint("اختيارك يتحفظ ويشتغل على كل المسلسلات والأفلام والقنوات.") }
             }
         }
     }
