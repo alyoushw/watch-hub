@@ -375,13 +375,29 @@ class WatchHistory(context: Context) {
      * For the "تابع المشاهدة" row: one card per film or series, no matter how many sources/accounts
      * it was watched on (the most recently watched spot wins), with finished films left out.
      */
+    /**
+     * Ties entries of one show to its TMDB page (an IPTV «AR-ANM-S: The Apothecary Diaries» and Animeify's «Kusuriya no
+     * Hitorigoto 3rd Season»): Continue Watching then shows one card, the last episode from whichever source. Their times stay.
+     */
+    fun link(keys: Set<String>, tmdbId: Int) {
+        val changed = mutableListOf<WatchEntry>()
+        synchronized(this) {
+            val next = _entries.value.map { e -> if (e.key in keys && e.tmdbId == null) e.copy(tmdbId = tmdbId).also { changed += it } else e }
+            if (changed.isEmpty()) return
+            _entries.value = next
+            write(next)
+        }
+        changed.forEach { onChange?.invoke(it, it.key, null, false) }
+    }
+
     fun continueList(): List<WatchEntry> {
         val hidden = _continueHidden.value
         val seen = mutableSetOf<String>()
         // Both the TMDB id and the name: an Animeify episode (no TMDB id) and the same show from an IPTV account make one card.
         fun firstOfGroup(e: WatchEntry): Boolean {
             val base = if (e.isEpisode) "tv" else "movie"
-            val keys = listOfNotNull(e.tmdbId?.let { "$base:$it" },
+            val tmdb = e.tmdbId ?: e.sourceRef?.query?.tmdbId ?: e.animeRef?.takeIf { it.detailType == base }?.detailId
+            val keys = listOfNotNull(tmdb?.let { "$base:$it" },
                 XtreamApi.normalizeTitle(e.title).takeIf { it.isNotBlank() }?.let { "$base:$it" }).ifEmpty { listOf(e.key) }
             val fresh = keys.none { it in seen }
             seen.addAll(keys)

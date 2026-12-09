@@ -537,6 +537,12 @@ private fun DetailContent(
     val lastEp = remember(entries, showNames) { if (series) lastOf(entries, info, showNames) else null }
     var sheetFor by remember(info.id) { mutableStateOf<EpisodeReq?>(null) }
     val seasonMap = rememberSeasonMap(info)
+    // Every episode of this show from any source joins one Continue Watching card.
+    LaunchedEffect(entries, showNames) {
+        if (!series) return@LaunchedEffect
+        val keys = entries.filter { it.tmdbId == null && belongsTo(it, info, showNames) }.map { it.key }.toSet()
+        if (keys.isNotEmpty()) container.history.link(keys, info.id)
+    }
     // Opened from a Continue Watching card: that episode's sheet at once (once the seasons are counted).
     val pending by container.pendingSheet.collectAsStateWithLifecycle()
     LaunchedEffect(pending, seasonMap.ready, entries.isNotEmpty()) {
