@@ -37,3 +37,4 @@ Every change, without being reminded (the owner checks each one on a phone, an A
 - Old devices: minSdk 26; keep working on Android 8 and 9 (no API above 26 without a version check).
 - No crashes: network and parsing in try/catch (rethrow CancellationException), no `!!` on data from sites or servers.
 - Layout: text and spacing fit a normal phone, then a tablet / car screen / TV (see SeriesDims).
+- Icons: never emoji (🔊🎬🌙…) or text symbols (✓ › ‹) as icons. Use refined vector icons in one consistent style (Material icons or the app's own PlayerIcons paths), tinted with the app's colours (Gold when selected), the same size within a list; switches and badges drawn in the app's colours. Elegant and premium, never old-fashioned.
