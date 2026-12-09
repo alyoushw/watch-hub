@@ -218,7 +218,12 @@ class CloudSync(
         stats?.clearRemote()
         store.switchWatchProfile(from, to, discardCurrent)
         settings.switchProfile(from, to, discardCurrent)
-        prefs.edit().putString(KEY_PROFILE, to).commit()
+        // The device's copy of an account is dropped when leaving it, so the next visit must fetch its whole history
+        // again (not only what changed since the last sync, which left the history and home page empty after a switch).
+        prefs.edit().putString(KEY_PROFILE, to).apply {
+            if (discardCurrent && from.startsWith("u:")) remove("hist_since_" + from.removePrefix("u:"))
+            if (to.startsWith("u:")) remove("hist_since_" + to.removePrefix("u:"))
+        }.commit()
     }
 
     /** True when this device shows the guest's data (nobody signed in). */
