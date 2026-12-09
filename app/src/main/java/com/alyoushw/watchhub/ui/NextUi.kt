@@ -254,8 +254,11 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
             Column(Modifier.weight(1f).fillMaxSize()) {
             if (current != null && TOP_TABS.any { it.first == current }) {
                 Row(Modifier.fillMaxWidth().then(if (tv) Modifier else Modifier.statusBarsPadding()).padding(start = 16.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Watch ", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("Hub", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Gold)
+                    // One line of text: in the Arabic (right-to-left) layout two separate words were laid out as «Hub Watch».
+                    Text(androidx.compose.ui.text.buildAnnotatedString {
+                        append("Watch ")
+                        pushStyle(androidx.compose.ui.text.SpanStyle(color = Gold)); append("Hub"); pop()
+                    }, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                     androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
                     AccountBubble(container.cloud, onSettings = { nav.navigate("settings") })
                 }
@@ -734,7 +737,8 @@ private fun MatchesStrip(nav: NavHostController) {
         val mine = m.leagueSlug in favLeagues || m.homeId in favIds || m.awayId in favIds
         val day = java.time.Instant.ofEpochMilli(m.startMs).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
         mine && (m.state == "in" || (day == today && m.startMs > now - 3 * 3600_000L))
-    }.sortedWith(compareBy({ if (it.state == "in") 0 else 1 }, { it.startMs })).take(12)
+    // My teams' matches first, then the rest (each group: live first, then by time).
+    }.sortedWith(compareBy({ if (it.homeId in favIds || it.awayId in favIds) 0 else 1 }, { if (it.state == "in") 0 else 1 }, { it.startMs })).take(12)
     if (favLeagues.isEmpty() && favTeams.isEmpty()) {
         Row(
             Modifier.padding(horizontal = 16.dp).fillMaxWidth().focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))

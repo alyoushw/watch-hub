@@ -142,7 +142,9 @@ class EgyBestSourceProvider : WatchSourceProvider {
             links.take(4).mapIndexed { i, link -> async {
                 try {
                     val host = link.url.toHttpUrl().host
-                    if (host == VID_HOST) coHls(link.url)?.let { listOf(SourceVariant("egyco-$i", "EgyBest HD", it, SourceTransport.HLS)) }.orEmpty()
+                    if (host == VID_HOST) coHls(link.url)?.let { listOf(SourceVariant("egyco-$i", "EgyBest HD", it, SourceTransport.HLS,
+                        // The stream's link only opens with the same browser name that read the player page (else 403).
+                        httpHeaders = mapOf("User-Agent" to AGENT))) }.orEmpty()
                     else if (host in EMBED_HOSTS) embeds.resolveEmbed(link.url, CO_BASE, link.label, i.toString(), EMBED_HOSTS).filter { probe.compatible(it) }
                     else emptyList()
                 } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
