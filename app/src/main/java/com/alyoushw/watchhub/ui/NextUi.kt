@@ -145,12 +145,17 @@ private enum class NextTab(val route: String, val label: String, val icon: Image
     SERIES("n-series", "مسلسلات", WhIcons.Tv),
     MOVIES("n-movies", "أفلام", WhIcons.Movie),
     EPISODES("n-episodes", "الحلقات", WhIcons.CalendarMonth),
+    // in the bottom bar only when switched on (Settings › يوتيوب واشتراكاتي)
+    YOUTUBE("youtube", "يوتيوب", com.alyoushw.watchhub.player.PlayerIcons.YouTube),
 }
 
 /** The top tabs of the home area: لك · مسلسلات · أفلام · أنمي · مباريات. */
 private val TOP_TABS = listOf("n-home" to "لك", "n-series" to "مسلسلات", "n-movies" to "أفلام", "anime" to "أنمي", "matches" to "مباريات")
-private fun bottomTabs(kora: Boolean): List<NextTab> =
-    NextTab.entries.take(5).toMutableList().also { if (kora) it.add(it.indexOf(NextTab.FAVS), NextTab.KORA) }
+private fun bottomTabs(kora: Boolean, youtube: Boolean): List<NextTab> =
+    NextTab.entries.take(5).toMutableList().also {
+        if (kora) it.add(it.indexOf(NextTab.FAVS), NextTab.KORA)
+        if (youtube) it.add(it.indexOf(NextTab.MORE), NextTab.YOUTUBE)
+    }
 
 private fun NavHostController.goTab(route: String) = navigate(route) {
     popUpTo(graph.findStartDestination().id)
@@ -195,7 +200,8 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
     val backStack by nav.currentBackStackEntryAsState()
     val current = backStack?.destination?.route
     val koraTab by container.settings.koraTab.collectAsStateWithLifecycle()
-    val tabsList = remember(koraTab) { bottomTabs(koraTab) }
+    val youtubeTab by container.settings.youtubeEnabled.collectAsStateWithLifecycle()
+    val tabsList = remember(koraTab, youtubeTab) { bottomTabs(koraTab, youtubeTab) }
     val tv = isTv()
     val rail = tv || isWideShort()
     // Live channels take the whole screen on phones.
@@ -303,6 +309,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 }
                 composable("watchlist") { WatchlistScreen(onOpen = { t, i -> nav.openDetail(t, i) }) }
                 composable("subscriptions") { SubscriptionsScreen() }
+                composable(NextTab.YOUTUBE.route) { YouTubeLauncher() }
                 composable("devices") { DevicesScreen() }
                 composable("settings") { SettingsScreen(onOpenXtream = { nav.navigate("xtream") }, onOpenHistory = { nav.navigate("watch-history") }, onOpenTitle = { t, i -> nav.openDetail(t, i) }) }
                 composable("watch-history") { WatchHistoryScreen(onBack = { nav.popBackStack() }) }
@@ -1950,6 +1957,7 @@ private fun MoreScreen(nav: NavHostController) {
     val container = appContainer()
     val xtream by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     val subscriptions by container.settings.subscriptionsTab.collectAsStateWithLifecycle()
+    val youtube by container.settings.youtubeEnabled.collectAsStateWithLifecycle()
     val cloudState by container.cloud.state.collectAsStateWithLifecycle()
     val signedIn = cloudState is com.alyoushw.watchhub.data.CloudSync.State.SignedIn
     val tiles = buildList {
@@ -1963,6 +1971,7 @@ private fun MoreScreen(nav: NavHostController) {
         add(MoreTile(WhIcons.Download, "التنزيلات", "downloads"))
         add(MoreTile(WhIcons.Schedule, "سجل المشاهدة", "watch-history"))
         if (subscriptions) add(MoreTile(WhIcons.Account, "اشتراكاتي", "subscriptions"))
+        if (youtube) add(MoreTile(com.alyoushw.watchhub.player.PlayerIcons.YouTube, "يوتيوب", NextTab.YOUTUBE.route))
         if (signedIn) add(MoreTile(WhIcons.Tv, "أجهزتي", "devices"))
         add(MoreTile(Icons.Filled.Settings, "الإعدادات", "settings"))
     }
