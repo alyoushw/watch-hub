@@ -14,6 +14,8 @@ import com.alyoushw.watchhub.data.XtreamApi
 import com.alyoushw.watchhub.data.WatchHistory
 import com.alyoushw.watchhub.data.CloudSync
 import com.alyoushw.watchhub.data.MediaType
+import kotlinx.coroutines.launch
+import com.alyoushw.watchhub.data.WatchEntry
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -80,6 +82,23 @@ class AppContainer(context: Context) {
 
 
     init {
+        // My IPTV accounts made ready in the background a little after start: lists, matching, and the episodes of
+        // the series I am watching (the most recent first), so pages and play open without waiting.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+            try {
+                kotlinx.coroutines.delay(8_000)
+                val accounts = settings.xtreamAccounts.value.filter { it.isComplete }
+                if (accounts.isNotEmpty()) {
+                    val since = System.currentTimeMillis() - 45L * 24 * 60 * 60_000
+                    val watching = history.entries.value.asSequence()
+                        .filter { it.kind == WatchEntry.EPISODE && it.seriesId != null && it.updatedAt > since }
+                        .sortedByDescending { it.updatedAt }
+                        .mapNotNull { e -> settings.xtreamAccount(e.accountId)?.let { it to e.seriesId!! } }
+                        .distinct().take(if (weakDevice) 6 else 20).toList()
+                    xtream.warm(accounts, watching)
+                }
+            } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
+        }
         // Weak devices fetch the matches boards a few at a time instead of all at once.
         com.alyoushw.watchhub.data.ScoresApi.lowRam = weakDevice
         // A new person on the device: the YouTube sign-in (kept by the in-app browser) goes too.

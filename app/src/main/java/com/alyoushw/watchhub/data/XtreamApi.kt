@@ -216,6 +216,7 @@ data class XtreamItem(
 /** One programme from the channel guide. */
 data class XtreamProgram(val title: String, val start: Date?, val end: Date?)
 
+@kotlinx.serialization.Serializable
 data class XtreamEpisode(
     val id: String,
     val season: Int,
@@ -225,6 +226,7 @@ data class XtreamEpisode(
     val image: String?,
 )
 
+@kotlinx.serialization.Serializable
 data class XtreamSeries(
     val name: String,
     val plot: String?,
@@ -574,7 +576,72 @@ class XtreamApi(private val settings: SettingsStore) {
         return index
     }
 
+    /**
+     * A series' seasons and episodes, ready at once: kept in memory and on the phone from the last time, and refreshed
+     * quietly when older than half an hour (new episodes). Only the first time ever waits for the server.
+     */
     suspend fun series(seriesId: String, account: XtreamAccount = active): XtreamSeries {
+        val key = "${account.host}|${account.username}|s|$seriesId"
+        synchronized(seriesCache) { seriesCache[key] }?.let { (s, at) ->
+            if (System.currentTimeMillis() - at > SERIES_FRESH_MS) refreshSeries(key, seriesId, account)
+            return s
+        }
+        val saved = withContext(Dispatchers.IO) { readSeries(key) }
+        if (saved != null) {
+            remember(key, saved.first, saved.second)
+            if (System.currentTimeMillis() - saved.second > SERIES_FRESH_MS) refreshSeries(key, seriesId, account)
+            return saved.first
+        }
+        return fetchSeries(seriesId, account).also { fresh -> remember(key, fresh, System.currentTimeMillis()); saveSeries(key, fresh) }
+    }
+
+    private val seriesCache = object : LinkedHashMap<String, Pair<XtreamSeries, Long>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<XtreamSeries, Long>>?) = size > 60
+    }
+    private fun remember(key: String, s: XtreamSeries, at: Long) { synchronized(seriesCache) { seriesCache[key] = s to at } }
+    private fun refreshSeries(key: String, seriesId: String, account: XtreamAccount) {
+        if (!refreshing.add(key)) return
+        refreshScope.launch {
+            try {
+                val fresh = fetchSeries(seriesId, account)
+                if (fresh.episodes.isNotEmpty()) { remember(key, fresh, System.currentTimeMillis()); saveSeries(key, fresh) }
+            } catch (_: Exception) { /* keep the saved copy */ } finally { refreshing.remove(key) }
+        }
+    }
+    private fun seriesFile(key: String) = diskDir?.let { java.io.File(it, "s-" + Integer.toHexString(key.hashCode()) + ".json.gz") }
+    private fun readSeries(key: String): Pair<XtreamSeries, Long>? {
+        val f = seriesFile(key)?.takeIf { it.exists() } ?: return null
+        return runCatching {
+            java.util.zip.GZIPInputStream(f.inputStream().buffered()).use { json.decodeFromString(XtreamSeries.serializer(), it.readBytes().decodeToString()) }
+                .takeIf { it.episodes.isNotEmpty() }?.let { it to f.lastModified() }
+        }.getOrNull()
+    }
+    private suspend fun saveSeries(key: String, s: XtreamSeries) = withContext(Dispatchers.IO) {
+        if (s.episodes.isEmpty()) return@withContext
+        val f = seriesFile(key) ?: return@withContext
+        runCatching {
+            f.parentFile?.mkdirs()
+            val tmp = java.io.File(f.parentFile, f.name + ".tmp")
+            java.util.zip.GZIPOutputStream(tmp.outputStream().buffered()).use { it.write(json.encodeToString(XtreamSeries.serializer(), s).encodeToByteArray()) }
+            if (!tmp.renameTo(f)) tmp.delete()
+        }
+    }
+
+    /**
+     * Gets everything ready in the background (like apps that have it all prepared): each account's films and series
+     * lists and their name/TMDB index, then the seasons and episodes of the series I am watching. Opening a page and
+     * pressing play then needs no waiting for the server.
+     */
+    suspend fun warm(accounts: List<XtreamAccount>, watching: List<Pair<XtreamAccount, String>>) {
+        for (a in accounts) for (k in listOf(XtreamKind.SERIES, XtreamKind.MOVIE)) {
+            try { matchIndex(k, a) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
+        }
+        for ((a, id) in watching) {
+            try { series(id, a) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
+        }
+    }
+
+    private suspend fun fetchSeries(seriesId: String, account: XtreamAccount): XtreamSeries {
         val root = call(account, "get_series_info", mapOf("series_id" to seriesId)) as? JsonObject ?: throw notXtream()
         val info = root["info"] as? JsonObject
         // Episodes come as {"1": [...], "2": [...]} on most servers, a plain list on some.
@@ -682,6 +749,7 @@ class XtreamApi(private val settings: SettingsStore) {
 
     companion object {
         private const val DISK_FRESH_MS = 3 * 60 * 60_000L
+        private const val SERIES_FRESH_MS = 30 * 60_000L
         /** "example.com:8080/" → "http://example.com:8080", and drops a pasted "player_api.php". */
         fun normalizeHost(raw: String): String {
             var host = raw.trim().trimEnd('/')
