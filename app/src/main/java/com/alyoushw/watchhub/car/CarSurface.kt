@@ -1,0 +1,189 @@
+package com.alyoushw.watchhub.car
+
+import android.app.Presentation
+import android.graphics.Color
+import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.ViewGroup
+import androidx.activity.OnBackPressedCallback
+import androidx.car.app.AppManager
+import androidx.car.app.CarContext
+import androidx.car.app.SurfaceCallback
+import androidx.car.app.SurfaceContainer
+import androidx.car.app.model.Action
+import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.SearchTemplate
+import androidx.car.app.model.Template
+import androidx.car.app.navigation.model.NavigationTemplate
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.alyoushw.watchhub.R
+
+/**
+ * The car app as one full screen in Watch Hub's own look. Android Auto lets an app draw freely only on a navigation
+ * template's surface: the app's interface (Compose) is drawn there through a private display, and the car's taps
+ * (and drags, where the car sends them) are passed on to it as touches.
+ */
+class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
+    private val ui = CarUiState(carContext, scope, { (carContext.applicationContext as com.alyoushw.watchhub.WatchHubApp).container },
+        openKeyboard = ::openKeyboard)
+    private var display: VirtualDisplay? = null
+    private var presentation: Presentation? = null
+    private var owner: ViewOwner? = null
+    private val main = Handler(Looper.getMainLooper())
+
+    private val back = object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() { if (!ui.back()) screenManager.pop() }
+    }
+
+    private val surfaceCallback = object : SurfaceCallback {
+        override fun onSurfaceAvailable(container: SurfaceContainer) { attach(container) }
+        override fun onVisibleAreaChanged(visibleArea: Rect) { ui.visible.value = Rect(visibleArea) }
+        override fun onSurfaceDestroyed(container: SurfaceContainer) { detach() }
+        override fun onClick(x: Float, y: Float) { tap(x, y) }
+        override fun onScroll(distanceX: Float, distanceY: Float) { drag(distanceX, distanceY) }
+    }
+
+    init {
+        carContext.onBackPressedDispatcher.addCallback(this, back)
+        // Back on this screen (e.g. from the plain lists' own player, which takes the surface): take it again.
+        lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
+            }
+        })
+    }
+
+    private fun openKeyboard() {
+        screenManager.pushForResult(CarKeyboardScreen(carContext, ui.query.value)) { r -> (r as? String)?.let(ui::search) }
+    }
+
+    private fun attach(c: SurfaceContainer) {
+        detach()
+        val surface = c.surface ?: return
+        try {
+            val dm = carContext.getSystemService(DisplayManager::class.java) ?: return
+            val vd = dm.createVirtualDisplay("WatchHubCar", c.width, c.height, c.dpi, surface, DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY)
+            val pres = Presentation(carContext, vd.display, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+            val o = ViewOwner().also { it.start() }
+            val view = ComposeView(pres.context).apply {
+                setViewTreeLifecycleOwner(o)
+                setViewTreeSavedStateRegistryOwner(o)
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+                setContent { CarApp(ui, c.height) }
+            }
+            pres.setContentView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            pres.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            pres.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
+            pres.show()
+            display = vd; presentation = pres; owner = o
+        } catch (e: Exception) {
+            runCatching { presentation?.dismiss() }; runCatching { display?.release() }
+            display = null; presentation = null
+        }
+    }
+
+    private fun detach() {
+        runCatching { presentation?.dismiss() }
+        runCatching { display?.release() }
+        owner?.stop()
+        display = null; presentation = null; owner = null
+    }
+
+    // --- Touches from the car ---
+    private var dragDown = 0L
+    private var dragX = 0f
+    private var dragY = 0f
+    private val endDrag = Runnable { finishDrag() }
+
+    private fun send(action: Int, x: Float, y: Float, down: Long) {
+        val p = presentation ?: return
+        val ev = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+        ev.source = InputDevice.SOURCE_TOUCHSCREEN
+        runCatching { p.dispatchTouchEvent(ev) }
+        ev.recycle()
+    }
+
+    private fun tap(x: Float, y: Float) {
+        finishDrag()
+        val down = SystemClock.uptimeMillis()
+        send(MotionEvent.ACTION_DOWN, x, y, down)
+        main.postDelayed({ send(MotionEvent.ACTION_UP, x, y, down) }, 40)
+        ui.lastTouch = x to y
+    }
+
+    /** A drag the car reports as distances: one finger put down where the last tap was, moved, lifted when it stops. */
+    private fun drag(dx: Float, dy: Float) {
+        if (dragDown == 0L) {
+            dragDown = SystemClock.uptimeMillis()
+            dragX = ui.lastTouch.first; dragY = ui.lastTouch.second
+            send(MotionEvent.ACTION_DOWN, dragX, dragY, dragDown)
+        }
+        dragX -= dx; dragY -= dy
+        send(MotionEvent.ACTION_MOVE, dragX, dragY, dragDown)
+        main.removeCallbacks(endDrag)
+        main.postDelayed(endDrag, 120)
+    }
+
+    private fun finishDrag() {
+        main.removeCallbacks(endDrag)
+        if (dragDown != 0L) send(MotionEvent.ACTION_UP, dragX, dragY, dragDown)
+        dragDown = 0L
+    }
+
+    override fun released() {
+        main.removeCallbacksAndMessages(null)
+        runCatching { carContext.getCarService(AppManager::class.java).setSurfaceCallback(null) }
+        detach()
+        ui.release()
+    }
+
+    override fun onGetTemplate(): Template {
+        // The car's own buttons over the picture: the keyboard for search, and the plain lists (in case a car does
+        // not pass taps on to the screen).
+        val strip = ActionStrip.Builder()
+            .addAction(Action.Builder().setIcon(icon(R.drawable.ic_car_search)).setOnClickListener(::openKeyboard).build())
+            .addAction(Action.Builder().setIcon(icon(R.drawable.ic_car_more)).setOnClickListener { screenManager.push(CarHomeScreen(carContext)) }.build())
+            .build()
+        return NavigationTemplate.Builder().setActionStrip(strip).build()
+    }
+
+    /** A lifecycle and saved state for the interface drawn on the car's screen. */
+    private class ViewOwner : LifecycleOwner, SavedStateRegistryOwner {
+        private val registry = LifecycleRegistry(this)
+        private val saved = SavedStateRegistryController.create(this)
+        override val lifecycle: Lifecycle get() = registry
+        override val savedStateRegistry: SavedStateRegistry get() = saved.savedStateRegistry
+        fun start() {
+            saved.performRestore(Bundle())
+            registry.currentState = Lifecycle.State.RESUMED
+        }
+        fun stop() { registry.currentState = Lifecycle.State.DESTROYED }
+    }
+}
+
+/** The car's own keyboard (only it can type in the car): the text goes back to the search page. */
+class CarKeyboardScreen(context: CarContext, private val start: String) : CarScreen(context) {
+    override fun onGetTemplate(): Template = SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
+        override fun onSearchTextChanged(searchText: String) {}
+        override fun onSearchSubmitted(searchText: String) { setResult(searchText); screenManager.pop() }
+    }).setHeaderAction(Action.BACK).setSearchHint("مسلسل، فيلم أو قناة").setShowKeyboardByDefault(true)
+        .apply { if (start.isNotBlank()) setInitialSearchText(start) }
+        .setItemList(ItemList.Builder().setNoItemsMessage("اكتب الاسم واضغط بحث").build()).build()
+}

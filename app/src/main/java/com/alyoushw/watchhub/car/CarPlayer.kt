@@ -129,7 +129,10 @@ class CarPlayerScreen(context: CarContext, private val items: List<CarItem>, sta
     }
 
     /** Shows the video on the car's surface: through a private display (the usual way), or straight onto it. */
+    private var dead = false
+
     private fun attach(c: SurfaceContainer) {
+        if (dead) return
         detach()
         val surface = c.surface ?: return
         try {
@@ -174,7 +177,8 @@ class CarPlayerScreen(context: CarContext, private val items: List<CarItem>, sta
     override fun released() {
         main.removeCallbacksAndMessages(null)
         save()
-        runCatching { carContext.getCarService(AppManager::class.java).setSurfaceCallback(null) }
+        // The surface goes back to the full-screen page under this one (it takes it again when it shows).
+        dead = true
         detach()
         player.release()
     }

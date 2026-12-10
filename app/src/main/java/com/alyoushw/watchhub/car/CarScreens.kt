@@ -180,7 +180,7 @@ class CarHomeScreen(context: CarContext) : CarScreen(context) {
             screenManager.push(if (a.size == 1) CarCategoriesScreen(carContext, a[0]) else CarAccountsScreen(carContext))
         },
         tile("بحث", image = icon(R.drawable.ic_car_search)) { screenManager.push(CarSearchScreen(carContext)) },
-    ), home = true)
+    ))
 }
 
 /** The IPTV entries of my history, newest first; a series once (its latest episode). */
