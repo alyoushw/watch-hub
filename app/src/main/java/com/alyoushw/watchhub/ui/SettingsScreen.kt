@@ -85,7 +85,7 @@ private val Regions = listOf(
 
 private enum class SettingsPage(val title: String) {
     ACCOUNT("حسابك"), IPTV("حسابات IPTV"), TV_ROW("متابعة المشاهدة على التلفزيون"), APPEARANCE("المظهر"),
-    YOUTUBE("اشتراكاتي"), ABOUT("التحديثات وعن التطبيق"), CLAUDE("البحث الذكي بـ Claude"),
+    YOUTUBE("يوتيوب واشتراكاتي"), ABOUT("التحديثات وعن التطبيق"), CLAUDE("البحث الذكي بـ Claude"),
     KORA("رابط كوره"), APPS("تطبيقاتي الإضافية"), MATCHES("مبارياتي"), ADMIN("لوحة المدير"),
 }
 
@@ -194,7 +194,7 @@ private fun SettingsHome(onOpen: (SettingsPage) -> Unit, onOpenHistory: () -> Un
     SettingsGroup {
         if (isTv()) SettingsRow("📺", "متابعة المشاهدة على التلفزيون", if (watchNext) "مفعّلة" else "مطفية") { onOpen(SettingsPage.TV_ROW) }
         SettingsRow("🎨", "المظهر", when (mode) { "light" -> "فاتح"; "dark" -> "داكن"; else -> "حسب الجهاز" }) { onOpen(SettingsPage.APPEARANCE) }
-        SettingsRow("📅", "اشتراكاتي", if (subs) "ظاهر في الشريط" else "مخفي") { onOpen(SettingsPage.YOUTUBE) }
+        SettingsRow("📅", "يوتيوب واشتراكاتي", listOfNotNull("يوتيوب".takeIf { youtube }, "اشتراكاتي".takeIf { subs }).joinToString(" · ").ifEmpty { "مخفية" }) { onOpen(SettingsPage.YOUTUBE) }
         SettingsRow("🎞️", "لودي نت (تجريبي)", if (lodynet) "مفعّل · مصدر إضافي للأعمال الهندية والآسيوية والتركية" else "مطفي · اضغط للتفعيل") { s.setLodynetEnabled(!lodynet) }
         SettingsRow("⬆️", "التحديثات وعن التطبيق", "النسخة ${com.alyoushw.watchhub.BuildConfig.VERSION_NAME}") { onOpen(SettingsPage.ABOUT) }
     }
@@ -1534,7 +1534,18 @@ private fun LiveLookSection() {
 @Composable
 private fun YouTubeSection() {
     val settings = appContainer().settings
+    val on by settings.youtubeEnabled.collectAsStateWithLifecycle()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "يطلع لك تبويب «يوتيوب»: واجهة يوتيوب نفسها بحسابك، وتقدر تبدّل بين واجهة الجوال والعادية والتلفاز. " +
+                "الحساب اللي تدخل فيه هنا هو نفسه اللي يطلع في شاشة السيارة.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("تفعيل يوتيوب", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            androidx.compose.material3.Switch(checked = on, onCheckedChange = settings::setYoutubeEnabled, modifier = Modifier.focusFrame())
+        }
         val subs by settings.subscriptionsTab.collectAsStateWithLifecycle()
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("إظهار تبويب «اشتراكاتي»", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
