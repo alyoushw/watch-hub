@@ -102,6 +102,16 @@
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|layoutDirection|keyboardHidden"
             android:theme="@style/Theme.WatchHub" />
+        <!-- Share → «افتح في Watch Hub»: a YouTube video from any app opens in the app's YouTube page. -->
+        <activity android:name=".player.YouTubeShareActivity" android:exported="true" android:label="افتح في Watch Hub"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true"
+            android:noHistory="true" android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".player.YouTubeTvActivity"
             android:exported="false"

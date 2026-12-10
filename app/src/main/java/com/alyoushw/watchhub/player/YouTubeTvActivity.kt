@@ -104,6 +104,7 @@ class YouTubeTvActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         prefs = getSharedPreferences("youtube", Context.MODE_PRIVATE)
+        sharedUrl = intent?.getStringExtra(EXTRA_URL)
         // Phones open YouTube's own mobile look (like the app); TVs its TV look. Still switchable.
         val tv = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) ||
             !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
@@ -197,6 +198,9 @@ class YouTubeTvActivity : ComponentActivity() {
         view.requestFocus()
     }
 
+    /** A YouTube link shared to the app, opened once the page is ready. */
+    private var sharedUrl: String? = null
+
     /** Page size for the regular and phone interfaces (1 = Android's normal size). */
     private val pageFactor = androidx.compose.runtime.mutableFloatStateOf(0.75f)
 
@@ -220,7 +224,11 @@ class YouTubeTvActivity : ComponentActivity() {
             view.setInitialScale(Math.round(resources.displayMetrics.density * 100 * pageFactor.value))
         }
         val here = view.url
-        if (keepPage && here != null && here.startsWith("http")) view.loadUrl(here) else view.loadUrl(i.url)
+        // A video shared to the app («افتح في Watch Hub») opens first, in the current look.
+        val shared = sharedUrl?.let { youTubeWatchUrl(it, ui.intValue) }
+        sharedUrl = null
+        if (shared != null) view.loadUrl(shared)
+        else if (keepPage && here != null && here.startsWith("http")) view.loadUrl(here) else view.loadUrl(i.url)
     }
 
     private fun leaveFullscreen() {
@@ -312,6 +320,13 @@ class YouTubeTvActivity : ComponentActivity() {
 
     companion object {
         fun start(context: Context) = context.startActivity(Intent(context, YouTubeTvActivity::class.java))
+
+        private const val EXTRA_URL = "url"
+
+        /** Opens a YouTube video (any YouTube link) in the app's YouTube page. */
+        fun open(context: Context, url: String) = context.startActivity(
+            Intent(context, YouTubeTvActivity::class.java).putExtra(EXTRA_URL, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
 
         /** YouTube's interfaces, as (name, browser id, address): the regular site first. */
         private val Interfaces = listOf(
