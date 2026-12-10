@@ -80,6 +80,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.alyoushw.watchhub.AppContainer
+import com.alyoushw.watchhub.data.WatchEntry
 import com.alyoushw.watchhub.data.Details
 import com.alyoushw.watchhub.data.EpisodeMark
 import com.alyoushw.watchhub.data.MediaType
@@ -528,8 +529,13 @@ private fun DetailContent(
     val subscribedKeys = data.subscriptions.mapNotNull { it.serviceKey }.toSet()
     val onWatch: (StreamingService) -> Unit = { service -> context.watchOn(service, links?.get(service), info.searchTitle) }
     val isAnime = 16 in info.genreIds && (info.originalLanguage == "ja" || "JP" in info.countries)
-    // A series gets the new page (big picture, episodes with their sheet); a film keeps the classic one.
+    // Every title gets the new page (big picture, «وين تشاهده», sources); a series adds its episodes and their sheet.
     val series = info.type == MediaType.TV
+    val newPage = true
+    val filmResume = remember(entries, info.id) {
+        if (series) null else entries.filter { it.kind == WatchEntry.MOVIE && it.tmdbId == info.id && !it.finished && it.positionMs > 60_000 }
+            .maxByOrNull { it.updatedAt }
+    }
     val dims = rememberSeriesDims()
     val entries by container.history.entries.collectAsStateWithLifecycle()
     var tukFor by remember(info.id) { mutableStateOf<com.alyoushw.watchhub.data.SourceQuery?>(null) }
@@ -565,12 +571,14 @@ private fun DetailContent(
         contentPadding = PaddingValues(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        if (series) {
+        if (newPage) {
             item(key = "hero") {
                 SeriesHero(info, saved != null, lastEp, seasonMap,
                     onToggleSaved = { if (saved == null) onAdd() else scope.launch { container.store.removeWatch(saved.key) } },
                     onResume = { sheetFor = it },
-                    onEpisodes = { scope.launch { listState.animateScrollToItem(if (isAnime) 4 else 5) } })
+                    // A film: the main button goes to «وين تشاهده».
+                    onEpisodes = { scope.launch { listState.animateScrollToItem(if (series) (if (isAnime) 4 else 5) else 2) } },
+                    filmResume = filmResume, onPlayFilm = { playEntry(context, container, it) })
             }
             item(key = "story") { SeriesColumn(dims) { Story(info, pad = 0.dp) } }
             item(key = "where") {
@@ -578,7 +586,7 @@ private fun DetailContent(
                     SeriesSection("وين تشاهده", dims)
                     Text("اشتراكاتي", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
                     XtreamWatchButton(
-                        isSeries = true, tmdbId = info.id,
+                        isSeries = series, tmdbId = info.id,
                         titles = listOf(info.title, info.searchTitle).filter { it.isNotBlank() }.distinct(),
                         year = info.year, onOpenSeries = onOpenXtreamSeries,
                     )
@@ -589,7 +597,7 @@ private fun DetailContent(
                 SeriesColumn(dims) {
                     Text("مصادر إضافية", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
                     if (isAnime) {
-                        AnimeifyWatchButton(AnimeLookup(info.title, info.searchTitle, false,
+                        AnimeifyWatchButton(AnimeLookup(info.title, info.searchTitle, !series,
                             info.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }, info.type, info.id,
                             overview = info.overview, overviewIsEnglish = info.overviewIsEnglish,
                             backdrop = info.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }), onOpenAnime, Modifier.fillMaxWidth())
@@ -598,9 +606,9 @@ private fun DetailContent(
                     ExtraSourcesButton(info, isAnime, onOpenSources, filled = false)
                 }
             }
-            item(key = "episodes") { SeriesEpisodes(info, isAnime, showNames, lastEp, seasonMap) { sheetFor = it } }
+            if (series) item(key = "episodes") { SeriesEpisodes(info, isAnime, showNames, lastEp, seasonMap) { sheetFor = it } }
         }
-        if (!series) item {
+        if (!newPage) item {
             Header(info) {
                 // Same «watch in my accounts» check for every title, anime included.
                 XtreamWatchButton(
@@ -614,12 +622,12 @@ private fun DetailContent(
         }
 
         // One clean «مشاهدة» button: the sources (4U, TukTuk, Moviz, TopCinema, EgyBest, LodyNet) live in its picker, not on the page.
-        if (!isAnime && !series) {
+        if (!isAnime && !newPage) {
             item { WatchButtons(info, links, subscribedKeys, onWatch) }
         }
-        if (!series) item { Column(Modifier.padding(horizontal = 16.dp)) { ExtraSourcesButton(info, isAnime, onOpenSources) } }
+        if (!newPage) item { Column(Modifier.padding(horizontal = 16.dp)) { ExtraSourcesButton(info, isAnime, onOpenSources) } }
 
-        if (isAnime && !series) {
+        if (isAnime && !newPage) {
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     AnimeifyWatchButton(AnimeLookup(info.title, info.searchTitle, info.type == MediaType.MOVIE,
@@ -632,7 +640,7 @@ private fun DetailContent(
 
         item {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (saved == null && series) Unit
+                if (saved == null && newPage) Unit
                 else if (saved == null) {
                     OutlinedButton(onClick = onAdd, modifier = Modifier.fillMaxWidth().focusFrame()) {
                         Icon(Icons.Filled.FavoriteBorder, contentDescription = null)
@@ -685,7 +693,7 @@ private fun DetailContent(
             item { Trailers(info.trailers) { context.openUrl(it.url) } }
         }
 
-        if (!series) item { Story(info) }
+        if (!newPage) item { Story(info) }
 
         if (info.facts.isNotEmpty() || info.genres.isNotEmpty()) {
             item { Facts(info, onOpenLink) }

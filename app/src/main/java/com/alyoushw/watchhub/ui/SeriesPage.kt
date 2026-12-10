@@ -96,8 +96,12 @@ internal fun SeriesHero(
     onToggleSaved: () -> Unit,
     onResume: (EpisodeReq) -> Unit,
     onEpisodes: () -> Unit,
+    /** A film: where I stopped in it (any source), played by «كمّل»; else the main button goes to «وين تشاهده». */
+    filmResume: WatchEntry? = null,
+    onPlayFilm: ((WatchEntry) -> Unit)? = null,
 ) {
     val d = rememberSeriesDims()
+    val film = info.type != MediaType.TV
     val api = appContainer().api
     var logo by remember(info.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(info.id) { logo = api.logo(info.type, info.id) }
@@ -130,14 +134,16 @@ internal fun SeriesHero(
     SeriesColumn(d) {
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             // «كمّل» from the last episode I played (any source); after a finished one, the next episode.
-            val req = last?.let { nextReq(it, map) }
+            val req = if (film) null else last?.let { nextReq(it, map) }
             val label = when {
+                film && filmResume != null -> "▶  كمّل · ${formatClock(filmResume.positionMs)}"
+                film -> "▶  مشاهدة"
                 req == null -> "▶  الحلقات"
                 last.finished -> "▶  الحلقة التالية · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
                 else -> "▶  كمّل · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
             }
             Button(
-                onClick = { if (req != null) onResume(req) else onEpisodes() },
+                onClick = { if (film && filmResume != null && onPlayFilm != null) onPlayFilm(filmResume) else if (req != null) onResume(req) else onEpisodes() },
                 modifier = Modifier.weight(1f).heightIn(min = if (d.tv) 56.dp else 52.dp).focusFrame(),
                 colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
             ) { Text(label, fontWeight = FontWeight.Bold, fontSize = d.body, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -150,7 +156,7 @@ internal fun SeriesHero(
             val ctx = LocalContext.current
             OutlinedIconButton(
                 onClick = { ctx.shareTitle(info.title, info.type, info.id) }, modifier = Modifier.size(if (d.tv) 56.dp else 52.dp).focusFrame(CircleShape),
-            ) { Icon(Icons.Filled.Share, contentDescription = "مشاركة المسلسل") }
+            ) { Icon(Icons.Filled.Share, contentDescription = if (film) "مشاركة الفيلم" else "مشاركة المسلسل") }
         }
         Spacer(Modifier.height(14.dp))
         val kind = if (info.type == MediaType.TV) "مسلسل" else "فيلم"
@@ -166,6 +172,13 @@ internal fun SeriesHero(
         Spacer(Modifier.height(12.dp))
         RatingChips(info, d)
     }
+}
+
+/** «1:23:05» / «23:05»: where a film was left. */
+private fun formatClock(ms: Long): String {
+    val t = ms / 1000
+    val h = t / 3600; val m = (t % 3600) / 60; val sec = t % 60
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, sec) else String.format(Locale.US, "%d:%02d", m, sec)
 }
 
 /** IMDb, TMDB (50+ votes only), Metacritic, and Animeify's own for an anime: each in its own chip. */
