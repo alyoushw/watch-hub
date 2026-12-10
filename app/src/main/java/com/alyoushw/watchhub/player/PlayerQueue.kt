@@ -99,6 +99,10 @@ class SeriesMarks(context: Context) {
         }
     }
 
+    /** The intro moved in an episode (the user skipped it by hand elsewhere): the button stays offered through the opening minutes. */
+    fun introVaries(series: String): Boolean = prefs.getBoolean("introVaries:$series", false)
+    fun setIntroVaries(series: String, on: Boolean) { prefs.edit().putBoolean("introVaries:$series", on).apply() }
+
     /** How long before the end the credits start, in ms (learned), or null. */
     fun credits(series: String): Long? = prefs.getLong("credits:$series", -1).takeIf { it > 0 }
 

@@ -870,7 +870,8 @@ class PlayerActivity : ComponentActivity() {
         // Pressed in the last minutes: that is where this series' end credits start.
         if (e?.isEpisode == true && e.seriesId != null && player.duration > 0) {
             val remaining = player.duration - player.currentPosition
-            if (remaining < 240_000) { marks.setCredits(seriesKey(e), remaining); showKey(e)?.let { marks.setCredits(it, remaining) } }
+            // Only a press before the card showed teaches (one on the card would shrink the window every time).
+            if (remaining < 240_000 && session.upNext == null) { marks.setCredits(seriesKey(e), remaining); showKey(e)?.let { marks.setCredits(it, remaining) } }
         }
         if (position < queue.lastIndex) playAt(position + 1)
     }
@@ -908,13 +909,23 @@ class PlayerActivity : ComponentActivity() {
             val key = seriesKey(e)
             // A jump of more than a few seconds in half a second is a seek by the user.
             val seeked = lastPos >= 0 && kotlin.math.abs(pos - lastPos) > 3_000
+            val prev = lastPos
             lastPos = pos
 
             // Intro: where this series' intro was learned, else the first four minutes.
             val learned = introOf(e)
+            // Skipped by hand in the opening minutes where the learned intro is not: this show's intro moves, so the
+            // button stays offered from now on (and the new place is learned) until a skip lands on the pattern again.
+            if (seeked && introPending == null && learned != null && session.skipIntroLabel == null && prev in 0..420_000 &&
+                pos - prev in 20_000..180_000 && prev !in (learned.first - 3_000)..learned.last) {
+                marks.setIntroVaries(key, true)
+                marks.setIntro(key, prev, pos)
+            }
+            val varies = learned != null && marks.introVaries(key)
             session.skipIntroLabel = when {
                 introPending != null -> null
                 learned != null && pos in (learned.first - 3_000)..(learned.last - 5_000) -> "تخطي المقدمة"
+                varies && pos in 5_000..360_000 && pos !in learned!!.first..learned.last && dur > 600_000 -> "تخطي المقدمة"
                 learned == null && pos in 5_000..240_000 && dur > 600_000 -> "تخطي المقدمة +٨٥ث"
                 else -> null
             }
@@ -929,7 +940,8 @@ class PlayerActivity : ComponentActivity() {
             }
 
             // End credits: learned, else the last ~3.5 % (between 30 s and 2 min).
-            val credits = creditsOf(e) ?: (dur * 0.035).toLong().coerceIn(30_000, 120_000)
+            // A learned place gets 20 s to spare (credits are not the same length every episode).
+            val credits = creditsOf(e)?.plus(20_000) ?: (dur * 0.07).toLong().coerceIn(40_000, 150_000)
             val remaining = dur - pos
             val next = queue.getOrNull(position + 1)
             if (next != null && dur > 300_000 && remaining in 1..credits && upNextDismissedFor != e.key) {
@@ -951,12 +963,15 @@ class PlayerActivity : ComponentActivity() {
         val key = seriesKey(e)
         val learned = introOf(e)
         val from = player.currentPosition
-        val to = learned?.last ?: (from + 85_000)
+        val inPattern = learned != null && from in (learned.first - 3_000)..learned.last
+        // On the learned pattern again: the intro is steady. Elsewhere (it moved): skip its usual length from here.
+        if (inPattern) marks.setIntroVaries(key, false)
+        val to = if (inPattern) learned!!.last else from + (learned?.let { it.last - it.first }?.coerceIn(20_000, 180_000) ?: 85_000)
         player.seekTo(to)
         session.skipIntroLabel = null
         // Watched for 30 s: a seek right after corrects where this series' intro ends.
         // Where it was pressed is where the intro starts (after any opening scene), so the button waits for it next time.
-        introPending = IntroLearn(key, learned?.first ?: from, to, System.currentTimeMillis(), showKey(e))
+        introPending = IntroLearn(key, if (inPattern) learned!!.first else from, to, System.currentTimeMillis(), showKey(e))
     }
 
     // ---------- the same channel in other accounts ----------
