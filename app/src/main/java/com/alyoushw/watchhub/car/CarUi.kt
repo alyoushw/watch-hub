@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -170,6 +171,9 @@ class CarUiState(
     }
 
     var youtubeBack: (() -> Boolean)? = null
+    /** YouTube's own full-screen video, drawn over everything while it is on. */
+    val ytFull = mutableStateOf<android.view.View?>(null)
+    var ytFullDone: WebChromeClient.CustomViewCallback? = null
 
     // --- Search ---
     val query = mutableStateOf("")
@@ -355,6 +359,7 @@ private object CarIcons {
         .addPath(addPathNodes(path), fill = SolidColor(Color.White)).build()
     val Live = icon("Live", "M21 6h-7.59l3.29-3.29L16 2l-4 4-4-4-.71.71L10.59 6H3c-1.1 0-2 .89-2 2v12c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.11-.9-2-2-2zm0 14H3V8h18v12zM9 10v8l7-4z")
     val YouTube = icon("YouTube", "M21.58 7.19c-.23-.86-.91-1.54-1.77-1.77C18.25 5 12 5 12 5s-6.25 0-7.81.42c-.86.23-1.54.91-1.77 1.77C2 8.75 2 12 2 12s0 3.25.42 4.81c.23.86.91 1.54 1.77 1.77C5.75 19 12 19 12 19s6.25 0 7.81-.42c.86-.23 1.54-.91 1.77-1.77C22 15.25 22 12 22 12s0-3.25-.42-4.81zM10 15V9l5.2 3L10 15z")
+    val Minus = icon("Minus", "M19 13H5v-2h14v2z")
     val Ok = icon("Ok", "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-13c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5z")
 }
 
@@ -397,6 +402,15 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                                 CarTab.YOUTUBE -> YouTubePage(s, gold)
                             }
                         }
+                    }
+                }
+            }
+            // YouTube's own full-screen video, drawn over everything.
+            val full = s.ytFull.value
+            if (full != null && top == null && s.tab.value == CarTab.YOUTUBE) {
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    androidx.compose.runtime.key(full) {
+                        AndroidView(factory = { (full.parent as? ViewGroup)?.removeView(full); full }, modifier = Modifier.fillMaxSize())
                     }
                 }
             }
@@ -881,14 +895,30 @@ private fun TrackRow(label: String, on: Boolean, gold: Color, onClick: () -> Uni
 }
 
 // ---------------------------------------------------------------------------------------------
-// YouTube (its TV interface, signed in like the app's YouTube tab) with a remote beside it
+// YouTube: the same interface as the app's YouTube tab on the phone (so the same sign-in, history and resume)
 // ---------------------------------------------------------------------------------------------
 
-private const val YT_TV_AGENT = "Mozilla/5.0 (Linux; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36 SMART-TV"
+/** YouTube's three looks, as on the phone: name, browser, address. */
+internal val YtInterfaces = listOf(
+    Triple("العادية", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", "https://www.youtube.com"),
+    Triple("التلفاز", "Mozilla/5.0 (Linux; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36 SMART-TV", "https://www.youtube.com/tv"),
+    Triple("الجوال", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36", "https://m.youtube.com"),
+)
+
+/** The look the car opens: its own choice once made, else the phone's (where the user signed in), else the phone look. */
+internal fun ytStartInterface(carChoice: Int?, phoneChoice: Int?): Int =
+    (carChoice ?: phoneChoice ?: 2).let { if (it in YtInterfaces.indices) it else 2 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun YouTubePage(s: CarUiState, gold: Color) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("youtube", android.content.Context.MODE_PRIVATE) }
+    var ui by remember {
+        mutableIntStateOf(ytStartInterface(prefs.getInt("car_ui", -1).takeIf { it >= 0 }, prefs.getInt("ui3", -1).takeIf { it >= 0 }))
+    }
+    var zoom by remember { mutableFloatStateOf(prefs.getFloat("car_page", 1f)) }
+    val tv = YtInterfaces[ui].third.endsWith("/tv")
     val web = remember { mutableStateOf<WebView?>(null) }
     fun key(code: Int) {
         val w = web.value ?: return
@@ -896,56 +926,86 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
         w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
-    DisposableEffect(Unit) {
-        // The car's back button steps back inside YouTube first.
+    fun scale(w: WebView) {
+        if (tv) { w.settings.useWideViewPort = true; w.settings.loadWithOverviewMode = true; w.setInitialScale(0) }
+        else {
+            w.settings.useWideViewPort = false; w.settings.loadWithOverviewMode = false
+            w.setInitialScale(Math.round(w.resources.displayMetrics.density * 100 * zoom))
+        }
+    }
+    DisposableEffect(ui) {
         var last = 0L
         s.youtubeBack = {
-            val now = System.currentTimeMillis()
-            if (now - last < 1500) false else { last = now; key(KeyEvent.KEYCODE_ESCAPE); true }
+            val w = web.value
+            when {
+                s.ytFull.value != null -> { w?.evaluateJavascript("document.exitFullscreen && document.exitFullscreen()", null); s.ytFull.value = null; s.ytFullDone?.onCustomViewHidden(); true }
+                tv -> { val now = System.currentTimeMillis(); if (now - last < 1500) false else { last = now; key(KeyEvent.KEYCODE_ESCAPE); true } }
+                w?.canGoBack() == true -> { w.goBack(); true }
+                else -> false
+            }
         }
-        onDispose { s.youtubeBack = null; web.value?.destroy(); web.value = null }
+        onDispose { s.youtubeBack = null; s.ytFull.value = null; web.value?.destroy(); web.value = null }
     }
     Row(Modifier.fillMaxSize()) {
-        AndroidView(
-            factory = { c ->
-                WebView(c).apply {
-                    setBackgroundColor(android.graphics.Color.BLACK)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.mediaPlaybackRequiresUserGesture = false
-                    settings.userAgentString = YT_TV_AGENT
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webChromeClient = WebChromeClient()
-                    webViewClient = WebViewClient()
-                    isFocusable = true
-                    isFocusableInTouchMode = true
-                    setInitialScale(0)
-                    loadUrl("https://www.youtube.com/tv")
-                    web.value = this
-                }
-            },
-            modifier = Modifier.weight(1f).fillMaxHeight(),
-        )
-        // The remote: arrows, OK and back, big enough for a car screen.
-        Column(Modifier.width(150.dp).fillMaxHeight().background(Color(0xFF14120F)).padding(10.dp),
+        androidx.compose.runtime.key(ui) {
+            AndroidView(
+                factory = { c ->
+                    WebView(c).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        settings.setSupportZoom(false)
+                        settings.userAgentString = YtInterfaces[ui].second
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = object : WebChromeClient() {
+                            // YouTube's full-screen button: the video over the whole car screen.
+                            override fun onShowCustomView(view: android.view.View, callback: CustomViewCallback) {
+                                s.ytFullDone = callback; s.ytFull.value = view
+                            }
+                            override fun onHideCustomView() { s.ytFull.value = null; s.ytFullDone = null }
+                        }
+                        webViewClient = WebViewClient()
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                        scale(this)
+                        loadUrl(YtInterfaces[ui].third)
+                        web.value = this
+                    }
+                },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+        Column(Modifier.width(if (tv) 150.dp else 84.dp).fillMaxHeight().background(Color(0xFF14120F)).padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
-            RoundButton(Icons.Filled.KeyboardArrowUp, gold, size = 52) { key(KeyEvent.KEYCODE_DPAD_UP) }
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RoundButton(Icons.Filled.KeyboardArrowLeft, gold, size = 46) { key(KeyEvent.KEYCODE_DPAD_LEFT) }
-                    RoundButton(CarIcons.Ok, gold, size = 50, filled = true) { key(KeyEvent.KEYCODE_DPAD_CENTER) }
-                    RoundButton(Icons.Filled.KeyboardArrowRight, gold, size = 46) { key(KeyEvent.KEYCODE_DPAD_RIGHT) }
+            if (tv) {
+                // The remote for the TV look: arrows, OK and back.
+                RoundButton(Icons.Filled.KeyboardArrowUp, gold, size = 52) { key(KeyEvent.KEYCODE_DPAD_UP) }
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RoundButton(Icons.Filled.KeyboardArrowLeft, gold, size = 46) { key(KeyEvent.KEYCODE_DPAD_LEFT) }
+                        RoundButton(CarIcons.Ok, gold, size = 50, filled = true) { key(KeyEvent.KEYCODE_DPAD_CENTER) }
+                        RoundButton(Icons.Filled.KeyboardArrowRight, gold, size = 46) { key(KeyEvent.KEYCODE_DPAD_RIGHT) }
+                    }
+                }
+                RoundButton(Icons.Filled.KeyboardArrowDown, gold, size = 52) { key(KeyEvent.KEYCODE_DPAD_DOWN) }
+                RoundButton(Icons.Filled.ArrowBack, gold, size = 46, mirror = true) { key(KeyEvent.KEYCODE_ESCAPE) }
+            } else {
+                RoundButton(Icons.Filled.ArrowBack, gold, size = 50, mirror = true) { web.value?.let { if (it.canGoBack()) it.goBack() } }
+                // Page size: bigger or smaller text and thumbnails.
+                RoundButton(Icons.Filled.Add, gold, size = 46) {
+                    zoom = (zoom + 0.15f).coerceAtMost(2f); prefs.edit().putFloat("car_page", zoom).apply(); web.value?.let { scale(it); it.reload() }
+                }
+                RoundButton(CarIcons.Minus, gold, size = 46) {
+                    zoom = (zoom - 0.15f).coerceAtLeast(0.5f); prefs.edit().putFloat("car_page", zoom).apply(); web.value?.let { scale(it); it.reload() }
                 }
             }
-            RoundButton(Icons.Filled.KeyboardArrowDown, gold, size = 52) { key(KeyEvent.KEYCODE_DPAD_DOWN) }
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                RoundButton(Icons.Filled.ArrowBack, gold, size = 46, mirror = true) { key(KeyEvent.KEYCODE_ESCAPE) }
-                RoundButton(PlayerIcons.Pause, gold, size = 46) { key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
-            }
+            // Switch the look (the phone and regular looks share the phone's sign-in).
+            Text("الواجهة\n" + YtInterfaces[ui].first, color = gold, fontSize = 12.sp, textAlign = TextAlign.Center, lineHeight = 15.sp,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(CardBg).clickable {
+                    ui = (ui + 1) % YtInterfaces.size; prefs.edit().putInt("car_ui", ui).apply()
+                }.padding(horizontal = 8.dp, vertical = 8.dp))
         }
     }
 }
