@@ -532,12 +532,12 @@ private fun DetailContent(
     // Every title gets the new page (big picture, «وين تشاهده», sources); a series adds its episodes and their sheet.
     val series = info.type == MediaType.TV
     val newPage = true
+    val dims = rememberSeriesDims()
+    val entries by container.history.entries.collectAsStateWithLifecycle()
     val filmResume = remember(entries, info.id) {
         if (series) null else entries.filter { it.kind == WatchEntry.MOVIE && it.tmdbId == info.id && !it.finished && it.positionMs > 60_000 }
             .maxByOrNull { it.updatedAt }
     }
-    val dims = rememberSeriesDims()
-    val entries by container.history.entries.collectAsStateWithLifecycle()
     var tukFor by remember(info.id) { mutableStateOf<com.alyoushw.watchhub.data.SourceQuery?>(null) }
     val showNames = rememberShowNames(info, isAnime)
     val lastEp = remember(entries, showNames) { if (series) lastOf(entries, info, showNames) else null }

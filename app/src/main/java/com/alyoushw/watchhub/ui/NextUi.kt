@@ -309,8 +309,12 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 composable("xtream") {
                     XtreamScreen(onOpenSeries = { id -> nav.navigate("xtream/series/${Uri.encode(id)}") }, onOpenSettings = { nav.navigate("settings") })
                 }
-                composable("xtream/series/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { e ->
-                    XtreamSeriesScreen(seriesId = e.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() })
+                composable("xtream/series/{id}?raw={raw}", arguments = listOf(navArgument("id") { type = NavType.StringType },
+                    navArgument("raw") { type = NavType.BoolType; defaultValue = false })) { e ->
+                    // The new title page; the old IPTV page only as a fallback (or from the new page's own account button).
+                    XtreamSeriesEntry(seriesId = e.arguments?.getString("id").orEmpty(), raw = e.arguments?.getBoolean("raw") == true,
+                        onBack = { nav.popBackStack() },
+                        onOpenDetail = { tmdb -> nav.navigate("detail/${MediaType.TV.path}/$tmdb") { popUpTo("xtream/series/{id}?raw={raw}") { inclusive = true } } })
                 }
                 composable("episode/{key}", arguments = listOf(navArgument("key") { type = NavType.StringType })) { e ->
                     EpisodeScreen(
@@ -361,7 +365,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                             id = id,
                             onBack = { nav.popBackStack() },
                             onOpen = { t, i -> nav.openDetail(t, i) },
-                            onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                            onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}?raw=true") },
                         )
                     } else {
                         DetailScreen(
@@ -371,7 +375,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                             onBack = { nav.popBackStack() },
                             onOpen = { t, i -> nav.openDetail(t, i) },
                             onOpenPerson = { p -> nav.navigate("person/$p") },
-                            onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                            onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}?raw=true") },
                             onOpenAnime = { l -> nav.navigate(l.route()) },
                             onOpenLink = { nav.openLinkFrom(container, it) },
                         )

@@ -260,10 +260,12 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                 )
             }
             composable(
-                route = "xtream/series/{id}",
-                arguments = listOf(navArgument("id") { type = NavType.StringType }),
+                route = "xtream/series/{id}?raw={raw}",
+                arguments = listOf(navArgument("id") { type = NavType.StringType }, navArgument("raw") { type = NavType.BoolType; defaultValue = false }),
             ) { entry ->
-                XtreamSeriesScreen(seriesId = entry.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() })
+                XtreamSeriesEntry(seriesId = entry.arguments?.getString("id").orEmpty(), raw = entry.arguments?.getBoolean("raw") == true,
+                    onBack = { nav.popBackStack() },
+                    onOpenDetail = { tmdb -> nav.navigate("detail/${com.alyoushw.watchhub.data.MediaType.TV.path}/$tmdb") { popUpTo("xtream/series/{id}?raw={raw}") { inclusive = true } } })
             }
             composable("watch-sources/{lookup}", arguments = listOf(navArgument("lookup") { type = NavType.StringType })) { entry ->
                 val lookup = runCatching { decodeSourceLookup(entry.arguments?.getString("lookup").orEmpty()) }.getOrNull()
@@ -309,7 +311,7 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                         id = id,
                         onBack = { nav.popBackStack() },
                         onOpen = { t, i -> nav.openDetail(t, i) },
-                        onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                        onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}?raw=true") },
                     )
                 } else {
                     DetailScreen(
@@ -319,7 +321,7 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                         onBack = { nav.popBackStack() },
                         onOpen = { t, i -> nav.openDetail(t, i) },
                         onOpenPerson = { personId -> nav.navigate("person/$personId") },
-                        onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                        onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}?raw=true") },
                         onOpenAnime = { lookup -> nav.navigate(lookup.route()) },
                     )
                 }

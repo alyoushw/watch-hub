@@ -437,6 +437,26 @@ class XtreamSeriesViewModel(private val api: XtreamApi, private val seriesId: St
     }
 }
 
+/**
+ * An IPTV series opens on the new title page (found on TMDB by the list's own id, else by its name); the old IPTV page
+ * only when it cannot be found there, or when [raw] (asked for from the new page itself).
+ */
+@Composable
+fun XtreamSeriesEntry(seriesId: String, raw: Boolean, onBack: () -> Unit, onOpenDetail: (Int) -> Unit) {
+    val container = appContainer()
+    var fallback by remember(seriesId) { mutableStateOf(raw) }
+    if (!raw) LaunchedEffect(seriesId) {
+        val id = try {
+            val account = container.settings.xtream.value
+            val item = container.xtream.all(XtreamKind.SERIES, account).firstOrNull { it.id == seriesId }
+            item?.tmdb?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+                ?: item?.let { tmdbByName(container, it.name, com.alyoushw.watchhub.data.MediaType.TV) }
+        } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
+        if (id != null) onOpenDetail(id) else fallback = true
+    }
+    if (fallback) XtreamSeriesScreen(seriesId, onBack) else CenteredLoading()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun XtreamSeriesScreen(seriesId: String, onBack: () -> Unit) {

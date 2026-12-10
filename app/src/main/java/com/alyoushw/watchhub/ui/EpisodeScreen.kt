@@ -105,23 +105,29 @@ internal suspend fun resolveWork(container: com.alyoushw.watchhub.AppContainer, 
                 ?.tmdb?.trim()?.toIntOrNull()?.takeIf { it > 0 }?.let { return type to it }
         } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
     }
+    return tmdbByName(container, e.title, type)?.let { type to it }
+}
+
+/** TMDB id of a title known only by its IPTV name: TMDB's search, keeping only a result that is this title by name (and year). */
+internal suspend fun tmdbByName(container: com.alyoushw.watchhub.AppContainer, title: String, type: MediaType): Int? {
     // Else TMDB's search: the name as written (Arabic letters kept: «لعبة», not «لعبه»), then the cleaned one.
-    val plain = e.title.replace(Regex("^\\s*[|\\[]?[A-Za-z0-9-]{2,6}[|\\]:]\\s*"), "").replace(Regex("\\(.*?\\)|\\[.*?]"), " ")
+    val plain = title.replace(Regex("^\\s*[|\\[]?[A-Za-z0-9-]{2,6}[|\\]:]\\s*"), "").replace(Regex("\\(.*?\\)|\\[.*?]"), " ")
         .replace(Regex("\\b(19|20)\\d{2}\\b"), " ").replace(Regex("\\s+"), " ").trim()
-    val name = com.alyoushw.watchhub.data.XtreamApi.normalizeTitle(e.title)
+    val name = com.alyoushw.watchhub.data.XtreamApi.normalizeTitle(title)
     // Only a result that is this show by name (and year when the IPTV name has one): never the first hit whatever it is
     // («شلة منتجة» must not open «شلة بطة»).
     val X = com.alyoushw.watchhub.data.XtreamApi
-    val wanted = setOf(name, X.arabicTitle(e.title)).filter { it.length >= 2 }.flatMap { listOf(it, X.coreTitle(it)) }.filter { it.length >= 2 }.toSet()
-    val year = Regex("\\b(19|20)\\d{2}\\b").find(e.title)?.value?.toIntOrNull()
+    val wanted = setOf(name, X.arabicTitle(title)).filter { it.length >= 2 }.flatMap { listOf(it, X.coreTitle(it)) }.filter { it.length >= 2 }.toSet()
+    val year = Regex("\\b(19|20)\\d{2}\\b").find(title)?.value?.toIntOrNull()
     for (q in listOf(plain, name).filter { it.length >= 2 }.distinct()) {
         val hits = try { container.api.search(q).filter { it.type == type } } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
         val hit = hits.firstOrNull { r ->
-            val n = X.normalizeTitle(listOfNotNull(r.name, r.title).firstOrNull().orEmpty())
+            // Its Arabic name or its original one (an English IPTV name is matched to «Breaking Bad», not «بريكنج باد»).
+            val ns = listOfNotNull(r.name, r.title, r.originalName, r.originalTitle).map { X.normalizeTitle(it) }
             val y = (r.firstAirDate ?: r.releaseDate)?.take(4)?.toIntOrNull()
-            (n in wanted || X.coreTitle(n) in wanted) && (year == null || y == null || kotlin.math.abs(y - year) <= 1)
+            ns.any { n -> n in wanted || X.coreTitle(n) in wanted } && (year == null || y == null || kotlin.math.abs(y - year) <= 1)
         }
-        if (hit != null) return type to hit.id
+        if (hit != null) return hit.id
     }
     return null
 }
