@@ -95,6 +95,8 @@ class AppContainer(context: Context) {
                         .sortedByDescending { it.updatedAt }
                         .mapNotNull { e -> settings.xtreamAccount(e.accountId)?.let { it to e.seriesId!! } }
                         .distinct().take(if (weakDevice) 6 else 20).toList()
+                    // Live channels first (match sources), then films and series.
+                    com.alyoushw.watchhub.ui.warmMatchSources(xtream, accounts)
                     xtream.warm(accounts, watching)
                 }
             } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}

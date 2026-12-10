@@ -680,6 +680,9 @@ fun XtreamSeriesScreen(seriesId: String, onBack: () -> Unit) {
 }
 
 private data class XtreamWatchChoice(val account: XtreamAccount, val item: XtreamItem, val category: String?)
+@kotlinx.serialization.Serializable
+private data class FoundMemo(val account: String, val item: XtreamItem, val category: String? = null)
+private val foundListSerializer = kotlinx.serialization.builtins.ListSerializer(FoundMemo.serializer())
 
 /** A title page opens every matching account version for selection before playback. */
 @Composable
@@ -699,9 +702,16 @@ fun XtreamWatchButton(
     var searching by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(true) }
     var matches by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf<List<XtreamWatchChoice>>(emptyList()) }
     var chooseVersion by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(false) }
+    // What was found last time is shown at once (kept on the phone), then checked again quietly.
+    val memo = remember { context.getSharedPreferences("xtream_found", android.content.Context.MODE_PRIVATE) }
+    val memoKey = "${if (isSeries) "s" else "m"}:$tmdbId:${usable.joinToString(",") { it.id }}"
     LaunchedEffect(isSeries, tmdbId, titles, year, usable) {
         val kind = if (isSeries) XtreamKind.SERIES else XtreamKind.MOVIE
-        matches = emptyList()
+        matches = runCatching {
+            memo.getString(memoKey, null)?.let { kotlinx.serialization.json.Json.decodeFromString(foundListSerializer, it) }
+                ?.mapNotNull { f -> usable.firstOrNull { it.id == f.account }?.let { XtreamWatchChoice(it, f.item, f.category) } }
+        }.getOrNull().orEmpty()
+        if (matches.isNotEmpty()) searching = false
         // Each account shows its result as soon as it has it (a slow account no longer holds up the others).
         val parts = arrayOfNulls<List<XtreamWatchChoice>>(usable.size)
         coroutineScope {
@@ -716,11 +726,17 @@ fun XtreamWatchButton(
                     } catch (e: XtreamException) {
                         emptyList()
                     }
-                    matches = parts.filterNotNull().flatten()
+                    // While checking, the kept result stays on screen until every account has answered.
+                    if (parts.all { it != null } || searching) matches = parts.filterNotNull().flatten()
                 }
             }
         }
+        matches = parts.filterNotNull().flatten()
         searching = false
+        runCatching {
+            memo.edit().putString(memoKey, kotlinx.serialization.json.Json.encodeToString(foundListSerializer,
+                matches.map { FoundMemo(it.account.id, it.item, it.category) })).apply()
+        }
     }
 
     fun play(choice: XtreamWatchChoice) {
