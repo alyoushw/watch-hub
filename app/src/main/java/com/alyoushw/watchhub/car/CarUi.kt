@@ -773,6 +773,7 @@ private fun clock(ms: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 private fun CarPlayer(s: CarUiState, gold: Color) {
     var controls by remember { mutableStateOf(true) }
