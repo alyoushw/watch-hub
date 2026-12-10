@@ -534,13 +534,18 @@ class XtreamApi(private val settings: SettingsStore) {
         // Exact name; else the Arabic part of bilingual names; else the name without «مسلسل», «الموسم …».
         val arabic = titles.map(::arabicTitle).filter { it.length >= 3 }.toSet()
         val core = (wanted + arabic).map(::coreTitle).filter { it.length >= 3 }.toSet()
-        val loose = wanted.flatMap { index.byName[it].orEmpty() }.ifEmpty { arabic.flatMap { index.byArabic[it].orEmpty() } }
+        // Series: every version together (Arabic shows often come as one entry per season: «بطن وظهر», «بطن وظهر 3»).
+        val loose = if (kind == XtreamKind.SERIES)
+            (wanted.flatMap { index.byName[it].orEmpty() } + arabic.flatMap { index.byArabic[it].orEmpty() } + core.flatMap { index.byCore[it].orEmpty() })
+                .distinctBy { it.id }
+        else wanted.flatMap { index.byName[it].orEmpty() }.ifEmpty { arabic.flatMap { index.byArabic[it].orEmpty() } }
             .ifEmpty { core.flatMap { index.byCore[it].orEmpty() } }
         // A year one off is the same show (a series shown late in December, a site's date); a different TMDB id is
         // trusted only when nothing else matches and the year is the same (IPTV lists often carry a wrong id).
         fun near(y: String?) = year == null || y == null || y == year ||
             (y.toIntOrNull() != null && year.toIntOrNull() != null && kotlin.math.abs(y.toInt() - year.toInt()) <= 1)
-        val named = loose.filter { (it.tmdb.isNullOrBlank() || it.tmdb == id) && near(it.year) }
+        // A series' later season is listed with its own (later) year: the year only decides for films.
+        val named = loose.filter { (it.tmdb.isNullOrBlank() || it.tmdb == id) && (kind == XtreamKind.SERIES || near(it.year)) }
             .ifEmpty { if (index.byTmdb[id].isNullOrEmpty()) loose.filter { year != null && it.year == year } else emptyList() }
         return (index.byTmdb[id].orEmpty() + named).distinctBy { it.id }
             .sortedWith(compareBy<XtreamItem> { if (it.tmdb == id) 0 else 1 }

@@ -642,6 +642,20 @@ private fun BackButton(onBack: () -> Unit) {
     IconButton(modifier = Modifier.focusFrame(), onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع") }
 }
 
+private val ARABIC_ORDINALS = listOf("الاول", "الثاني", "الثالث", "الرابع", "الخامس", "السادس", "السابع", "الثامن", "التاسع", "العاشر")
+
+/** The season an IPTV entry's own name gives («بطن وظهر 3», «S03», «الموسم الثالث», «الجزء 2»), or null. */
+internal fun seasonInName(raw: String): Int? {
+    // Without the provider's tag («AR-S:»), brackets, years and quality words; Arabic letters folded.
+    val t = com.alyoushw.watchhub.data.XtreamApi.normalizeTitle(raw)
+    Regex("(?:الموسم|موسم|الجزء|جزء|season|s)\\s*0?(\\d{1,2})\\b").find(t)?.let { return it.groupValues[1].toIntOrNull() }
+    Regex("(?:الموسم|موسم|الجزء|جزء)\\s+(\\S+)").find(t)?.groupValues?.get(1)?.let { w ->
+        ARABIC_ORDINALS.indexOfFirst { it == w }.takeIf { it >= 0 }?.let { return it + 1 }
+    }
+    // A number at the end of the name: «بطن وظهر 3».
+    return Regex("\\s(\\d{1,2})\\s*$").find(t.trim().let { " $it" })?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 2..30 }
+}
+
 /** What a source needs to find one episode of a series. */
 internal class EpisodeWork(
     val tmdb: Int, val name: String?, val originalName: String?, val title: String, val year: String?, val imdbId: String?,
@@ -663,13 +677,24 @@ internal suspend fun resolveEpisodeSource(
         return when {
             src.startsWith("xt:") -> {
                 val account = accounts.firstOrNull { it.id == src.removePrefix("xt:") } ?: return null
-                val item = container.xtream.findMatches(com.alyoushw.watchhub.data.XtreamKind.SERIES, tmdb,
-                    listOfNotNull(w.name, w.originalName, w.title, w.englishName).distinct(), w.year, account).firstOrNull() ?: return null
-                val series = container.xtream.series(item.id, account)
-                val xe = series.episodes.firstOrNull { it.season == season && it.number == ep.episodeNumber }
-                    ?: (if (runIndex >= 0 && inRun != null) series.episodes.firstOrNull { it.season == runIndex + 1 && it.number == inRun } else null)
-                    ?: return null
-                WatchEntry.episode(account, item.id, series.name, series.cover, xe).copy(tmdbId = tmdb) to container.xtream.playUrls(xe, account)
+                // Every version the account has (one with all seasons, or one entry per season): the one that has this episode.
+                val items = container.xtream.findMatches(com.alyoushw.watchhub.data.XtreamKind.SERIES, tmdb,
+                    listOfNotNull(w.name, w.originalName, w.title, w.englishName).distinct(), w.year, account)
+                // An entry named for this season («بطن وظهر 3», «… الجزء الثالث») is tried first.
+                val ordered = items.sortedByDescending { seasonInName(it.name) == season }.take(8)
+                for (item in ordered) {
+                    val series = try { container.xtream.series(item.id, account) }
+                        catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { continue }
+                    val named = seasonInName(item.name)
+                    val seasons = series.episodes.map { it.season }.toSet()
+                    val xe = series.episodes.firstOrNull { it.season == season && it.number == ep.episodeNumber && (named == null || named == season || seasons.size > 1) }
+                        ?: (if (runIndex >= 0 && inRun != null) series.episodes.firstOrNull { it.season == runIndex + 1 && it.number == inRun } else null)
+                        // The season's own entry: its episodes are numbered as season 1.
+                        ?: (if (named == season && seasons.size == 1) series.episodes.firstOrNull { it.number == ep.episodeNumber } else null)
+                        ?: continue
+                    return WatchEntry.episode(account, item.id, series.name, series.cover, xe).copy(tmdbId = tmdb) to container.xtream.playUrls(xe, account)
+                }
+                return null
             }
             src == "anime:animeify" -> {
                 // Every name the show goes by: the English one first (Animeify knows it), then the original, the Arabic one, the romaji.
