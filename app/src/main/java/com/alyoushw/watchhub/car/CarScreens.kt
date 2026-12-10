@@ -189,10 +189,22 @@ internal fun iptvHistory(entries: List<WatchEntry>, accountIds: Set<String>): Li
         .sortedByDescending { it.updatedAt }
         .distinctBy { if (it.kind == WatchEntry.EPISODE && it.seriesId != null) "s:${it.accountId}:${it.seriesId}" else it.key }
 
+/**
+ * «كمّل المشاهدة» like the app's row (one card a show, what I removed stays out), only what the car can play from my
+ * accounts, and only what I am still watching: touched in the last [days] days.
+ */
+internal fun continueNow(list: List<WatchEntry>, accountIds: Set<String>, now: Long, days: Int = 30): List<WatchEntry> =
+    list.filter {
+        it.accountId in accountIds && it.sourceRef == null && it.animeRef == null && it.fourURef == null &&
+            (it.kind == WatchEntry.EPISODE || (it.kind == WatchEntry.MOVIE && !it.finished)) &&
+            now - it.updatedAt < days * 86_400_000L
+    }.take(20)
+
 /** Series and films I stopped in (channels have their own page). */
 class CarContinueScreen(context: CarContext, private val offset: Int = 0) : CarScreen(context) {
     override fun onGetTemplate(): Template {
-        val page = history().filter { !it.isLive }.drop(offset)
+        val ids = accounts().map { it.id }.toSet()
+        val page = continueNow(container.history.continueList(), ids, System.currentTimeMillis()).drop(offset)
         val more = if (page.size > gridLimit) ({ screenManager.push(CarContinueScreen(carContext, offset + gridLimit - 1)) }) else null
         return grid("كمّل المشاهدة", page.map { e ->
             val text = when {
@@ -388,7 +400,8 @@ class CarSearchScreen(context: CarContext) : CarScreen(context) {
 
     override fun onGetTemplate(): Template {
         val b = SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
-            override fun onSearchTextChanged(searchText: String) { if (searchText != query) search(searchText, 700) }
+            // Only remember the text while typing: redrawing the page would close the car's keyboard.
+            override fun onSearchTextChanged(searchText: String) { query = searchText }
             override fun onSearchSubmitted(searchText: String) { search(searchText, 0) }
         }).setHeaderAction(Action.BACK).setSearchHint("مسلسل، فيلم أو قناة").setShowKeyboardByDefault(true)
         if (query.isNotEmpty()) b.setInitialSearchText(query)
