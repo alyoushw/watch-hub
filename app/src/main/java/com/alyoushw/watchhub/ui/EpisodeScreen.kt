@@ -109,8 +109,18 @@ internal suspend fun resolveWork(container: com.alyoushw.watchhub.AppContainer, 
     val plain = e.title.replace(Regex("^\\s*[|\\[]?[A-Za-z0-9-]{2,6}[|\\]:]\\s*"), "").replace(Regex("\\(.*?\\)|\\[.*?]"), " ")
         .replace(Regex("\\b(19|20)\\d{2}\\b"), " ").replace(Regex("\\s+"), " ").trim()
     val name = com.alyoushw.watchhub.data.XtreamApi.normalizeTitle(e.title)
+    // Only a result that is this show by name (and year when the IPTV name has one): never the first hit whatever it is
+    // («شلة منتجة» must not open «شلة بطة»).
+    val X = com.alyoushw.watchhub.data.XtreamApi
+    val wanted = setOf(name, X.arabicTitle(e.title)).filter { it.length >= 2 }.flatMap { listOf(it, X.coreTitle(it)) }.filter { it.length >= 2 }.toSet()
+    val year = Regex("\\b(19|20)\\d{2}\\b").find(e.title)?.value?.toIntOrNull()
     for (q in listOf(plain, name).filter { it.length >= 2 }.distinct()) {
-        val hit = try { container.api.search(q).firstOrNull { it.type == type } } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
+        val hits = try { container.api.search(q).filter { it.type == type } } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+        val hit = hits.firstOrNull { r ->
+            val n = X.normalizeTitle(listOfNotNull(r.name, r.title).firstOrNull().orEmpty())
+            val y = (r.firstAirDate ?: r.releaseDate)?.take(4)?.toIntOrNull()
+            (n in wanted || X.coreTitle(n) in wanted) && (year == null || y == null || kotlin.math.abs(y - year) <= 1)
+        }
         if (hit != null) return type to hit.id
     }
     return null
