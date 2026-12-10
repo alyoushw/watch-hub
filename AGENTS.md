@@ -30,6 +30,10 @@ Update notes (every release)
 
 - Before pushing anything that will be published, rewrite docs/whats-new.md: short Arabic bullet points of what is new in this build, for the owner (no technical jargon). The app shows this file in the "يوجد تحديث جديد" dialog.
 
+Verify before building (the owner's rule)
+
+- Before any build, check the change yourself: read the code paths it touches, and run the logic that can run here (matching, parsing, numbering) on realistic samples with the scratchpad Kotlin harness, more than one case and the edge cases. Only when that passes, build. Never say "fixed" before it was checked, and tell the owner what was tested and what could only be tested on his devices.
+
 Every change, without being reminded (the owner checks each one on a phone, an Android TV with a remote, and a car screen)
 
 - TV remote: every new screen, sheet, dialog and overlay must be fully usable with the D-pad. Focus must start on the main action (FocusRequester), every button must show focusFrame, and a dim background that closes on tap must use pointerInput/detectTapGestures, never clickable (a clickable background takes the remote's focus and nothing can be selected).
