@@ -152,6 +152,7 @@ dependencies {
     implementation(libs.media3.ffmpeg)
     implementation(libs.media3.exoplayer.hls)
     implementation(libs.media3.ui)
+    implementation(libs.androidx.car.app)
     // Watch Hub account: Google sign-in and sync (Firebase, configured at runtime from the web app).
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
