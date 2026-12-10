@@ -139,7 +139,7 @@ internal fun SeriesHero(
                 film && filmResume != null -> "▶  كمّل · ${formatClock(filmResume.positionMs)}"
                 film -> "▶  مشاهدة"
                 req == null -> "▶  الحلقات"
-                last.finished -> "▶  الحلقة التالية · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
+                last?.finished == true -> "▶  الحلقة التالية · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
                 else -> "▶  كمّل · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
             }
             Button(
