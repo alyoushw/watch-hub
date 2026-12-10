@@ -134,7 +134,7 @@ import kotlinx.coroutines.withContext
 // State
 // ---------------------------------------------------------------------------------------------
 
-enum class CarTab(val label: String) { HOME("الرئيسية"), CHANNELS("القنوات"), SEARCH("بحث"), YOUTUBE("يوتيوب") }
+enum class CarTab(val label: String) { HOME("الرئيسية"), CHANNELS("القنوات"), SEARCH("بحث"), YOUTUBE("يوتيوب"), PHONE("الجوال") }
 
 /** A page opened over a tab. */
 sealed interface CarPage
@@ -166,11 +166,14 @@ class CarUiState(
         if (top == CarPlayerPage) { if (panel.value != null) { panel.value = null; return true }; stopPlayer(); stack.removeAt(stack.lastIndex); return true }
         if (top != null) { stack.removeAt(stack.lastIndex); return true }
         if (tab.value == CarTab.YOUTUBE) { youtubeBack?.invoke()?.let { if (it) return true } }
+        if (tab.value == CarTab.PHONE && mirrorFull.value) { mirrorFull.value = false; return true }
         if (tab.value != CarTab.HOME) { tab.value = CarTab.HOME; return true }
         return false
     }
 
     var youtubeBack: (() -> Boolean)? = null
+    /** The phone's screen over the whole car screen (no side rail). */
+    val mirrorFull = mutableStateOf(false)
     /** YouTube's own full-screen video, drawn over everything while it is on. */
     val ytFull = mutableStateOf<android.view.View?>(null)
     var ytFullDone: WebChromeClient.CustomViewCallback? = null
@@ -358,6 +361,9 @@ private object CarIcons {
     private fun icon(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
         .addPath(addPathNodes(path), fill = SolidColor(Color.White)).build()
     val Live = icon("Live", "M21 6h-7.59l3.29-3.29L16 2l-4 4-4-4-.71.71L10.59 6H3c-1.1 0-2 .89-2 2v12c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.11-.9-2-2-2zm0 14H3V8h18v12zM9 10v8l7-4z")
+    val Phone = icon("Phone", "M17 1.01L7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z")
+    val Expand = icon("Expand", "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z")
+    val Shrink = icon("Shrink", "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z")
     val YouTube = icon("YouTube", "M21.58 7.19c-.23-.86-.91-1.54-1.77-1.77C18.25 5 12 5 12 5s-6.25 0-7.81.42c-.86.23-1.54.91-1.77 1.77C2 8.75 2 12 2 12s0 3.25.42 4.81c.23.86.91 1.54 1.77 1.77C5.75 19 12 19 12 19s6.25 0 7.81-.42c.86-.23 1.54-.91 1.77-1.77C22 15.25 22 12 22 12s0-3.25-.42-4.81zM10 15V9l5.2 3L10 15z")
     val Minus = icon("Minus", "M19 13H5v-2h14v2z")
     val Ok = icon("Ok", "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-13c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5z")
@@ -382,8 +388,12 @@ fun CarApp(s: CarUiState, heightPx: Int) {
     CompositionLocalProvider(LocalDensity provides density, LocalLayoutDirection provides LayoutDirection.Rtl) {
         val gold = Gold()
         val top = s.stack.lastOrNull()
+        // A link shared from the phone («شغّل في السيارة») opens in the YouTube / web page.
+        val shared = CarLink.shared.value
+        LaunchedEffect(shared) { if (shared != null) s.select(CarTab.YOUTUBE) }
         Box(Modifier.fillMaxSize().background(Bg)) {
             if (top == CarPlayerPage) CarPlayer(s, gold)
+            else if (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value) PhonePage(s, gold)
             else {
                 val vis = s.visible.value
                 val pad = with(density) {
@@ -400,6 +410,7 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                                 CarTab.CHANNELS -> ChannelsPage(s, gold)
                                 CarTab.SEARCH -> SearchPage(s, gold)
                                 CarTab.YOUTUBE -> YouTubePage(s, gold)
+                                CarTab.PHONE -> PhonePage(s, gold)
                             }
                         }
                     }
@@ -424,16 +435,17 @@ private fun Rail(s: CarUiState, gold: Color) {
         Modifier.width(88.dp).fillMaxHeight().background(Color(0xFF14120F)).padding(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val items = listOf(CarTab.HOME to Icons.Filled.Home, CarTab.CHANNELS to CarIcons.Live, CarTab.SEARCH to Icons.Filled.Search, CarTab.YOUTUBE to CarIcons.YouTube)
+        val items = listOf(CarTab.HOME to Icons.Filled.Home, CarTab.CHANNELS to CarIcons.Live, CarTab.SEARCH to Icons.Filled.Search,
+            CarTab.YOUTUBE to CarIcons.YouTube, CarTab.PHONE to CarIcons.Phone)
         for ((t, ic) in items) {
             val on = s.tab.value == t && s.stack.isEmpty()
             Column(
                 Modifier.width(76.dp).clip(RoundedCornerShape(14.dp)).background(if (on) gold.copy(alpha = 0.16f) else Color.Transparent)
                     .clickable { if (t == CarTab.SEARCH && s.tab.value == CarTab.SEARCH && s.stack.isEmpty()) s.openKeyboard() else s.select(t) }
-                    .padding(vertical = 9.dp),
+                    .padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(ic, null, tint = if (on) gold else TextDim, modifier = Modifier.size(28.dp))
+                Icon(ic, null, tint = if (on) gold else TextDim, modifier = Modifier.size(27.dp))
                 Text(t.label, color = if (on) gold else TextDim, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium)
             }
         }
@@ -946,6 +958,11 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         }
         onDispose { s.youtubeBack = null; s.ytFull.value = null; web.value?.destroy(); web.value = null }
     }
+    val shared = CarLink.shared.value
+    LaunchedEffect(shared, web.value) {
+        val w = web.value
+        if (shared != null && w != null) { CarLink.shared.value = null; s.ytFull.value = null; w.loadUrl(carWebUrl(shared, ui)) }
+    }
     Row(Modifier.fillMaxSize()) {
         androidx.compose.runtime.key(ui) {
             AndroidView(
@@ -1006,6 +1023,58 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                 modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(CardBg).clickable {
                     ui = (ui + 1) % YtInterfaces.size; prefs.edit().putInt("car_ui", ui).apply()
                 }.padding(horizontal = 8.dp, vertical = 8.dp))
+        }
+    }
+}
+
+/** The phone's screen on the car screen. Touch works on the phone only (Android lets no app press another app's buttons). */
+@Composable
+private fun PhonePage(s: CarUiState, gold: Color) {
+    val context = LocalContext.current
+    val p = CarMirror.projection.value
+    if (p == null) {
+        if (s.mirrorFull.value) s.mirrorFull.value = false
+        Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(CarIcons.Phone, null, tint = gold, modifier = Modifier.size(56.dp))
+            Spacer(Modifier.height(10.dp))
+            Text("اعرض شاشة الجوال هنا", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.height(8.dp))
+            Text("اضغط «ابدأ» ووافق في الجوال على عرض الشاشة.\nبعدها أي شي تشغّله في الجوال يطلع هنا، والتحكم من الجوال.",
+                color = TextDim, fontSize = 15.sp, textAlign = TextAlign.Center, lineHeight = 22.sp)
+            Spacer(Modifier.height(16.dp))
+            Text("ابدأ", color = Color(0xFF1C1206), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(gold).clickable { CarMirror.ask(context) }
+                    .padding(horizontal = 40.dp, vertical = 12.dp))
+            Spacer(Modifier.height(10.dp))
+            Text("إذا ما طلع شي في الجوال، افتح إشعار Watch Hub.", color = TextDim, fontSize = 13.sp)
+        }
+        return
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        AndroidView(
+            factory = { c ->
+                android.view.TextureView(c).apply {
+                    surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                        var surface: android.view.Surface? = null
+                        fun use(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                            st.setDefaultBufferSize(w, h)
+                            val sf = surface ?: android.view.Surface(st).also { surface = it }
+                            CarMirror.show(sf, w, h, c.resources.displayMetrics.densityDpi)
+                        }
+                        override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) { use(st, w, h) }
+                        override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) { use(st, w, h) }
+                        override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                            surface?.let { CarMirror.hide(it); it.release() }; surface = null; return true
+                        }
+                        override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        Column(Modifier.align(Alignment.TopStart).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            RoundButton(if (s.mirrorFull.value) CarIcons.Shrink else CarIcons.Expand, gold, size = 46) { s.mirrorFull.value = !s.mirrorFull.value }
+            RoundButton(Icons.Filled.Close, gold, size = 46) { s.mirrorFull.value = false; CarMirror.stop(context) }
         }
     }
 }

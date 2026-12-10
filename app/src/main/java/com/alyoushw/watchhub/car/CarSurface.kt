@@ -62,6 +62,11 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
 
     init {
         carContext.onBackPressedDispatcher.addCallback(this, back)
+        // A link shared from the phone brings Watch Hub to the front of the car screen.
+        CarLink.carOn = true
+        CarLink.wake = {
+            carContext.startCarApp(android.content.Intent().setComponent(android.content.ComponentName(carContext, WatchCarService::class.java)))
+        }
         // Back on this screen (e.g. from the plain lists' own player, which takes the surface): take it again.
         lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
@@ -148,6 +153,8 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
     }
 
     override fun released() {
+        CarLink.carOn = false
+        CarLink.wake = null
         main.removeCallbacksAndMessages(null)
         runCatching { carContext.getCarService(AppManager::class.java).setSurfaceCallback(null) }
         detach()

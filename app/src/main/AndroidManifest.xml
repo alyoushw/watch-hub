@@ -17,6 +17,8 @@
     <!-- Downloads keep going in the background, with a notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Android Auto: the phone's screen shown on the car screen. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
     <!-- Runs on TVs too: no touchscreen needed, shows up in the TV home screen. -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -74,6 +76,19 @@
         </service>
         <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
         <meta-data android:name="androidx.car.app.minCarApiLevel" android:value="1" />
+        <!-- Share → «شغّل في السيارة»: a link from any app opens on the car screen. -->
+        <activity android:name=".car.CarShareActivity" android:exported="true" android:label="شغّل في السيارة"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true"
+            android:noHistory="true" android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".car.CarMirrorActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:taskAffinity="" />
+        <service android:name=".car.CarMirrorService" android:exported="false" android:foregroundServiceType="mediaProjection" />
         <activity android:name=".player.EmbedPlayerActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|layoutDirection|keyboardHidden"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
