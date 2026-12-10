@@ -50,7 +50,7 @@ object Net {
     @Volatile var offlineCache: okhttp3.Cache? = null
 
     fun initOfflineCache(context: Context) {
-        if (offlineCache == null) offlineCache = runCatching { okhttp3.Cache(java.io.File(context.cacheDir, "offline_http"), 60L * 1024 * 1024) }.getOrNull()
+        if (offlineCache == null) offlineCache = runCatching { okhttp3.Cache(java.io.File(context.cacheDir, "offline_http"), 150L * 1024 * 1024) }.getOrNull()
     }
 
     private fun changed() {
@@ -81,12 +81,15 @@ fun playerRenderers(context: android.content.Context): androidx.media3.exoplayer
  * Without internet the screens show the last copy they loaded instead of an error: every answer is kept on disk,
  * online it is always asked again (never shown stale), and only when the network fails is the kept copy used.
  */
-fun OkHttpClient.Builder.offlineFallback(): OkHttpClient.Builder {
+fun OkHttpClient.Builder.offlineFallback(freshFor: (okhttp3.HttpUrl) -> Int = { 0 }): OkHttpClient.Builder {
     val cache = Net.offlineCache ?: return this
     return cache(cache)
         .addNetworkInterceptor { chain ->
             val r = chain.proceed(chain.request())
-            if (r.isSuccessful) r.newBuilder().header("Cache-Control", "no-cache").removeHeader("Pragma").removeHeader("Expires").build() else r
+            // [freshFor] seconds: a page opened again within that time comes straight from the phone, no waiting.
+            val fresh = freshFor(chain.request().url)
+            if (r.isSuccessful) r.newBuilder().header("Cache-Control", if (fresh > 0) "max-age=$fresh" else "no-cache")
+                .removeHeader("Pragma").removeHeader("Expires").build() else r
         }
         .addInterceptor { chain ->
             val req = chain.request()

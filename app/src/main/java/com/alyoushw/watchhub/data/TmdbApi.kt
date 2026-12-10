@@ -322,7 +322,18 @@ data class Details(
 class TmdbApi(private val settings: SettingsStore) {
     private val client = OkHttpClient.Builder()
         .callTimeout(20, TimeUnit.SECONDS)
-        .offlineFallback()
+        // Like an app that has it all loaded: a title's page, seasons and cast kept 6 hours, lists 30 minutes,
+        // a search 10 minutes; opened again in that time it shows at once from the phone.
+        .offlineFallback { url ->
+            val path = url.encodedPath
+            when {
+                Regex("^/3/(movie|tv|person|collection)/\\d+").containsMatchIn(path) -> 6 * 3600
+                path.startsWith("/3/search") -> 600
+                path.startsWith("/3/trending") || path.startsWith("/3/discover") || path.startsWith("/3/genre") ||
+                    Regex("^/3/(movie|tv)/(popular|top_rated|now_playing|upcoming|on_the_air|airing_today)").containsMatchIn(path) -> 1800
+                else -> 0
+            }
+        }
         .build()
 
     private val json = Json {

@@ -185,6 +185,12 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
         return coil.ImageLoader.Builder(this)
             .crossfade(!weak)
             .allowRgb565(weak)
+            // Posters seen once stay on the phone and show at once next time, never asked again (TMDB images never change).
+            .respectCacheHeaders(false)
+            .diskCache {
+                coil.disk.DiskCache.Builder().directory(cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(if (weak) 150L * 1024 * 1024 else 300L * 1024 * 1024).build()
+            }
             .memoryCache {
                 coil.memory.MemoryCache.Builder(this)
                     .maxSizePercent(if (weak) 0.12 else 0.25)
