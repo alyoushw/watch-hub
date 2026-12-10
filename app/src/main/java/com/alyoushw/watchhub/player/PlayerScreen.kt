@@ -231,6 +231,9 @@ fun PlayerScreen(
     val cropFill = bottomAnchored && PictureModes[resize].resize == AspectRatioFrameLayout.RESIZE_MODE_ZOOM && PictureModes[resize].ratio == null
     val fillScale = if (cropFill) screenRatio / videoRatio else 1f
     var indicator by remember { mutableStateOf<Indicator?>(null) }
+    // A zoomed picture keeps the last notice painted until its size changes (a second pinch cleared it):
+    // when the notice goes, change the size by a hair and back, as a pinch would.
+    var repaint by remember { mutableIntStateOf(0) }
     var touchedAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     var playing by remember { mutableStateOf(player.isPlaying) }
@@ -447,6 +450,11 @@ fun PlayerScreen(
         if (indicator != null) {
             delay(900)
             indicator = null
+            if (zoom != 1f || stretch != 1f || panX != 0f || panY != 0f) {
+                repaint++
+                delay(60)
+                repaint++
+            }
         }
     }
 
@@ -630,8 +638,9 @@ fun PlayerScreen(
                         } ?: Modifier.fillMaxSize(),
                     )
                     .graphicsLayer {
-                        scaleX = zoom * stretch * fillScale
-                        scaleY = zoom * fillScale
+                        val hair = if (repaint % 2 == 1) 1.0005f else 1f
+                        scaleX = zoom * stretch * fillScale * hair
+                        scaleY = zoom * fillScale * hair
                         val ovX = kotlin.math.max(0f, (zoom * stretch * fillScale - 1f)) * size.width / 2f
                         val ovY = kotlin.math.max(0f, (zoom * fillScale - 1f)) * size.height / 2f
                         translationX = panX * ovX
