@@ -61,6 +61,8 @@ class CarPlayerScreen(context: CarContext, private val items: List<CarItem>, sta
     private var presentation: Presentation? = null
     private var playerView: PlayerView? = null
     private var directSurface = false
+    /** Fill the car screen (cutting the edges) instead of showing the whole picture. */
+    private var zoom = false
 
     private val current get() = items.getOrNull(index)
 
@@ -70,15 +72,13 @@ class CarPlayerScreen(context: CarContext, private val items: List<CarItem>, sta
 
     private val surfaceCallback = object : SurfaceCallback {
         override fun onSurfaceAvailable(container: SurfaceContainer) { attach(container) }
-        override fun onVisibleAreaChanged(visibleArea: android.graphics.Rect) {
-            // Keep the video out from under the car's own buttons and the action strip.
-            playerView?.setPadding(visibleArea.left, visibleArea.top,
-                ((playerView?.width ?: 0) - visibleArea.right).coerceAtLeast(0), ((playerView?.height ?: 0) - visibleArea.bottom).coerceAtLeast(0))
-        }
         override fun onSurfaceDestroyed(container: SurfaceContainer) { detach() }
     }
 
     init {
+        // Arabic sound and subtitles first when a file has them, like the app's player.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setPreferredAudioLanguages("ar").setPreferredTextLanguages("ar").build()
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY) message = null
@@ -139,7 +139,7 @@ class CarPlayerScreen(context: CarContext, private val items: List<CarItem>, sta
             val pres = Presentation(carContext, vd.display, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
             val view = PlayerView(pres.context).apply {
                 useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                resizeMode = if (zoom) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 setShutterBackgroundColor(Color.BLACK)
                 setBackgroundColor(Color.BLACK)
                 setKeepContentOnPlayerReset(true)
@@ -149,6 +149,9 @@ class CarPlayerScreen(context: CarContext, private val items: List<CarItem>, sta
                 setBackgroundColor(Color.BLACK)
                 addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             })
+            // The whole car screen, edge to edge (the buttons float over the picture).
+            pres.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            pres.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
             pres.show()
             display = vd; presentation = pres; playerView = view
         } catch (e: Exception) {
@@ -176,8 +179,6 @@ class CarPlayerScreen(context: CarContext, private val items: List<CarItem>, sta
         player.release()
     }
 
-    private fun icon(res: Int) = CarIcon.Builder(IconCompat.createWithResource(carContext, res)).build()
-
     private fun action(res: Int, onClick: () -> Unit) = Action.Builder().setIcon(icon(res)).setOnClickListener(onClick).build()
 
     override fun onGetTemplate(): Template {
@@ -194,8 +195,10 @@ class CarPlayerScreen(context: CarContext, private val items: List<CarItem>, sta
         strip.addAction(action(R.drawable.ic_car_more) {
             val hasNext = index < items.lastIndex
             val hasPrevious = index > 0
-            screenManager.push(CarPlayerMenu(carContext, hasNext, hasPrevious, live,
-                onNext = { open(index + 1) }, onPrevious = { open(index - 1) }, onClose = { screenManager.pop() }))
+            screenManager.push(CarPlayerMenu(carContext, player, hasNext, hasPrevious, live, zoom,
+                onNext = { open(index + 1) }, onPrevious = { open(index - 1) },
+                onZoom = { zoom = !zoom; playerView?.resizeMode = if (zoom) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT },
+                onClose = { screenManager.pop() }))
         })
         val b = NavigationTemplate.Builder().setActionStrip(strip.build())
         val showInfo = message != null || !player.playWhenReady || System.currentTimeMillis() < showTitleUntil ||
