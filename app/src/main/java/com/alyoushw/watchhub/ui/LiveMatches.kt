@@ -66,6 +66,10 @@ private val FAMILIES = mapOf(
     "bein" to listOf("bein", "بي ان", "بي إن", "بين سبورت"),
 )
 
+@kotlinx.serialization.Serializable
+private data class FoundChannel(val account: String, val item: XtreamItem)
+private val foundChannelsSerializer = kotlinx.serialization.builtins.ListSerializer(FoundChannel.serializer())
+
 private data class SourceGroup(val key: String, val title: String, val sources: List<Source>)
 /** A channel with its comparison keys worked out once (thousands of channels: never redo it on the screen thread). */
 private class Source(val account: com.alyoushw.watchhub.data.XtreamAccount, val channel: XtreamItem) {
@@ -134,8 +138,20 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
 
     var groups by remember { mutableStateOf<List<SourceGroup>>(emptyList()) }
     LaunchedEffect(all, query, exact) {
-        val src = all ?: return@LaunchedEffect
         val ex = exact
+        val src = all ?: run {
+            // Channels still being gathered: the carrying channel's sources found last time show at once.
+            if (ex != null) runCatching {
+                val saved = context.getSharedPreferences("match_found", Context.MODE_PRIVATE).getString(matchKey(ex), null) ?: return@runCatching
+                val list = kotlinx.serialization.json.Json.decodeFromString(foundChannelsSerializer, saved)
+                    .mapNotNull { f -> accounts.firstOrNull { it.id == f.account }?.let { Source(it, f.item) } }
+                if (list.isNotEmpty()) {
+                    groups = list.groupBy { it.key }.map { (kk, v) -> SourceGroup(kk, v.minByOrNull { it.order }!!.channel.name, v.sortedBy { it.order }) }
+                    if (groups.size == 1) openKey = groups[0].key
+                }
+            }
+            return@LaunchedEffect
+        }
         if (ex == null) delay(250) // typing: wait for a pause
         if (ex != null) {
             // Search by the broadcasting channel's own number: «beIN SPORTS 5» finds beIN 5 / BN5 / بي ان سبورت 5, never beIN 6.
@@ -146,6 +162,11 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
             }
             // The carrying channel opens at once, with all its qualities (4K, FHD, HD, SD) listed.
             if (groups.size == 1) openKey = groups[0].key
+            // Kept for next time: this channel's sources show before the channels are gathered again.
+            runCatching {
+                context.getSharedPreferences("match_found", Context.MODE_PRIVATE).edit().putString(k, kotlinx.serialization.json.Json.encodeToString(
+                    foundChannelsSerializer, groups.flatMap { g -> g.sources.map { FoundChannel(it.account.id, it.channel) } }.take(80))).apply()
+            }
             return@LaunchedEffect
         }
         val q = query.trim().lowercase()
@@ -186,7 +207,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
                 val searchList: @Composable () -> Unit = {
                 when {
                     accounts.isEmpty() -> Text("أضف حساب IPTV من الإعدادات أول.")
-                    all == null -> Text("نجمع قنواتك…")
+                    all == null && ordered.isEmpty() -> Text("نجمع قنواتك…")
                     ordered.isEmpty() -> Text(if (exact != null) "ما لقينا ${exact} في حساباتك. جرّب بحثاً آخر أو اختر قناة ثانية." else "ما لقينا قناة بهذا الاسم في حساباتك.")
                     else -> LazyColumn(Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.45f).coerceIn(150f, 380f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(ordered, key = { it.key }) { g ->
