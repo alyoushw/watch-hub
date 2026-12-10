@@ -270,6 +270,11 @@ class PlayerActivity : ComponentActivity() {
                     val at = resumePoint()
                     urlIndex++
                     setMedia(at)
+                } else if (urlIndex > 0 && !tsWrapped && entry?.isLive == true) {
+                    // Started on the direct .ts link (all audio tracks) and it failed: the first link instead.
+                    tsWrapped = true
+                    urlIndex = 0
+                    setMedia(0)
                 } else {
                     // The real reason (HTTP code, codec, timeout) so a device-specific failure can be reported.
                     val http = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
@@ -466,9 +471,11 @@ class PlayerActivity : ComponentActivity() {
         session.hasNext = i < queue.lastIndex
         if (e.isLive && item.recordHistory) preloadIndexes()
         loadJob?.cancel()
-        // A channel whose other audio tracks were asked for opens on its direct .ts link from then on.
+        // Once «اعرض أصوات القناة كلها» was used on this device, every channel opens on its direct .ts link (all its
+        // audio tracks show at once); if that link fails here, the lighter .m3u8 is tried after it.
+        tsWrapped = false
         if (e.isLive && !continueLive) item.urls.indexOfFirst { it.substringBefore('?').endsWith(".ts") }
-            .takeIf { it > 0 && e.key in liveTsKeys() }?.let { urlIndex = it }
+            .takeIf { it > 0 && (allLiveTs() || e.key in liveTsKeys()) }?.let { urlIndex = it }
         if (continueLive && e.isLive) {
             val uri = player.currentMediaItem?.localConfiguration?.uri?.toString()
             urlIndex = item.urls.indexOf(uri).coerceAtLeast(0)
@@ -494,6 +501,9 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    private var tsWrapped = false
+    // Used on any channel before (older versions kept it per channel) counts too.
+    private fun allLiveTs(): Boolean = getSharedPreferences("player", MODE_PRIVATE).getBoolean("liveTsAll", false) || liveTsKeys().isNotEmpty()
     private fun liveTsKeys(): Set<String> = getSharedPreferences("player", MODE_PRIVATE).getStringSet("liveTs", emptySet()).orEmpty()
 
     /** «اعرض أصوات القناة كلها»: the same channel from its .ts link, where every audio track it carries shows; remembered for this channel. */
@@ -504,7 +514,7 @@ class PlayerActivity : ComponentActivity() {
             Toast.makeText(this, "هذي القناة تشتغل بالرابط المباشر، والأصوات اللي فوق هي كل اللي فيها", Toast.LENGTH_LONG).show()
             return
         }
-        entry?.key?.let { k -> getSharedPreferences("player", MODE_PRIVATE).edit().putStringSet("liveTs", liveTsKeys() + k).apply() }
+        entry?.key?.let { k -> getSharedPreferences("player", MODE_PRIVATE).edit().putStringSet("liveTs", liveTsKeys() + k).putBoolean("liveTsAll", true).apply() }
         urlIndex = ts
         retries = 0
         Toast.makeText(this, "نعيد تشغيل القناة بالرابط المباشر عشان تظهر كل الأصوات…", Toast.LENGTH_SHORT).show()
