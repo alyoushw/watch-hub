@@ -376,7 +376,7 @@ class MirrorSendService : Service() {
         val m = DisplayMetrics()
         @Suppress("DEPRECATION")
         getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.getRealMetrics(m)
-        if (m.widthPixels <= 0) { m.widthPixels = 720; m.heightPixels = 1280; m.densityDpi = 320 }
+        if (m.widthPixels <= 0) { m.widthPixels = 720; m.heightPixels = 1280; m.densityDpi = DisplayMetrics.DENSITY_XHIGH }
         dpi = m.densityDpi
         val scale = minOf(1f, 1280f / maxOf(m.widthPixels, m.heightPixels))
         fun even(v: Float) = (v.toInt() / 16 * 16).coerceAtLeast(16)
