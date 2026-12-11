@@ -917,7 +917,7 @@ private suspend fun accountHits(
             if (x.tmdb?.trim() in tmdbIds) continue
             val ks = keys(x.name)
             // One row per name (part 2 keeps its own row); the same name in several accounts shares one.
-            val key = X.normalizeTitle(x.name).ifBlank { ks.firstOrNull() ?: continue }
+            val key = X.normalizeTitle(x.name).ifBlank { null } ?: ks.firstOrNull() ?: continue
             // Already in TMDB's results under its own name («انمي الصيدلانية» = «يوميات الصيدلانية»).
             if (ks.any { k -> val w = X.titleWords(k); w.isNotEmpty() && tmdbWords.any { t -> t.containsAll(w) } }) continue
             val old = found[key]

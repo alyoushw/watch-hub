@@ -197,7 +197,6 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                     onOpen = { type, id -> nav.openDetail(type, id) },
                     onOpenSettings = { nav.switchTab(Tab.SETTINGS.route) },
                     onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
-                    onOpenAccountSeries = { sid, acc -> nav.navigate("xtream/series/${Uri.encode(sid)}?acc=${Uri.encode(acc)}") },
                     onOpenAnime = { lookup -> nav.navigate(lookup.route()) },
                     onLiveChange = { homeLive = it },
                     onOpenEpisode = { e -> openContinue(continueScope, container, nav, e) },
