@@ -157,12 +157,21 @@ class MirrorViewActivity : ComponentActivity() {
         }
     }
 
+    /** One piece from the phone, in order: a new picture shape (config) or a picture. */
+    private class Piece(val type: Int, val pts: Long, val data: ByteArray, val w: Int = 0, val h: Int = 0)
+
+    /**
+     * Reads the phone's stream and hands each part to its own worker: pictures to [feed], sound to [play]. Reading
+     * never waits for the decoder, so the sound stays with the picture and nothing piles up behind a slow moment.
+     */
     private fun read(s: MirrorReceiver.Session) {
-        var decoder: Decoder? = null
-        val sound = ArrayBlockingQueue<ByteArray>(16)
+        val pictures = ArrayBlockingQueue<Piece>(45)
+        val sound = ArrayBlockingQueue<ByteArray>(6)
         var player: Thread? = null
+        val feeder = Thread({ feed(pictures) }, "mirror-feed").apply { isDaemon = true; start() }
         val input = s.input
         var message = "انتهى العرض"
+        var waitKey = false
         try {
             while (!closed) {
                 val type = input.readByte().toInt()
@@ -175,43 +184,27 @@ class MirrorViewActivity : ComponentActivity() {
                         val h = input.readInt()
                         val csd = ByteArray((len - 8).coerceAtLeast(0)).also { input.readFully(it) }
                         if (w !in 16..4096 || h !in 16..4096) continue
-                        decoder?.release()
-                        decoder = null
-                        val target = surface ?: break
-                        val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
-                        val (sps, pps) = splitConfig(csd)
-                        f.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
-                        if (pps != null) f.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
-                        if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-                        val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                        try {
-                            codec.configure(f, target, null, 0)
-                            codec.start()
-                        } catch (e: Exception) {
-                            runCatching { codec.release() }
-                            throw e
-                        }
-                        decoder = Decoder(codec)
-                        runOnUiThread { shape.value = w to h }
+                        pictures.clear()
+                        pictures.put(Piece(type, 0, csd, w, h))
+                        waitKey = false
                     }
-                    Wire.VIDEO -> {
+                    Wire.VIDEO, Wire.VIDEO_KEY -> {
                         val data = ByteArray(len).also { input.readFully(it) }
-                        val d = decoder ?: continue
-                        val i = d.codec.dequeueInputBuffer(40_000)
-                        if (i >= 0) {
-                            val buf = d.codec.getInputBuffer(i)
-                            if (buf != null && buf.capacity() >= len) {
-                                buf.clear(); buf.put(data)
-                                d.codec.queueInputBuffer(i, 0, len, pts, 0)
-                            } else {
-                                d.codec.queueInputBuffer(i, 0, 0, pts, 0)
-                            }
+                        if (type == Wire.VIDEO_KEY) waitKey = false
+                        if (waitKey) continue
+                        // The decoder fell behind: drop what waits and start again from the next whole picture.
+                        if (!pictures.offer(Piece(type, pts, data))) {
+                            val cfg = pictures.firstOrNull { it.type == Wire.VIDEO_CONFIG }
+                            pictures.clear()
+                            if (cfg != null) pictures.offer(cfg)
+                            waitKey = type != Wire.VIDEO_KEY
+                            if (!waitKey) pictures.offer(Piece(type, pts, data))
                         }
                     }
                     Wire.AUDIO -> {
                         val data = ByteArray(len).also { input.readFully(it) }
                         if (player == null) player = Thread({ play(sound) }, "mirror-sound").apply { isDaemon = true; start() }
-                        // Keep the sound close to the picture: drop the oldest piece rather than fall behind.
+                        // At most about a tenth of a second waits: the oldest piece goes rather than fall behind.
                         if (!sound.offer(data)) { sound.poll(); sound.offer(data) }
                     }
                     Wire.BYE -> break
@@ -225,12 +218,57 @@ class MirrorViewActivity : ComponentActivity() {
             if (!closed) message = "انقطع العرض"
         } finally {
             closed = true
-            decoder?.release()
+            feeder.interrupt()
             player?.interrupt()
             runCatching { s.socket.close() }
             runOnUiThread {
                 if (!isFinishing) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); finish() }
             }
+        }
+    }
+
+    private fun feed(pictures: ArrayBlockingQueue<Piece>) {
+        var decoder: Decoder? = null
+        try {
+            while (!closed) {
+                val p = pictures.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                if (p.type == Wire.VIDEO_CONFIG) {
+                    decoder?.release()
+                    decoder = null
+                    val target = surface ?: continue
+                    val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, p.w, p.h)
+                    val (sps, pps) = splitConfig(p.data)
+                    f.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
+                    if (pps != null) f.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
+                    if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    try {
+                        codec.configure(f, target, null, 0)
+                        codec.start()
+                    } catch (e: Exception) {
+                        runCatching { codec.release() }
+                        throw e
+                    }
+                    decoder = Decoder(codec)
+                    runOnUiThread { shape.value = p.w to p.h }
+                    continue
+                }
+                val d = decoder ?: continue
+                val i = d.codec.dequeueInputBuffer(100_000)
+                if (i < 0) continue
+                val buf = d.codec.getInputBuffer(i)
+                if (buf != null && buf.capacity() >= p.data.size) {
+                    buf.clear(); buf.put(p.data)
+                    d.codec.queueInputBuffer(i, 0, p.data.size, p.pts, 0)
+                } else {
+                    d.codec.queueInputBuffer(i, 0, 0, p.pts, 0)
+                }
+            }
+        } catch (_: InterruptedException) {
+        } catch (_: Exception) {
+            if (!closed) runCatching { session?.socket?.close() }
+        } finally {
+            decoder?.release()
         }
     }
 
@@ -242,8 +280,9 @@ class MirrorViewActivity : ComponentActivity() {
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
                 .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(Wire.RATE)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
-                .setBufferSizeInBytes(maxOf(min, 3840 * 4))
+                .setBufferSizeInBytes(maxOf(min, 3840 * 2))
                 .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 .build()
             track.play()
             while (!closed) {

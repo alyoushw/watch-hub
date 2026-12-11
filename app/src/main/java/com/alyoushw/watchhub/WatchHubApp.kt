@@ -223,6 +223,25 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
         }
     }
 
+    /**
+     * Android gives the app a fixed amount of memory, and it crashes when that is full (it does not warn the app first).
+     * Every few seconds: past 70% used, the big caches (IPTV lists, posters in memory) are emptied; they reload from disk.
+     */
+    private fun startHeapGuard() {
+        Thread({
+            val rt = Runtime.getRuntime()
+            while (true) {
+                try { Thread.sleep(5_000) } catch (_: InterruptedException) { return@Thread }
+                val used = rt.totalMemory() - rt.freeMemory()
+                if (used > rt.maxMemory() * 0.7) {
+                    com.alyoushw.watchhub.data.MemoryTrim.release()
+                    runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
+                    System.gc()
+                }
+            }
+        }, "heap-guard").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
+    }
+
     // The crash handler is installed as early as possible — before any init below — so a crash at
     // startup is still written and sent. (A crash before this point can't be caught by the app.)
     override fun attachBaseContext(base: android.content.Context) {
@@ -255,6 +274,7 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
         com.alyoushw.watchhub.data.FourU.warm()
         container = AppContainer(this)
         registerComponentCallbacks(memoryCallbacks)
+        startHeapGuard()
         // «عرض الشاشة»: a TV or car screen that takes a phone's screen waits for it while the app runs.
         com.alyoushw.watchhub.mirror.MirrorReceiver.startIfEnabled(this)
         com.alyoushw.watchhub.tv.WatchNextPublisher(this, container).start()

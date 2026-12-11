@@ -411,10 +411,12 @@ class XtreamApi(private val settings: SettingsStore) {
      */
     @Volatile var lowRam: Boolean = false
     private val lowRamCacheCap = 3 // one account's live + films + series
+    // Phones too: only the lists used last stay in memory (several big accounts filled the app's memory and crashed it);
+    // the rest reload from the phone's disk in a moment.
+    private val phoneCacheCap = 8
+    private val phoneIndexCap = 8
 
-    init { MemoryTrim.register { releaseMemory(); searchKeys.clear() } }
-
-    private val searchKeys = java.util.concurrent.ConcurrentHashMap<String, Pair<List<XtreamItem>, List<String>>>()
+    init { MemoryTrim.register { releaseMemory() } }
 
     /** The account's items whose name has every word of [query] (for the search's «من اشتراكاتي»), from the saved lists. */
     suspend fun searchLocal(kind: XtreamKind, query: String, account: XtreamAccount, limit: Int = 30): List<XtreamItem> {
@@ -422,22 +424,29 @@ class XtreamApi(private val settings: SettingsStore) {
         val words = (titleWords(coreTitle(q)).ifEmpty { titleWords(q) } + titleWords(arabicTitle(query))).distinct()
         if (words.isEmpty() || words.sumOf { it.length } < 2) return emptyList()
         val list = all(kind, account)
-        val k = "${account.host}|${account.username}|$kind"
         return withContext(Dispatchers.Default) {
-            val keys = searchKeys[k]?.takeIf { it.first === list }?.second
-                ?: list.map { normalizeTitle(it.name) + " " + arabicTitle(it.name) }.also { searchKeys[k] = list to it }
+            // Worked out per search, not kept: a copy of every name for every account weighed too much.
             val ar = titleWords(arabicTitle(query)).toSet()
             val main = titleWords(coreTitle(q)).ifEmpty { titleWords(q) }.toSet()
-            list.indices.filter { i -> main.all { keys[i].contains(it) } || (ar.isNotEmpty() && ar.all { keys[i].contains(it) }) }
-                .take(limit).map { list[it] }
+            val out = ArrayList<XtreamItem>()
+            for (item in list) {
+                val key = normalizeTitle(item.name) + " " + arabicTitle(item.name)
+                if (main.all { key.contains(it) } || (ar.isNotEmpty() && ar.all { key.contains(it) })) {
+                    out += item
+                    if (out.size >= limit) break
+                }
+            }
+            out
         }
     }
 
     /** Caches [list] under [key]; on weak devices keeps only the few most-recently loaded lists in memory. */
     private fun putCache(key: String, list: List<XtreamItem>) {
+        cache.remove(key)
         cache[key] = list
-        if (lowRam) {
-            while (cache.size > lowRamCacheCap) {
+        run {
+            val cap = if (lowRam) lowRamCacheCap else phoneCacheCap
+            while (cache.size > cap) {
                 val oldest = cache.keys.firstOrNull() ?: break
                 if (oldest == key) break
                 cache.remove(oldest)
@@ -577,7 +586,7 @@ class XtreamApi(private val settings: SettingsStore) {
         val found = loose.ifEmpty {
             val wantedWords = (wanted + arabic + core).map(::titleWords).filter { it.isNotEmpty() }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                index.coreWords.filter { (_, w) -> wantedWords.any { it.containsAll(w) && w.sumOf { x -> x.length } * 2 > it.sumOf { x -> x.length } } }.flatMap { index.byCore[it.first].orEmpty() }.distinctBy { it.id }
+                index.coreWords().filter { (_, w) -> wantedWords.any { it.containsAll(w) && w.sumOf { x -> x.length } * 2 > it.sumOf { x -> x.length } } }.flatMap { index.byCore[it.first].orEmpty() }.distinctBy { it.id }.toList()
             }
         }
         // A year one off is the same show (a series shown late in December, a site's date); a different TMDB id is
@@ -597,12 +606,12 @@ class XtreamApi(private val settings: SettingsStore) {
     private class MatchIndex(val byTmdb: Map<String, List<XtreamItem>>, val byName: Map<String, List<XtreamItem>>,
         val byArabic: Map<String, List<XtreamItem>>, val byCore: Map<String, List<XtreamItem>>) {
         /** Each name's meaningful words, for the word-by-word fallback (only names with enough letters). */
-        val coreWords: List<Pair<String, Set<String>>> by lazy {
-            byCore.keys.mapNotNull { k -> titleWords(k).takeIf { w -> w.sumOf { it.length } >= 6 && w.any { it.length >= 4 } }?.let { k to it } }
-        }
+        /** Worked out when needed, not kept (a word set for every name of every account weighed too much). */
+        fun coreWords(): Sequence<Pair<String, Set<String>>> =
+            byCore.keys.asSequence().mapNotNull { k -> titleWords(k).takeIf { w -> w.sumOf { it.length } >= 6 && w.any { it.length >= 4 } }?.let { k to it } }
     }
 
-    private val matchIndexes = mutableMapOf<String, MatchIndex>()
+    private val matchIndexes = LinkedHashMap<String, MatchIndex>()
     private val matchLock = Mutex()
 
     /**
@@ -622,7 +631,12 @@ class XtreamApi(private val settings: SettingsStore) {
                     .groupBy({ it.first }, { it.second }),
             )
         }
-        matchLock.withLock { matchIndexes[key] = index }
+        matchLock.withLock {
+            matchIndexes.remove(key)
+            matchIndexes[key] = index
+            val cap = if (lowRam) 2 else phoneIndexCap
+            while (matchIndexes.size > cap) matchIndexes.remove(matchIndexes.keys.first())
+        }
         return index
     }
 

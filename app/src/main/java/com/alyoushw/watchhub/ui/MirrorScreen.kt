@@ -106,8 +106,10 @@ private fun MirrorHeader(icon: ImageVector, title: String, sub: String) {
 
 @Composable
 private fun MirrorSwitchRow(title: String, sub: String, checked: Boolean, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
+    // The whole row is the button (the TV remote reaches it and its frame shows); the switch only shows the state.
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+        modifier.fillMaxWidth().focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer).clickable { onChange(!checked) }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -115,7 +117,7 @@ private fun MirrorSwitchRow(title: String, sub: String, checked: Boolean, modifi
             Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onChange, modifier = modifier.focusFrame())
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -208,8 +210,20 @@ private fun MirrorSendSection() {
     val found by discovery.devices.collectAsStateWithLifecycle()
     val active by MirrorSendService.active.collectAsStateWithLifecycle()
     var typed by remember { mutableStateOf<List<MirrorDiscovery.Device>>(emptyList()) }
+    var scanned by remember { mutableStateOf<List<MirrorDiscovery.Device>>(emptyList()) }
+    var scanning by remember { mutableStateOf(false) }
+    val known = remember { MirrorPrefs.known(context) }
     val ownName = remember { if (MirrorPrefs.receiving(context)) MirrorPrefs.name(context) else null }
-    val devices = (found.filter { it.name != ownName } + typed).distinctBy { it.host + ":" + it.port }
+    // Found now first, then knocked-on addresses, typed ones, and screens used before.
+    val devices = (found + scanned + typed + known).filter { it.name != ownName }
+        .distinctBy { it.host + ":" + it.port }.distinctBy { it.name }
+    // Where the network hides devices (car screens, a phone's hotspot): knock on every address of this network.
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(1_500)
+        scanning = true
+        scanned = try { MirrorDiscovery.scan() } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+        scanning = false
+    }
     var chosen by remember { mutableStateOf<MirrorDiscovery.Device?>(null) }
     var sound by remember { mutableStateOf(MirrorPrefs.sound(context)) }
     var busy by remember { mutableStateOf(false) }
@@ -249,6 +263,7 @@ private fun MirrorSendSection() {
             when (r) {
                 1 -> {
                     MirrorPrefs.saveCode(context, d.name, code)
+                    MirrorPrefs.remember(context, d)
                     pending = d to code
                     val needMic = sound && Build.VERSION.SDK_INT >= 29 &&
                         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
@@ -280,13 +295,13 @@ private fun MirrorSendSection() {
         }
         return
     }
-    if (devices.isEmpty()) {
+    if (devices.isEmpty() || scanning) {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             CircularProgressIndicator(Modifier.size(20.dp), color = Gold, strokeWidth = 2.dp)
-            Text("ندوّر على الأجهزة…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (devices.isEmpty()) "ندوّر على الأجهزة…" else "ندوّر على أجهزة ثانية…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     devices.forEach { d ->

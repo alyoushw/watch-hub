@@ -38,7 +38,7 @@ import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.Inet4Address
-import java.net.InetAddress
+import kotlinx.coroutines.async
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -62,6 +62,10 @@ internal object Wire {
     const val VIDEO_CONFIG = 1
     const val VIDEO = 2
     const val AUDIO = 3
+    /** A whole picture (the decoder can start again from it after pictures were dropped). */
+    const val VIDEO_KEY = 4
+    /** «Who are you»: the screen answers its name and kind (for finding it where the network hides devices). */
+    const val INFO = 2
     const val BYE = 9
     const val RATE = 48_000
     const val MAX_PACKET = 8 * 1024 * 1024
@@ -98,6 +102,16 @@ object MirrorPrefs {
 
     fun savedCode(c: Context, device: String): String = p(c).getString("c_$device", null).orEmpty()
     fun saveCode(c: Context, device: String, code: String) = p(c).edit().putString("c_$device", code).apply()
+
+    /** Screens this phone showed on before, so they are listed at once next time (one per line: name|host|port|tv). */
+    fun known(c: Context): List<MirrorDiscovery.Device> = p(c).getString("known", null).orEmpty().lines().mapNotNull { l ->
+        val f = l.split('|')
+        if (f.size < 4) null else MirrorDiscovery.Device(f[0], f[1], f[2].toIntOrNull() ?: Wire.PORT, f[3] == "1")
+    }
+    fun remember(c: Context, d: MirrorDiscovery.Device) {
+        val list = (listOf(d) + known(c).filter { it.host != d.host && it.name != d.name }).take(6)
+        p(c).edit().putString("known", list.joinToString("\n") { "${it.name.replace("|", " ")}|${it.host}|${it.port}|${if (it.tv) 1 else 0}" }).apply()
+    }
 
     fun lastHost(c: Context): String = p(c).getString("last_host", null).orEmpty()
     fun setLastHost(c: Context, host: String) = p(c).edit().putString("last_host", host).apply()
@@ -187,6 +201,12 @@ object MirrorReceiver {
             val sender = input.readUTF().take(40)
             val code = input.readUTF()
             val mode = input.readByte().toInt()
+            if (mode == Wire.INFO) {
+                if (MirrorPrefs.receiving(app)) {
+                    out.writeByte(Wire.OK); out.writeUTF(MirrorPrefs.name(app)); out.writeBoolean(MirrorPrefs.isTvDevice(app))
+                } else out.writeByte(Wire.BUSY)
+                out.flush(); c.close(); return
+            }
             val reply = when {
                 !MirrorPrefs.receiving(app) -> Wire.BUSY
                 MirrorPrefs.askCode(app) && code != MirrorPrefs.code(app) -> Wire.BAD_CODE
@@ -282,6 +302,35 @@ class MirrorDiscovery(context: Context) {
     }
 
     companion object {
+        /** «Who are you» at [host]: its name and kind, or null when no Watch Hub screen waits there. */
+        fun info(host: String, port: Int = Wire.PORT, timeoutMs: Int = 600): Device? = try {
+            Socket().use { s ->
+                s.connect(InetSocketAddress(host, port), timeoutMs)
+                s.soTimeout = 2_000
+                val out = DataOutputStream(s.getOutputStream())
+                out.writeInt(Wire.MAGIC); out.writeUTF(""); out.writeUTF(""); out.writeByte(Wire.INFO)
+                out.flush()
+                val input = DataInputStream(s.getInputStream())
+                if (input.readByte().toInt() != Wire.OK) null else Device(input.readUTF().take(40), host, port, input.readBoolean())
+            }
+        } catch (_: Exception) { null }
+
+        /**
+         * Where the network hides devices from each other (car screens, a phone's hotspot): knock on every address of
+         * this phone's own networks (Wi-Fi and hotspot), many at once. About two seconds.
+         */
+        suspend fun scan(): List<Device> = kotlinx.coroutines.coroutineScope {
+            val own = runCatching {
+                NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().filter { it.isUp && !it.isLoopback }
+                    .flatMap { it.inetAddresses.toList() }.filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }
+                    .mapNotNull { it.hostAddress }
+            }.getOrDefault(emptyList())
+            val hosts = own.map { it.substringBeforeLast('.') }.distinct().take(3)
+                .flatMap { prefix -> (1..254).map { "$prefix.$it" } }.filter { it !in own }
+            val io = kotlinx.coroutines.Dispatchers.IO.limitedParallelism(48)
+            hosts.map { h -> async(io) { info(h, Wire.PORT, 500) } }.mapNotNull { it.await() }
+        }
+
         /** Asks the screen whether it takes this phone (and whether the code is right). Off the main thread. */
         fun check(context: Context, host: String, port: Int, code: String): Int = try {
             Socket().use { s ->
@@ -360,6 +409,7 @@ class MirrorSendService : Service() {
             }
             s.soTimeout = 0
             out = o
+            Thread({ writeLoop(o) }, "mirror-write").apply { isDaemon = true; start() }
             main.post { startVideo() }
             if (sound && Build.VERSION.SDK_INT >= 29 &&
                 checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -417,19 +467,65 @@ class MirrorSendService : Service() {
         }, 300)
     }
 
-    private fun send(type: Int, pts: Long, bytes: ByteArray, header: ((DataOutputStream) -> Unit)? = null, extra: Int = 0) {
-        val o = out ?: return
-        try {
-            synchronized(o) {
-                o.writeByte(type)
-                o.writeInt(bytes.size + extra)
-                o.writeLong(pts)
-                header?.invoke(o)
-                o.write(bytes)
-                o.flush()
+    private class Packet(val type: Int, val pts: Long, val bytes: ByteArray, val w: Int = 0, val h: Int = 0)
+    private val queue = java.util.concurrent.LinkedBlockingDeque<Packet>()
+    private val queued = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile private var needKey = false
+
+    /**
+     * Into a small queue that never grows: when the Wi-Fi falls behind, old sound and pictures are dropped (and a whole
+     * picture asked for) instead of piling up. Piling up made the sound seconds late and filled the phone's memory.
+     */
+    private fun send(type: Int, pts: Long, bytes: ByteArray, w: Int = 0, h: Int = 0) {
+        if (out == null || !running) return
+        val backlog = queued.get()
+        when (type) {
+            Wire.AUDIO -> if (backlog > 192 * 1024) return
+            Wire.VIDEO -> {
+                if (needKey) return
+                if (backlog > 384 * 1024) { needKey = true; askKeyFrame(); return }
             }
+            Wire.VIDEO_KEY -> {
+                needKey = false
+                if (backlog > 1024 * 1024) dropBacklog()
+            }
+        }
+        queued.addAndGet(bytes.size.toLong())
+        queue.offer(Packet(type, pts, bytes, w, h))
+    }
+
+    private fun dropBacklog() {
+        val keep = ArrayList<Packet>()
+        while (true) {
+            val p = queue.poll() ?: break
+            queued.addAndGet(-p.bytes.size.toLong())
+            if (p.type == Wire.VIDEO_CONFIG) keep += p
+        }
+        keep.forEach { queued.addAndGet(it.bytes.size.toLong()); queue.offer(it) }
+    }
+
+    private fun askKeyFrame() {
+        runCatching { video?.codec?.setParameters(android.os.Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+    }
+
+    private fun writeLoop(o: DataOutputStream) {
+        try {
+            while (running) {
+                val p = queue.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                queued.addAndGet(-p.bytes.size.toLong())
+                o.writeByte(p.type)
+                o.writeInt(p.bytes.size + if (p.type == Wire.VIDEO_CONFIG) 8 else 0)
+                o.writeLong(p.pts)
+                if (p.type == Wire.VIDEO_CONFIG) { o.writeInt(p.w); o.writeInt(p.h) }
+                o.write(p.bytes)
+                if (queue.isEmpty()) o.flush()
+            }
+        } catch (_: InterruptedException) {
         } catch (_: Exception) {
             main.post { shutdown("انقطع الاتصال بالجهاز") }
+        } finally {
+            queue.clear()
+            queued.set(0)
         }
     }
 
@@ -441,7 +537,7 @@ class MirrorSendService : Service() {
         init {
             val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, 5_000_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, 3_500_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 // A still screen still sends a frame every tenth of a second, so the TV never waits on an old picture.
@@ -470,9 +566,10 @@ class MirrorSendService : Service() {
                         buf.position(info.offset)
                         buf.get(bytes, 0, info.size)
                         if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
-                            send(Wire.VIDEO_CONFIG, 0, bytes, header = { it.writeInt(w); it.writeInt(h) }, extra = 8)
+                            send(Wire.VIDEO_CONFIG, 0, bytes, w, h)
                         } else {
-                            send(Wire.VIDEO, info.presentationTimeUs, bytes)
+                            val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                            send(if (key) Wire.VIDEO_KEY else Wire.VIDEO, info.presentationTimeUs, bytes)
                         }
                     }
                     codec.releaseOutputBuffer(i, false)
@@ -520,7 +617,7 @@ class MirrorSendService : Service() {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { shutdown(message) }; return }
         val wasRunning = running || socket != null
         running = false
-        out?.let { o -> Thread { runCatching { synchronized(o) { o.writeByte(Wire.BYE); o.writeInt(0); o.writeLong(0); o.flush() } } }.start() }
+        queue.clear(); queued.set(0)
         video?.stop(); video = null
         runCatching { display?.release() }; display = null
         val p = projection; projection = null
