@@ -189,7 +189,7 @@ private fun SettingsHome(onOpen: (SettingsPage) -> Unit, onOpenHistory: () -> Un
 
     AccountCard { onOpen(SettingsPage.ACCOUNT) }
     SettingsGroup {
-        SettingsRow("📊", "ملخص المشاهدات", if (month >= 60) "${month / 60} س ${month % 60} د هالشهر" else "$month د هالشهر", onOpenHistory)
+        SettingsRow("📊", "ملخص المشاهدات", if (month >= 60) "${month / 60} س ${month % 60} د هالشهر" else "$month د هالشهر", onClick = onOpenHistory)
         SettingsRow("📡", "حسابات IPTV", "${accounts.count { it.isComplete }} حسابات · المجلدات وشكل المباشر") { onOpen(SettingsPage.IPTV) }
     }
     SettingsGroup {
