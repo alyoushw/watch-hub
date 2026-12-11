@@ -966,7 +966,7 @@ private data class AccountHit(val item: com.alyoushw.watchhub.data.XtreamItem, v
 private data class SearchSplit(val keys: Set<String>, val parts: Pair<List<SearchResult>, List<SearchResult>>)
 
 /** A name's comparable forms: Latin and Arabic, without words like «مسلسل» or a part number. */
-private fun exactKeys(name: String): List<String> {
+internal fun exactKeys(name: String): List<String> {
     val X = com.alyoushw.watchhub.data.XtreamApi
     val n = X.normalizeTitle(name)
     val k = listOf(X.coreTitle(n), X.coreTitle(X.arabicTitle(name))).filter { it.length >= 2 }.distinct()
@@ -1016,8 +1016,9 @@ private suspend fun accountHits(
             val ks = keys(x.name)
             // Exact-name search: only series with the same name («حرب الجزر 2» counts).
             if (exact != null && ks.none { it in exact }) continue
-            // One row per name (part 2 keeps its own row); the same name in several accounts shares one.
-            val key = X.normalizeTitle(x.name).ifBlank { null } ?: ks.firstOrNull() ?: continue
+            // One row per work («برنامج حرب الجزر (2026)» = «حرب الجزر»), part 2 keeps its own row; several accounts share one.
+            val part = Regex("(^| )(\\d{1,2})(?= |$)").find(X.normalizeTitle(x.name))?.groupValues?.get(2).orEmpty()
+            val key = (ks.firstOrNull() ?: X.normalizeTitle(x.name).ifBlank { null } ?: continue) + "#" + part
             // Already in TMDB's results under its own name («انمي الصيدلانية» = «يوميات الصيدلانية»).
             if (ks.any { k -> val w = X.titleWords(k); w.isNotEmpty() && tmdbWords.any { t -> t.containsAll(w) } }) continue
             val old = found[key]

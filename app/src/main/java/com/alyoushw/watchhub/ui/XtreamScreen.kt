@@ -415,10 +415,18 @@ private fun XtreamCard(item: XtreamItem, onLongClick: () -> Unit = {}, onClick: 
 }
 
 /** Seasons and episodes of one series from the account. */
-class XtreamSeriesViewModel(private val api: XtreamApi, private val seriesId: String, private val account: XtreamAccount? = null) : ViewModel() {
+class XtreamSeriesViewModel(
+    private val api: XtreamApi, private val seriesId: String, private val account: XtreamAccount? = null,
+    private val home: XtreamAccount? = account, private val others: List<XtreamAccount> = emptyList(),
+) : ViewModel() {
     var series by mutableStateOf<XtreamSeries?>(null)
         private set
     var error by mutableStateOf<String?>(null)
+        private set
+    /** The account and id the episodes came from: another of my accounts when this one has none yet. */
+    var usedAccount by mutableStateOf<XtreamAccount?>(null)
+        private set
+    var usedId by mutableStateOf(seriesId)
         private set
 
     init {
@@ -429,12 +437,44 @@ class XtreamSeriesViewModel(private val api: XtreamApi, private val seriesId: St
         error = null
         viewModelScope.launch {
             try {
-                series = if (account != null) api.series(seriesId, account) else api.series(seriesId)
+                val first = if (account != null) api.series(seriesId, account) else api.series(seriesId)
+                if (first.episodes.isNotEmpty()) { series = first; return@launch }
+                val name = first.name.ifBlank { null } ?: home?.let { h ->
+                    try { api.all(XtreamKind.SERIES, h).firstOrNull { it.id == seriesId }?.name }
+                    catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
+                }
+                val alt = name?.let { findIn(api, others, it, home?.id to seriesId) }
+                if (alt != null) {
+                    usedAccount = alt.first
+                    usedId = alt.second
+                    series = alt.third
+                } else {
+                    series = if (first.name.isBlank() && name != null) first.copy(name = name) else first
+                }
             } catch (e: XtreamException) {
                 error = e.message
             }
         }
     }
+}
+
+/** The same work in my other accounts (same name), the first one that has episodes. */
+private suspend fun findIn(
+    api: XtreamApi, accounts: List<XtreamAccount>, name: String, skip: Pair<String?, String>,
+): Triple<XtreamAccount, String, XtreamSeries>? {
+    val keys = exactKeys(name).toSet()
+    val q = keys.firstOrNull() ?: return null
+    for (acc in accounts) {
+        try {
+            for (x in api.searchLocal(XtreamKind.SERIES, q, acc)) {
+                if (acc.id == skip.first && x.id == skip.second) continue
+                if (exactKeys(x.name).none { it in keys }) continue
+                val s = api.series(x.id, acc)
+                if (s.episodes.isNotEmpty()) return Triple(acc, x.id, s)
+            }
+        } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { }
+    }
+    return null
 }
 
 /**
@@ -465,12 +505,15 @@ fun XtreamSeriesScreen(seriesId: String, onBack: () -> Unit, accountId: String? 
     // Opened from the search's «من اشتراكاتي»: the account it was found in, else the one in use.
     val chosen = remember(accountId) { container.settings.xtreamAccount(accountId) }
     val vm: XtreamSeriesViewModel = viewModel(key = "xtream-series:$seriesId:${chosen?.id.orEmpty()}") {
-        XtreamSeriesViewModel(container.xtream, seriesId, chosen)
+        XtreamSeriesViewModel(container.xtream, seriesId, chosen, chosen ?: container.settings.xtream.value,
+            container.settings.xtreamAccounts.value.filter { it.isComplete })
     }
     val series = vm.series
     val history by container.history.entries.collectAsStateWithLifecycle()
     val active by container.settings.xtream.collectAsStateWithLifecycle()
-    val account = chosen ?: active
+    // Played from where the episodes were found (another account when this one has none yet).
+    val account = vm.usedAccount ?: chosen ?: active
+    @Suppress("NAME_SHADOWING") val seriesId = vm.usedId
     val playEpisode: (XtreamEpisode) -> Unit = { ep ->
         series?.let { sr ->
             // The whole series as a queue: "الحلقة الجاية" goes on through the episodes.
@@ -498,7 +541,7 @@ fun XtreamSeriesScreen(seriesId: String, onBack: () -> Unit, accountId: String? 
             when {
                 vm.error != null -> MessageBox(vm.error.orEmpty(), actionLabel = "حاول مرة ثانية", onAction = vm::load)
                 series == null -> CenteredLoading()
-                series.episodes.isEmpty() -> MessageBox("ما فيه حلقات لهذا المسلسل")
+                series.episodes.isEmpty() -> NoEpisodesPage(series)
                 else -> {
                     val seasons = remember(series) { series.episodes.map { it.season }.distinct() }
                     // Where the user is in this series: the last episode played, or the next one if it was finished.
@@ -1273,6 +1316,49 @@ fun ContinueWatchingRow(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** A series my accounts list without episodes yet: still the title page (picture, name, story), with a clear note. */
+@Composable
+private fun NoEpisodesPage(series: XtreamSeries) {
+    val d = rememberSeriesDims()
+    val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    val bg = MaterialTheme.colorScheme.background
+    LazyColumn(Modifier.tvScrollAssist(state), state = state, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item(key = "hero") {
+            Box(Modifier.fillMaxWidth().height(d.heroH)) {
+                AsyncImage(model = series.backdrop ?: series.cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+                Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                    0f to Color.Transparent, 0.45f to bg.copy(alpha = 0.25f), 1f to bg)))
+                Text(series.name, fontSize = d.title, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                    lineHeight = d.title * 1.25f, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = d.side).padding(bottom = 10.dp))
+            }
+        }
+        item(key = "note") {
+            SeriesColumn(d) {
+                Text(listOfNotNull("مسلسل", series.year, "من اشتراكاتي").joinToString("  ·  "), fontSize = d.small, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Gold.copy(alpha = 0.12f)).padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(WhIcons.LiveTv, contentDescription = null, tint = Gold, modifier = Modifier.size(22.dp))
+                    Text("الحلقات ما نزلت بعد في اشتراكاتك. ارجع لها بعدين.", fontSize = d.body)
+                }
+            }
+        }
+        item(key = "story") {
+            SeriesColumn(d) {
+                SeriesSection("القصة", d)
+                val plot = series.plot?.takeIf { it.isNotBlank() }
+                if (plot == null) Text("ما فيه وصف لهذا العمل في الاشتراك.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = d.body)
+                else TranslatedText(plot, isEnglish = !hasArabic(plot), style = MaterialTheme.typography.bodyLarge)
+                series.cast?.let { Text("بطولة: $it", fontSize = d.small, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp)) }
             }
         }
     }

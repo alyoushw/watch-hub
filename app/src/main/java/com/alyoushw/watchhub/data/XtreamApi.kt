@@ -696,7 +696,14 @@ class XtreamApi(private val settings: SettingsStore) {
         val info = root["info"] as? JsonObject
         // Episodes come as {"1": [...], "2": [...]} on most servers, a plain list on some.
         val groups: List<JsonElement> = when (val e = root["episodes"]) {
-            is JsonObject -> e.values.flatMap { (it as? JsonArray).orEmpty() }
+            // Some send each season as {"1": {...}, "2": {...}} instead of a list.
+            is JsonObject -> e.values.flatMap { s ->
+                when (s) {
+                    is JsonArray -> s
+                    is JsonObject -> if (s["id"] != null) listOf(s) else s.values.toList()
+                    else -> emptyList()
+                }
+            }
             is JsonArray -> e.flatMap { (it as? JsonArray) ?: listOf(it) }
             else -> emptyList()
         }
