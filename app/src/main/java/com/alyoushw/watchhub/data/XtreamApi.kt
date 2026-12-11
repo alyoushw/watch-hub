@@ -540,13 +540,21 @@ class XtreamApi(private val settings: SettingsStore) {
                 .distinctBy { it.id }
         else wanted.flatMap { index.byName[it].orEmpty() }.ifEmpty { arabic.flatMap { index.byArabic[it].orEmpty() } }
             .ifEmpty { core.flatMap { index.byCore[it].orEmpty() } }
+        // Nothing by the whole name: an entry whose every word is in one of the names and makes more than half of it
+        // («انمي الصيدلانية» in «يوميات الصيدلانية»; never «Diaries» alone). Only names long enough to mean something.
+        val found = loose.ifEmpty {
+            val wantedWords = (wanted + arabic + core).map(::titleWords).filter { it.isNotEmpty() }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                index.coreWords.filter { (_, w) -> wantedWords.any { it.containsAll(w) && w.sumOf { x -> x.length } * 2 > it.sumOf { x -> x.length } } }.flatMap { index.byCore[it.first].orEmpty() }.distinctBy { it.id }
+            }
+        }
         // A year one off is the same show (a series shown late in December, a site's date); a different TMDB id is
         // trusted only when nothing else matches and the year is the same (IPTV lists often carry a wrong id).
         fun near(y: String?) = year == null || y == null || y == year ||
             (y.toIntOrNull() != null && year.toIntOrNull() != null && kotlin.math.abs(y.toInt() - year.toInt()) <= 1)
         // A series' later season is listed with its own (later) year: the year only decides for films.
-        val named = loose.filter { (it.tmdb.isNullOrBlank() || it.tmdb == id) && (kind == XtreamKind.SERIES || near(it.year)) }
-            .ifEmpty { if (index.byTmdb[id].isNullOrEmpty()) loose.filter { year != null && it.year == year } else emptyList() }
+        val named = found.filter { (it.tmdb.isNullOrBlank() || it.tmdb == id) && (kind == XtreamKind.SERIES || near(it.year)) }
+            .ifEmpty { if (index.byTmdb[id].isNullOrEmpty()) found.filter { year != null && it.year == year } else emptyList() }
         return (index.byTmdb[id].orEmpty() + named).distinctBy { it.id }
             .sortedWith(compareBy<XtreamItem> { if (it.tmdb == id) 0 else 1 }
                 .thenBy { if (year != null && (it.year == year || it.name.contains(year))) 0 else 1 }
@@ -555,7 +563,12 @@ class XtreamApi(private val settings: SettingsStore) {
 
     /** An account's films or series by TMDB id and by cleaned-up name. */
     private class MatchIndex(val byTmdb: Map<String, List<XtreamItem>>, val byName: Map<String, List<XtreamItem>>,
-        val byArabic: Map<String, List<XtreamItem>>, val byCore: Map<String, List<XtreamItem>>)
+        val byArabic: Map<String, List<XtreamItem>>, val byCore: Map<String, List<XtreamItem>>) {
+        /** Each name's meaningful words, for the word-by-word fallback (only names with enough letters). */
+        val coreWords: List<Pair<String, Set<String>>> by lazy {
+            byCore.keys.mapNotNull { k -> titleWords(k).takeIf { w -> w.sumOf { it.length } >= 6 && w.any { it.length >= 4 } }?.let { k to it } }
+        }
+    }
 
     private val matchIndexes = mutableMapOf<String, MatchIndex>()
     private val matchLock = Mutex()
@@ -779,7 +792,7 @@ class XtreamApi(private val settings: SettingsStore) {
         private val marks = Regex("""[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]""")
         private val arabicOnly = Regex("""[^\u0600-\u06FF\p{Nd} ]""")
         // Words around a series' name that are not its name («مسلسل شلة منتجة الموسم الاول»).
-        private val filler = Regex("""(^| )(مسلسل|برنامج|فيلم|مدبلج|مترجم|كامل|الموسم|موسم|الجزء|جزء|الاول|الثاني|الثالث|الرابع|الخامس|series|season|s\d{1,2}|\d{1,2})(?= |$)""")
+        private val filler = Regex("""(^| )(مسلسل|برنامج|فيلم|انمي|كرتون|anime|مدبلج|مترجم|كامل|الموسم|موسم|الجزء|جزء|الاول|الثاني|الثالث|الرابع|الخامس|series|season|s\d{1,2}|\d{1,2})(?= |$)""")
 
         /** The Arabic part of a bilingual name («Shillat Muntija شلة منتجة» → «شله منتجه»), or "". */
         fun arabicTitle(raw: String): String {
@@ -790,6 +803,10 @@ class XtreamApi(private val settings: SettingsStore) {
                 .replace(arabicOnly, " ")
             return t.replace(spaces, " ").trim()
         }
+
+        /** A name's words without «ال» at the start («الصيدلانيه» → «صيدلانيه»). */
+        fun titleWords(core: String): Set<String> = core.split(' ').filter { it.isNotEmpty() }
+            .map { if (it.startsWith("ال") && it.length > 4) it.substring(2) else it }.filter { it.length >= 2 }.toSet()
 
         /** A name without the words around it, for a looser comparison. */
         fun coreTitle(normalized: String): String {

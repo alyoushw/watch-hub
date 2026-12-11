@@ -294,7 +294,7 @@ fun EpisodeScreen(
                         val account = accounts.firstOrNull { it.id == src.removePrefix("xt:") }
                         val item = account?.let { a ->
                             container.xtream.findMatches(com.alyoushw.watchhub.data.XtreamKind.MOVIE, tmdb,
-                                listOfNotNull(d?.title, d?.originalTitle, entry.title), d?.year, a).firstOrNull()?.let { m -> a to m }
+                                (listOfNotNull(d?.title, d?.originalTitle, entry.title) + container.api.alternativeTitles(MediaType.MOVIE, tmdb)).distinct(), d?.year, a).firstOrNull()?.let { m -> a to m }
                         }
                         item?.let { (acc, xi) -> WatchEntry.movie(xi, acc, tmdb) to container.xtream.playUrls(xi, acc) }
                     }
@@ -413,7 +413,11 @@ fun EpisodeScreen(
                 Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (isSeries && target != null) Text("الموسم ${target.first} · الحلقة ${target.second}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1,
                         modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.5f)).border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp))
-                    Text(details?.name?.takeIf { it.isNotBlank() } ?: entry.title, fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val shownName = details?.name?.takeIf { it.isNotBlank() } ?: entry.title
+                    Text(shownName, fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    secondName(shownName, englishName, details?.originalName, entry.title)?.let {
+                        Text(it, fontSize = 13.sp, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     val meta = listOfNotNull(
                         if (isAnime) "أنمي" else if (isSeries) "مسلسل" else "فيلم", details?.year,
                         current?.name?.takeIf { it.isNotBlank() && !it.startsWith("الحلقة") && !it.startsWith("Episode") },
@@ -679,7 +683,7 @@ internal suspend fun resolveEpisodeSource(
                 val account = accounts.firstOrNull { it.id == src.removePrefix("xt:") } ?: return null
                 // Every version the account has (one with all seasons, or one entry per season): the one that has this episode.
                 val items = container.xtream.findMatches(com.alyoushw.watchhub.data.XtreamKind.SERIES, tmdb,
-                    listOfNotNull(w.name, w.originalName, w.title, w.englishName).distinct(), w.year, account)
+                    (listOfNotNull(w.name, w.originalName, w.title, w.englishName) + container.api.alternativeTitles(MediaType.TV, tmdb)).distinct(), w.year, account)
                 // An entry named for this season («بطن وظهر 3», «… الجزء الثالث») is tried first.
                 val ordered = items.sortedByDescending { seasonInName(it.name) == season }.take(8)
                 for (item in ordered) {

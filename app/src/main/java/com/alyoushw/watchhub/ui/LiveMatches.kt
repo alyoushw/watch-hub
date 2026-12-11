@@ -102,6 +102,27 @@ private object SourceCache {
     }
 }
 
+/** Words of sports channels' names: these are kept on the phone so the sources show at once after a restart. */
+private val SPORT_WORDS = listOf("sport", "سبورت", "bein", "بي ان", "بي إن", "ssc", "thmanyah", "thamanya", "thamaniya", "ثماني",
+    "kass", "الكاس", "الكأس", "abu dhabi", "ابوظبي", "أبوظبي", "ابو ظبي", "أبو ظبي", "dubai", "دبي", "رياضي", "yas", "ad sport", "starzplay sport")
+
+/** The sports channels of all accounts, saved after each gathering: used at once on the next start while the full lists load. */
+private object SportsSnapshot {
+    private fun file(c: Context) = java.io.File(c.filesDir, "match_sports.json")
+    fun isSport(s: Source) = SPORT_WORDS.any { s.lname.contains(it) } || s.key.contains("bein") || s.key.contains("thmanyah")
+    fun load(c: Context, accounts: List<com.alyoushw.watchhub.data.XtreamAccount>): List<Source> = try {
+        val f = file(c)
+        if (!f.exists()) emptyList() else kotlinx.serialization.json.Json.decodeFromString(foundChannelsSerializer, f.readText())
+            .mapNotNull { x -> accounts.firstOrNull { it.id == x.account }?.let { Source(it, x.item) } }
+    } catch (_: Exception) { emptyList() }
+    fun save(c: Context, all: List<Source>) {
+        try {
+            val list = all.filter(::isSport).take(4000).map { FoundChannel(it.account.id, it.channel) }
+            if (list.isNotEmpty()) file(c).writeText(kotlinx.serialization.json.Json.encodeToString(foundChannelsSerializer, list))
+        } catch (_: Exception) {}
+    }
+}
+
 /** Every source of every channel matching the search, gathered from all your accounts, grouped by channel. */
 @Composable
 internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
@@ -127,13 +148,24 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
     val accounts = remember(allAccounts) { allAccounts.filter { it.isComplete } }
 
     // Gathering and keying tens of thousands of channels happens off the main thread, so the screen never freezes.
+    // Shown as it comes: the sports channels saved last time at once, then each account's full list as soon as it is ready.
     LaunchedEffect(Unit) {
-        all = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            val out = ArrayList<Source>()
-            for (acc in accounts) runCatching { ChannelIndex.channels(container.xtream, acc) }.getOrNull()?.let { out += SourceCache.of(acc, it) }
-            out
-        }
         MatchPrefs.get(context, m.leagueSlug)?.let { openKey = it }
+        val quick = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SportsSnapshot.load(context, accounts) }
+        if (all == null && quick.isNotEmpty()) all = quick
+        val out = ArrayList<Source>()
+        val done = HashSet<String>()
+        for (acc in accounts) {
+            val got = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { SourceCache.of(acc, ChannelIndex.channels(container.xtream, acc)) }
+            } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
+            if (got != null) out += got
+            done += acc.id
+            // Accounts still loading keep their saved sports channels meanwhile.
+            all = out + quick.filter { it.account.id !in done }
+        }
+        if (accounts.isEmpty()) all = emptyList()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SportsSnapshot.save(context, out) }
     }
 
     var groups by remember { mutableStateOf<List<SourceGroup>>(emptyList()) }

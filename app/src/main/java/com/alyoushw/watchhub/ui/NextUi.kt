@@ -935,9 +935,22 @@ private val providerMemo = java.util.concurrent.ConcurrentHashMap<String, List<c
 /** The ids of the streaming services in Saudi Arabia whose name starts with one of [names] («0» when none: no titles, never a wrong service). */
 private suspend fun providerIds(api: com.alyoushw.watchhub.data.TmdbApi, type: MediaType, names: List<String>): String {
     val all = providerMemo[type.path] ?: runCatching { api.regionProviders(type) }.getOrDefault(emptyList()).also { if (it.isNotEmpty()) providerMemo[type.path] = it }
-    val ids = all.filter { p -> names.any { n -> p.name.equals(n, true) || p.name.startsWith("$n ", true) || p.name.startsWith(n, true) && n.length > 3 } }.map { it.id }.distinct()
+    val keys = names.map(::providerKey).filter { it.length >= 3 }
+    val byName = all.filter { p -> providerKey(p.name).let { k -> keys.any { n -> k == n || k.startsWith(n) } } }.map { it.id }
+    // TMDB renames services (Apple TV+ → Apple TV, OSN → OSN+): their fixed ids still find them.
+    val known = names.flatMap { n -> KNOWN_PROVIDERS.filter { (k, _) -> providerKey(n).startsWith(k) }.map { it.second } }
+    val ids = (byName + known).distinct()
     return ids.joinToString("|").ifEmpty { "0" }
 }
+
+/** «OSN+» → «osnplus», «Apple TV Plus» → «appletvplus»: names compared without spaces or signs. */
+internal fun providerKey(name: String): String = name.lowercase().replace("+", "plus").filter { it.isLetterOrDigit() }
+
+/** TMDB's fixed ids of the main services (name key → id). */
+internal val KNOWN_PROVIDERS = listOf(
+    "netflix" to 8, "amazonprime" to 119, "disneyplus" to 337, "appletvplus" to 350, "crunchyroll" to 283,
+    "osn" to 629, "shahid" to 1715, "hbomax" to 1899,
+)
 
 private val AND_KEYS = setOf("with_genres", "with_keywords")
 
@@ -955,7 +968,10 @@ private fun encodeSel(m: Map<String, String>) = m.entries.sortedBy { it.key }.jo
 /** The TMDB conditions of the chosen filters, and the season count to check title by title. */
 private suspend fun catQuery(api: com.alyoushw.watchhub.data.TmdbApi, type: MediaType, sel: Map<String, String>): Pair<Map<String, String>, IntRange?> {
     val p = HashMap<String, String>()
-    if (type == MediaType.TV && sel["country"] == null) p["without_genres"] = "16"
+    // Series hide animation unless a country is chosen or «رسوم متحركة» itself is picked.
+    val pickedAnimation = sel["genre"]?.split(',')?.mapNotNull { it.toIntOrNull() }?.mapNotNull { catGenres(type).getOrNull(it) }
+        ?.any { (if (type == MediaType.TV) it.tv else it.movie) == 16 } == true
+    if (type == MediaType.TV && sel["country"] == null && !pickedAnimation) p["without_genres"] = "16"
     var seasons: IntRange? = null
     val hasYearRange = sel["yf"] != null || sel["yt"] != null
     for (f in catFilters(type)) {
@@ -972,6 +988,10 @@ private suspend fun catQuery(api: com.alyoushw.watchhub.data.TmdbApi, type: Medi
         if (id != null) p.addAll(mapOf("with_genres" to "$id"))
         else g.keyword?.let { term -> runCatching { api.keywordIds(term) }.getOrDefault(emptyList()).takeIf { it.isNotEmpty() }?.let { p.addAll(mapOf("with_keywords" to it.joinToString("|"))) } }
     }
+    // «رسوم متحركة» picked: nothing else may hide animation (e.g. the Japanese choice).
+    if (pickedAnimation) p.remove("without_genres")
+    // A service that only carries anime (Crunchyroll): keep its anime.
+    if (sel.isNotEmpty() && p["with_watch_providers"]?.split('|')?.all { it == "283" } == true) p.remove("without_genres")
     // Custom year range («سنة من–إلى»): wins over the preset year buckets.
     if (hasYearRange) {
         val a = (sel["yf"] ?: sel["yt"])!!.toIntOrNull()
@@ -1092,7 +1112,8 @@ private fun CatalogScreen(type: MediaType, nav: NavHostController) {
 @Composable
 private fun MultiFilterSheet(title: String, options: List<String>, chosen: Set<Int>, onChange: (Set<Int>) -> Unit, onClose: () -> Unit) {
     var now by remember { mutableStateOf(chosen) }
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = { onChange(now); onClose() }, containerColor = Color(0xFF1D1A17)) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = { onChange(now); onClose() }, containerColor = Color(0xFF1D1A17),
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             androidx.compose.foundation.layout.FlowRow(
@@ -1881,7 +1902,8 @@ private fun AnimeEpisodesBanner(items: List<com.alyoushw.watchhub.data.AnimeifyU
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun FilterSheet(title: String, options: List<String>, selected: Int, onPick: (Int) -> Unit, onClose: () -> Unit) {
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onClose, containerColor = Color(0xFF1D1A17)) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onClose, containerColor = Color(0xFF1D1A17),
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             androidx.compose.foundation.layout.FlowRow(

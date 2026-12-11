@@ -161,7 +161,17 @@ data class DetailInfo(
     val genrePairs: List<com.alyoushw.watchhub.data.TmdbGenre> = emptyList(),
     /** «Everything related» links: network, studio, country, year, film series. */
     val related: List<Pair<String, ContentLink>> = emptyList(),
+    /** Every other name TMDB knows (Arabic forms first): shown under the title and used to find it in the accounts. */
+    val altTitles: List<String> = emptyList(),
 ) {
+    /** The name in the other script under the main one: English under Arabic, Arabic under English. */
+    val subtitle: String?
+        get() = secondName(title, searchTitle, originalTitle, *altTitles.toTypedArray())
+
+    /** All names to look for in the IPTV accounts. */
+    val matchTitles: List<String>
+        get() = (listOf(title, searchTitle, originalTitle) + altTitles).filter { it.isNotBlank() }.distinct().take(20)
+
     /** "🇸🇦 سعودي" style label(s) for the header. */
     val countryText: String?
         get() = countries.mapNotNull { c -> countryLabel(c)?.let { "${countryFlag(c).orEmpty()} $it".trim() } }
@@ -368,7 +378,9 @@ class DetailViewModel(
                 coroutineScope {
                     val ar = async { container.api.details(type, id) }
                     val en = async { runCatching { container.api.englishDetails(type, id) }.getOrNull() }
+                    val alt = async { try { container.api.alternativeTitles(type, id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { emptyList() } }
                     var info = DetailInfo.from(type, ar.await(), en.await(), container.settings.region.value)
+                    info = info.copy(altTitles = kotlinx.coroutines.withTimeoutOrNull(4000) { alt.await() }.orEmpty())
                     // A title only in Korean / Japanese / Chinese: show its Arabic form first (the original stays under it).
                     if (com.alyoushw.watchhub.data.ArabicTranslator.isForeignScript(info.title) && info.searchTitle.isNotBlank() && info.searchTitle != info.title) {
                         kotlinx.coroutines.withTimeoutOrNull(3000) { com.alyoushw.watchhub.data.ArabicTranslator.translate(info.searchTitle) }
@@ -587,7 +599,7 @@ private fun DetailContent(
                     Text("اشتراكاتي", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
                     XtreamWatchButton(
                         isSeries = series, tmdbId = info.id,
-                        titles = listOf(info.title, info.searchTitle).filter { it.isNotBlank() }.distinct(),
+                        titles = info.matchTitles,
                         year = info.year, onOpenSeries = onOpenXtreamSeries,
                     )
                 }
@@ -614,7 +626,7 @@ private fun DetailContent(
                 XtreamWatchButton(
                     isSeries = info.type == MediaType.TV,
                     tmdbId = info.id,
-                    titles = listOf(info.title, info.searchTitle).filter { it.isNotBlank() }.distinct(),
+                    titles = info.matchTitles,
                     year = info.year,
                     onOpenSeries = onOpenXtreamSeries,
                 )
@@ -762,8 +774,8 @@ private fun Header(info: DetailInfo, extra: @Composable () -> Unit = {}) {
                 Poster(info.posterPath, width = 140.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(info.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    if (info.searchTitle != info.title) {
-                        Text(info.searchTitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    info.subtitle?.let {
+                        Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     val kind = if (info.type == MediaType.TV) "مسلسل" else "فيلم"
                     Text(

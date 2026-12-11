@@ -263,6 +263,15 @@ fun PosterCard(item: SearchResult, rank: Int? = null, width: Dp = if (isTv()) 12
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        // The other language under it (English under Arabic); the line is kept even when empty so rows stay level.
+        Text(
+            remember(item.id, item.displayTitle) { secondName(item.displayTitle, item.originalTitle, item.originalName) } ?: " ",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            minLines = 1,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

@@ -66,6 +66,15 @@ private data class CompanyList(val results: List<CompanyDto> = emptyList())
 private data class NamedIdList(val results: List<NamedId> = emptyList())
 
 @Serializable
+data class AltTitle(val title: String = "", @SerialName("iso_3166_1") val country: String? = null)
+
+/** A film's other names come as «titles», a series' as «results». */
+@Serializable
+data class AltTitles(val titles: List<AltTitle> = emptyList(), val results: List<AltTitle> = emptyList())
+
+private val ARAB_REGIONS = setOf("SA", "AE", "EG", "KW", "QA", "BH", "OM", "JO", "LB", "SY", "IQ", "MA", "DZ", "TN", "PS")
+
+@Serializable
 data class SearchResult(
     val id: Int,
     @SerialName("media_type") val mediaType: String? = null,
@@ -611,6 +620,21 @@ class TmdbApi(private val settings: SettingsStore) {
         get("${type.path}/$id/recommendations", mapOf("language" to "ar"), SearchResponse.serializer())
             .results.map { if (it.mediaType == null) it.copy(mediaType = type.path) else it }
             .filter { it.type != null }
+
+    private val altCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    /** Every other name TMDB knows for a work, in any language (Arabic forms, romaji, English…): for matching and showing. */
+    suspend fun alternativeTitles(type: MediaType, id: Int): List<String> {
+        if (type != MediaType.TV && type != MediaType.MOVIE) return emptyList()
+        val k = "${type.path}:$id"
+        altCache[k]?.let { return it }
+        val list = runCatching { get("${type.path}/$id/alternative_titles", emptyMap(), AltTitles.serializer()) }.getOrNull() ?: return emptyList()
+        // Arabic forms first (the region's own ones before the rest), then the others.
+        val all = (list.titles + list.results).filter { it.title.isNotBlank() }
+        val out = all.sortedBy { if (it.country in ARAB_REGIONS) 0 else 1 }.map { it.title.trim() }.distinct().take(30)
+        altCache[k] = out
+        return out
+    }
 
     private val logoCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 

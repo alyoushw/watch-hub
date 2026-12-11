@@ -125,8 +125,11 @@ internal fun SeriesHero(
                 Text(info.title, fontSize = d.title, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, lineHeight = d.title * 1.25f,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            if (info.searchTitle.isNotBlank() && info.searchTitle != info.title) {
-                Text(info.title.takeIf { logo != null } ?: info.searchTitle, fontSize = d.small, color = Color.White.copy(alpha = 0.8f),
+            // Under the name: the other language (English under Arabic, Arabic under English); with a logo the Arabic name too.
+            val under = if (logo != null) listOfNotNull(info.title, info.subtitle?.takeIf { hasArabic(it) && !hasArabic(info.title) })
+                else listOfNotNull(info.subtitle)
+            under.forEach {
+                Text(it, fontSize = d.small, color = Color.White.copy(alpha = 0.8f),
                     modifier = Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
