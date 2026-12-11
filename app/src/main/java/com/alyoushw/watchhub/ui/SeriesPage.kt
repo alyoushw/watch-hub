@@ -391,13 +391,19 @@ private fun android.content.Context.shareEpisode(info: DetailInfo, s: Int, n: In
     runCatching { startActivity(android.content.Intent.createChooser(send, "مشاركة الحلقة").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
-/** The Continue Watching card: a series opens its page with this episode's sheet; a film keeps the episode page. */
+/** The Continue Watching card: a series opens its page with this episode's sheet; a film opens its TMDB page; the old page only when TMDB doesn't know it. */
 internal fun openContinue(scope: kotlinx.coroutines.CoroutineScope, container: com.alyoushw.watchhub.AppContainer, nav: androidx.navigation.NavHostController, e: WatchEntry) {
     val old = { nav.navigate("episode/" + android.net.Uri.encode(e.key)) }
-    if (!e.isEpisode) { old(); return }
+    if (e.isLive) { old(); return }
     scope.launch {
-        val w = runCatching { resolveWork(container, e) }.getOrNull()
-        if (w != null && w.first == MediaType.TV) { container.pendingSheet.value = e.key; nav.openDetail(w.first, w.second) } else old()
+        val w = try { resolveWork(container, e) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
+        when {
+            w == null -> old()
+            e.isEpisode && w.first == MediaType.TV -> { container.pendingSheet.value = e.key; nav.openDetail(w.first, w.second) }
+            // A film on TMDB: its page (with «تكملة» from where it stopped), never the old IPTV page.
+            !e.isEpisode && w.first == MediaType.MOVIE -> { container.history.link(setOf(e.key), w.second); nav.openDetail(w.first, w.second) }
+            else -> old()
+        }
     }
 }
 

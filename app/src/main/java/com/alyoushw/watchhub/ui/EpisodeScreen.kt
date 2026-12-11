@@ -117,9 +117,12 @@ internal suspend fun tmdbByName(container: com.alyoushw.watchhub.AppContainer, t
     // Only a result that is this show by name (and year when the IPTV name has one): never the first hit whatever it is
     // («شلة منتجة» must not open «شلة بطة»).
     val X = com.alyoushw.watchhub.data.XtreamApi
-    val wanted = setOf(name, X.arabicTitle(title)).filter { it.length >= 2 }.flatMap { listOf(it, X.coreTitle(it)) }.filter { it.length >= 2 }.toSet()
+    // The other name some lists put in brackets («Drishyam: The Conclusion (Drishyam 3)»), matched as written.
+    val alts = Regex("\\(([^()]{3,60})\\)").findAll(title).map { X.normalizeTitle(it.groupValues[1]) }
+        .filter { it.length >= 3 && it.any { c -> c.isLetter() } }.toList()
+    val wanted = setOf(name, X.arabicTitle(title)).filter { it.length >= 2 }.flatMap { listOf(it, X.coreTitle(it)) }.filter { it.length >= 2 }.toSet() + alts
     val year = Regex("\\b(19|20)\\d{2}\\b").find(title)?.value?.toIntOrNull()
-    for (q in listOf(plain, name).filter { it.length >= 2 }.distinct()) {
+    for (q in (listOf(plain, name) + alts).filter { it.length >= 2 }.distinct().take(4)) {
         val hits = try { container.api.search(q).filter { it.type == type } } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
         val hit = hits.firstOrNull { r ->
             // Its Arabic name or its original one (an English IPTV name is matched to «Breaking Bad», not «بريكنج باد»).
