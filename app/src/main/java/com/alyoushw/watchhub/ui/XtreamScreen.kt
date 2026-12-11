@@ -415,7 +415,7 @@ private fun XtreamCard(item: XtreamItem, onLongClick: () -> Unit = {}, onClick: 
 }
 
 /** Seasons and episodes of one series from the account. */
-class XtreamSeriesViewModel(private val api: XtreamApi, private val seriesId: String) : ViewModel() {
+class XtreamSeriesViewModel(private val api: XtreamApi, private val seriesId: String, private val account: XtreamAccount? = null) : ViewModel() {
     var series by mutableStateOf<XtreamSeries?>(null)
         private set
     var error by mutableStateOf<String?>(null)
@@ -429,7 +429,7 @@ class XtreamSeriesViewModel(private val api: XtreamApi, private val seriesId: St
         error = null
         viewModelScope.launch {
             try {
-                series = api.series(seriesId)
+                series = if (account != null) api.series(seriesId, account) else api.series(seriesId)
             } catch (e: XtreamException) {
                 error = e.message
             }
@@ -442,32 +442,35 @@ class XtreamSeriesViewModel(private val api: XtreamApi, private val seriesId: St
  * only when it cannot be found there, or when [raw] (asked for from the new page itself).
  */
 @Composable
-fun XtreamSeriesEntry(seriesId: String, raw: Boolean, onBack: () -> Unit, onOpenDetail: (Int) -> Unit) {
+fun XtreamSeriesEntry(seriesId: String, raw: Boolean, onBack: () -> Unit, onOpenDetail: (Int) -> Unit, accountId: String? = null) {
     val container = appContainer()
     var fallback by remember(seriesId) { mutableStateOf(raw) }
     if (!raw) LaunchedEffect(seriesId) {
         val id = try {
-            val account = container.settings.xtream.value
+            val account = container.settings.xtreamAccount(accountId) ?: container.settings.xtream.value
             val item = container.xtream.all(XtreamKind.SERIES, account).firstOrNull { it.id == seriesId }
             item?.tmdb?.trim()?.toIntOrNull()?.takeIf { it > 0 }
                 ?: item?.let { tmdbByName(container, it.name, com.alyoushw.watchhub.data.MediaType.TV) }
         } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
         if (id != null) onOpenDetail(id) else fallback = true
     }
-    if (fallback) XtreamSeriesScreen(seriesId, onBack) else CenteredLoading()
+    if (fallback) XtreamSeriesScreen(seriesId, onBack, accountId) else CenteredLoading()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun XtreamSeriesScreen(seriesId: String, onBack: () -> Unit) {
+fun XtreamSeriesScreen(seriesId: String, onBack: () -> Unit, accountId: String? = null) {
     val container = appContainer()
     val context = LocalContext.current
-    val vm: XtreamSeriesViewModel = viewModel(key = "xtream-series:$seriesId") {
-        XtreamSeriesViewModel(container.xtream, seriesId)
+    // Opened from the search's «من اشتراكاتي»: the account it was found in, else the one in use.
+    val chosen = remember(accountId) { container.settings.xtreamAccount(accountId) }
+    val vm: XtreamSeriesViewModel = viewModel(key = "xtream-series:$seriesId:${chosen?.id.orEmpty()}") {
+        XtreamSeriesViewModel(container.xtream, seriesId, chosen)
     }
     val series = vm.series
     val history by container.history.entries.collectAsStateWithLifecycle()
-    val account by container.settings.xtream.collectAsStateWithLifecycle()
+    val active by container.settings.xtream.collectAsStateWithLifecycle()
+    val account = chosen ?: active
     val playEpisode: (XtreamEpisode) -> Unit = { ep ->
         series?.let { sr ->
             // The whole series as a queue: "الحلقة الجاية" goes on through the episodes.
@@ -624,54 +627,93 @@ fun XtreamSeriesScreen(seriesId: String, onBack: () -> Unit) {
                         )
                     }
                     val seriesListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    val d = rememberSeriesDims()
                     LazyColumn(
-                        Modifier.tvScrollAssist(seriesListState).readableWidth(900.dp),
+                        Modifier.tvScrollAssist(seriesListState),
                         state = seriesListState,
-                        contentPadding = PaddingValues(12.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        resume?.let { ep ->
-                            item(key = "resume") {
-                                Button(
-                                    onClick = { playEpisode(ep) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
-                                    modifier = Modifier.fillMaxWidth().height(50.dp).focusFrame(),
-                                ) {
-                                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("كمّل: الموسم ${ep.season} · الحلقة ${ep.number}", fontWeight = FontWeight.Bold)
+                        // The same top as a title page: the picture across the width with the name on it.
+                        item(key = "hero") {
+                            val bg = MaterialTheme.colorScheme.background
+                            Box(Modifier.fillMaxWidth().height(d.heroH)) {
+                                AsyncImage(
+                                    model = series.backdrop ?: series.cover, contentDescription = null,
+                                    contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize(),
+                                )
+                                Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    0f to Color.Transparent, 0.45f to bg.copy(alpha = 0.25f), 1f to bg)))
+                                Text(series.name, fontSize = d.title, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                                    lineHeight = d.title * 1.25f, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = d.side).padding(bottom = 10.dp))
+                            }
+                        }
+                        item(key = "actions") {
+                            SeriesColumn(d) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val first = resume ?: series.episodes.first()
+                                    Button(
+                                        onClick = { playEpisode(first) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
+                                        modifier = Modifier.weight(1f).heightIn(min = if (d.tv) 56.dp else 52.dp).focusFrame(),
+                                    ) {
+                                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            if (resume != null) "كمّل · الموسم ${first.season} الحلقة ${first.number}" else "تشغيل · الموسم ${first.season} الحلقة ${first.number}",
+                                            fontWeight = FontWeight.Bold, fontSize = d.body, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    androidx.compose.material3.OutlinedIconButton(
+                                        onClick = { downloadAll = true },
+                                        modifier = Modifier.size(if (d.tv) 56.dp else 52.dp).focusFrame(CircleShape),
+                                    ) { Icon(WhIcons.Download, contentDescription = "تنزيل الحلقات") }
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                val count = if (seasons.size == 1) "موسم واحد" else "${seasons.size} مواسم"
+                                Text(listOfNotNull("مسلسل", series.year, count, "من اشتراكاتي").joinToString("  ·  "),
+                                    fontSize = d.small, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                series.genre?.let {
+                                    Text(it.split(',', '/', '،').map { g -> g.trim() }.filter { g -> g.isNotEmpty() }.take(4).joinToString("  ·  "),
+                                        fontSize = d.small, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                                }
+                                series.rating?.let {
+                                    Spacer(Modifier.height(10.dp))
+                                    RatingChip("التقييم", Gold, String.format(java.util.Locale.US, "%.1f", it), d)
                                 }
                             }
                         }
-                        item(key = "download-all") {
-                            OutlinedButton(
-                                onClick = { downloadAll = true },
-                                modifier = Modifier.fillMaxWidth().focusFrame(),
-                            ) { Text("📥 تنزيل الحلقات للمشاهدة بدون نت") }
-                        }
-                        item {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (series.cover != null) {
-                                    AsyncImage(
-                                        model = series.cover,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.width(110.dp).height(165.dp).clip(RoundedCornerShape(8.dp)),
-                                    )
+                        // The story (translated when the account wrote it in English), the cast, the trailer.
+                        item(key = "story") {
+                            SeriesColumn(d) {
+                                SeriesSection("القصة", d)
+                                val plot = series.plot?.takeIf { it.isNotBlank() }
+                                if (plot == null) Text("ما فيه وصف لهذا العمل في الاشتراك.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = d.body)
+                                else TranslatedText(plot, isEnglish = !hasArabic(plot), style = MaterialTheme.typography.bodyLarge)
+                                series.cast?.let { Text("بطولة: $it", fontSize = d.small, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp)) }
+                                series.director?.let { Text("إخراج: $it", fontSize = d.small, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp)) }
+                                series.trailer?.let { v ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            try { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.youtube.com/watch?v=$v"))) }
+                                            catch (_: Exception) {}
+                                        },
+                                        modifier = Modifier.padding(top = 10.dp).focusFrame(),
+                                    ) {
+                                        Icon(WhIcons.Trailer, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("الإعلان")
+                                    }
                                 }
-                                series.plot?.let {
-                                    Text(
-                                        it,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
+                                SeriesSection("الحلقات", d)
                             }
                         }
                         if (seasons.size > 1) {
                             item {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = d.side)) {
                                     items(seasons) { s ->
                                         FilterChip(
                                             modifier = Modifier.focusFrame(),
@@ -685,12 +727,14 @@ fun XtreamSeriesScreen(seriesId: String, onBack: () -> Unit) {
                         }
                         items(series.episodes.filter { it.season == season }, key = { it.id }) { ep ->
                             val watched = history.firstOrNull { it.key == WatchEntry.keyOf(account, WatchEntry.EPISODE, ep.id) }
-                            EpisodeRow(
-                                ep,
-                                watched,
-                                current = ep.id == resume?.id && watched?.finished != true,
-                                onLongClick = { markFor = ep },
-                            ) { playEpisode(ep) }
+                            SeriesColumn(d) {
+                                EpisodeRow(
+                                    ep,
+                                    watched,
+                                    current = ep.id == resume?.id && watched?.finished != true,
+                                    onLongClick = { markFor = ep },
+                                ) { playEpisode(ep) }
+                            }
                         }
                     }
                 }

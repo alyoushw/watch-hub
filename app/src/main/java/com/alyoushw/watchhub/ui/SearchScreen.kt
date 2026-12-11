@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.runtime.saveable.rememberSaveable
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -438,7 +439,10 @@ private val Examples = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SearchScreen(onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, onOpenXtreamSeries: (String) -> Unit = {}) {
+fun SearchScreen(
+    onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, onOpenXtreamSeries: (String) -> Unit = {},
+    onOpenAccountSeries: (String, String) -> Unit = { sid, _ -> onOpenXtreamSeries(sid) },
+) {
     val container = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -447,6 +451,16 @@ fun SearchScreen(onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, o
     val data by container.store.data.collectAsStateWithLifecycle()
 
     var editing by remember { mutableStateOf<DiscoverFilter?>(null) }
+    // «من اشتراكاتي»: series in my IPTV accounts with this name that TMDB's results do not have.
+    val allAccounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
+    var mine by remember { mutableStateOf<List<AccountHit>>(emptyList()) }
+    val results = vm.state as? SearchState.Results
+    LaunchedEffect(results, allAccounts) {
+        mine = emptyList()
+        val res = results ?: return@LaunchedEffect
+        val q = (res.titleQuery ?: if (res.heading == null) vm.query else null)?.trim()?.takeIf { it.length >= 2 } ?: return@LaunchedEffect
+        mine = accountHits(container, allAccounts.filter { it.isComplete }, q, res.items)
+    }
     var savingFilter by remember { mutableStateOf<DiscoverFilter?>(null) }
 
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -557,7 +571,7 @@ fun SearchScreen(onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, o
                         if (s.items.isEmpty()) {
                             item {
                                 Text(
-                                    "ما لقينا نتائج. جرّب تخفف الفلاتر أو تكتب بطريقة ثانية.",
+                                    if (mine.isNotEmpty()) "ما لقينا شيء في TMDB." else "ما لقينا نتائج. جرّب تخفف الفلاتر أو تكتب بطريقة ثانية.",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(16.dp),
                                 )
@@ -566,6 +580,22 @@ fun SearchScreen(onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, o
                         items(s.items.distinctBy { "${it.mediaType}:${it.id}" }, key = { "${it.mediaType}:${it.id}" }) { item ->
                             SearchRow(item) { item.type?.let { onOpen(it, item.id) } }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
+                        if (mine.isNotEmpty()) {
+                            item(key = "mine-head") {
+                                Row(
+                                    Modifier.padding(horizontal = 16.dp).padding(top = 14.dp, bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(WhIcons.LiveTv, contentDescription = null, tint = Gold, modifier = Modifier.size(20.dp))
+                                    Text("من اشتراكاتي", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text("موجود في حساباتك", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            items(mine, key = { "mine-" + it.accounts.first().id + ":" + it.item.id }) { h ->
+                                AccountHitRow(h, allAccounts) { onOpenAccountSeries(h.item.id, h.accounts.first().id) }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
                         }
                         if (s.canLoadMore) {
                             item {
@@ -865,6 +895,66 @@ private fun SaveFilterDialog(suggestedName: String, onDismiss: () -> Unit, onSav
         confirmButton = { TextButton(modifier = Modifier.focusFrame(), enabled = name.isNotBlank(), onClick = { onSave(name.trim()) }) { Text("حفظ") } },
         dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = onDismiss) { Text("إلغاء") } },
     )
+}
+
+/** A series found in my accounts, with the accounts that have it. */
+private data class AccountHit(val item: com.alyoushw.watchhub.data.XtreamItem, val accounts: List<com.alyoushw.watchhub.data.XtreamAccount>)
+
+/** My accounts' series named like [query], minus the ones TMDB's [tmdb] results already show (by id or by name). */
+private suspend fun accountHits(
+    container: com.alyoushw.watchhub.AppContainer, accounts: List<com.alyoushw.watchhub.data.XtreamAccount>,
+    query: String, tmdb: List<SearchResult>,
+): List<AccountHit> {
+    val X = com.alyoushw.watchhub.data.XtreamApi
+    fun keys(name: String) = listOf(X.coreTitle(X.normalizeTitle(name)), X.coreTitle(X.arabicTitle(name))).filter { it.length >= 2 }.distinct()
+    val tmdbIds = tmdb.map { it.id.toString() }.toSet()
+    val tmdbWords = tmdb.flatMap { listOfNotNull(it.title, it.name, it.originalTitle, it.originalName) }.flatMap(::keys).map { X.titleWords(it) }
+    val found = LinkedHashMap<String, AccountHit>()
+    for (acc in accounts) {
+        val items = try { container.xtream.searchLocal(com.alyoushw.watchhub.data.XtreamKind.SERIES, query, acc) }
+            catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { continue }
+        for (x in items) {
+            if (x.tmdb?.trim() in tmdbIds) continue
+            val ks = keys(x.name)
+            // One row per name (part 2 keeps its own row); the same name in several accounts shares one.
+            val key = X.normalizeTitle(x.name).ifBlank { ks.firstOrNull() ?: continue }
+            // Already in TMDB's results under its own name («انمي الصيدلانية» = «يوميات الصيدلانية»).
+            if (ks.any { k -> val w = X.titleWords(k); w.isNotEmpty() && tmdbWords.any { t -> t.containsAll(w) } }) continue
+            val old = found[key]
+            found[key] = if (old == null) AccountHit(x, listOf(acc)) else if (old.accounts.any { a -> a.id == acc.id }) old else old.copy(accounts = old.accounts + acc)
+        }
+    }
+    return found.values.take(20)
+}
+
+@Composable
+private fun AccountHitRow(h: AccountHit, all: List<com.alyoushw.watchhub.data.XtreamAccount>, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .focusHighlight(RoundedCornerShape(0.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        coil.compose.AsyncImage(
+            model = h.item.image, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = Modifier.width(56.dp).height(84.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainer),
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(h.item.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull("مسلسل", h.item.year?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                h.accounts.take(3).forEach { a ->
+                    val label = a.name.ifBlank { "اشتراك ${all.indexOfFirst { it.id == a.id } + 1}" }
+                    Text(label, fontSize = 11.sp, color = Gold, maxLines = 1,
+                        modifier = Modifier.border(1.dp, Gold.copy(alpha = 0.45f), RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 1.dp))
+                }
+            }
+        }
+    }
 }
 
 @Composable

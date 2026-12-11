@@ -224,6 +224,9 @@ data class XtreamEpisode(
     val title: String,
     val extension: String?,
     val image: String?,
+    /** «00:45:12» or «45 min» as the account writes it. */
+    val duration: String? = null,
+    val plot: String? = null,
 )
 
 @kotlinx.serialization.Serializable
@@ -232,6 +235,16 @@ data class XtreamSeries(
     val plot: String?,
     val cover: String?,
     val episodes: List<XtreamEpisode>,
+    // The rest of what the account knows (any of it can be missing): shown on the series page when TMDB has no page.
+    val backdrop: String? = null,
+    /** Out of 10. */
+    val rating: Double? = null,
+    val genre: String? = null,
+    val year: String? = null,
+    val cast: String? = null,
+    val director: String? = null,
+    /** YouTube video id of the trailer. */
+    val trailer: String? = null,
 )
 
 class XtreamException(message: String) : ApiException(message)
@@ -399,7 +412,26 @@ class XtreamApi(private val settings: SettingsStore) {
     @Volatile var lowRam: Boolean = false
     private val lowRamCacheCap = 3 // one account's live + films + series
 
-    init { MemoryTrim.register { releaseMemory() } }
+    init { MemoryTrim.register { releaseMemory(); searchKeys.clear() } }
+
+    private val searchKeys = java.util.concurrent.ConcurrentHashMap<String, Pair<List<XtreamItem>, List<String>>>()
+
+    /** The account's items whose name has every word of [query] (for the search's «من اشتراكاتي»), from the saved lists. */
+    suspend fun searchLocal(kind: XtreamKind, query: String, account: XtreamAccount, limit: Int = 30): List<XtreamItem> {
+        val q = normalizeTitle(query)
+        val words = (titleWords(coreTitle(q)).ifEmpty { titleWords(q) } + titleWords(arabicTitle(query))).distinct()
+        if (words.isEmpty() || words.sumOf { it.length } < 2) return emptyList()
+        val list = all(kind, account)
+        val k = "${account.host}|${account.username}|$kind"
+        return withContext(Dispatchers.Default) {
+            val keys = searchKeys[k]?.takeIf { it.first === list }?.second
+                ?: list.map { normalizeTitle(it.name) + " " + arabicTitle(it.name) }.also { searchKeys[k] = list to it }
+            val ar = titleWords(arabicTitle(query)).toSet()
+            val main = titleWords(coreTitle(q)).ifEmpty { titleWords(q) }.toSet()
+            list.indices.filter { i -> main.all { keys[i].contains(it) } || (ar.isNotEmpty() && ar.all { keys[i].contains(it) }) }
+                .take(limit).map { list[it] }
+        }
+    }
 
     /** Caches [list] under [key]; on weak devices keeps only the few most-recently loaded lists in memory. */
     private fun putCache(key: String, list: List<XtreamItem>) {
@@ -678,6 +710,8 @@ class XtreamApi(private val settings: SettingsStore) {
                 title = ep.text("title") ?: "الحلقة $number",
                 extension = ep.text("container_extension"),
                 image = (ep["info"] as? JsonObject)?.text("movie_image")?.takeIf { it.startsWith("http") },
+                duration = (ep["info"] as? JsonObject)?.text("duration")?.takeIf { it != "00:00:00" },
+                plot = (ep["info"] as? JsonObject)?.text("plot"),
             )
         }.distinctBy { it.id }.sortedWith(compareBy({ it.season }, { it.number }))
         return XtreamSeries(
@@ -685,6 +719,18 @@ class XtreamApi(private val settings: SettingsStore) {
             plot = info?.text("plot"),
             cover = info?.text("cover")?.takeIf { it.startsWith("http") },
             episodes = episodes,
+            backdrop = when (val b = info?.get("backdrop_path")) {
+                is JsonArray -> b.firstNotNullOfOrNull { it.str() }
+                else -> b.str()
+            }?.takeIf { it.startsWith("http") },
+            rating = (info?.text("rating")?.toDoubleOrNull() ?: info?.text("rating_5based")?.toDoubleOrNull()?.times(2))
+                ?.takeIf { it > 0 && it <= 10 },
+            genre = info?.text("genre"),
+            year = (info?.text("releaseDate") ?: info?.text("release_date") ?: info?.text("year"))
+                ?.let { Regex("(19|20)\\d{2}").find(it)?.value },
+            cast = info?.text("cast"),
+            director = info?.text("director"),
+            trailer = info?.text("youtube_trailer")?.takeIf { Regex("[A-Za-z0-9_-]{11}").matches(it) },
         )
     }
 

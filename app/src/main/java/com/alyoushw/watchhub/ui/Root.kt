@@ -197,6 +197,7 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                     onOpen = { type, id -> nav.openDetail(type, id) },
                     onOpenSettings = { nav.switchTab(Tab.SETTINGS.route) },
                     onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                    onOpenAccountSeries = { sid, acc -> nav.navigate("xtream/series/${Uri.encode(sid)}?acc=${Uri.encode(acc)}") },
                     onOpenAnime = { lookup -> nav.navigate(lookup.route()) },
                     onLiveChange = { homeLive = it },
                     onOpenEpisode = { e -> openContinue(continueScope, container, nav, e) },
@@ -235,6 +236,7 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                     onOpen = { type, id -> nav.openDetail(type, id) },
                     onOpenSettings = { nav.switchTab(Tab.SETTINGS.route) },
                     onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                    onOpenAccountSeries = { sid, acc -> nav.navigate("xtream/series/${Uri.encode(sid)}?acc=${Uri.encode(acc)}") },
                 )
             }
             composable(Tab.WATCHLIST.route) {
@@ -260,12 +262,14 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                 )
             }
             composable(
-                route = "xtream/series/{id}?raw={raw}",
-                arguments = listOf(navArgument("id") { type = NavType.StringType }, navArgument("raw") { type = NavType.BoolType; defaultValue = false }),
+                route = "xtream/series/{id}?raw={raw}&acc={acc}",
+                arguments = listOf(navArgument("id") { type = NavType.StringType }, navArgument("raw") { type = NavType.BoolType; defaultValue = false },
+                    navArgument("acc") { type = NavType.StringType; nullable = true; defaultValue = null }),
             ) { entry ->
                 XtreamSeriesEntry(seriesId = entry.arguments?.getString("id").orEmpty(), raw = entry.arguments?.getBoolean("raw") == true,
                     onBack = { nav.popBackStack() },
-                    onOpenDetail = { tmdb -> nav.navigate("detail/${com.alyoushw.watchhub.data.MediaType.TV.path}/$tmdb") { popUpTo("xtream/series/{id}?raw={raw}") { inclusive = true } } })
+                    onOpenDetail = { tmdb -> nav.navigate("detail/${com.alyoushw.watchhub.data.MediaType.TV.path}/$tmdb") { popUpTo("xtream/series/{id}?raw={raw}&acc={acc}") { inclusive = true } } },
+                    accountId = entry.arguments?.getString("acc"))
             }
             composable("watch-sources/{lookup}", arguments = listOf(navArgument("lookup") { type = NavType.StringType })) { entry ->
                 val lookup = runCatching { decodeSourceLookup(entry.arguments?.getString("lookup").orEmpty()) }.getOrNull()

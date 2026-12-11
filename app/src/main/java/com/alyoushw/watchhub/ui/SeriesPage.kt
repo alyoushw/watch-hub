@@ -219,7 +219,7 @@ private fun AnimeifyChip(info: DetailInfo, d: SeriesDims) {
 }
 
 @Composable
-private fun RatingChip(name: String, color: Color, value: String, d: SeriesDims) {
+internal fun RatingChip(name: String, color: Color, value: String, d: SeriesDims) {
     Row(
         Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainer)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 7.dp),

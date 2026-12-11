@@ -305,6 +305,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                         onOpen = { t, i -> nav.openDetail(t, i) },
                         onOpenSettings = { nav.navigate("settings") },
                         onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                        onOpenAccountSeries = { sid, acc -> nav.navigate("xtream/series/${Uri.encode(sid)}?acc=${Uri.encode(acc)}") },
                     )
                 }
                 composable("watchlist") { WatchlistScreen(onOpen = { t, i -> nav.openDetail(t, i) }) }
@@ -316,12 +317,14 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 composable("xtream") {
                     XtreamScreen(onOpenSeries = { id -> nav.navigate("xtream/series/${Uri.encode(id)}") }, onOpenSettings = { nav.navigate("settings") })
                 }
-                composable("xtream/series/{id}?raw={raw}", arguments = listOf(navArgument("id") { type = NavType.StringType },
-                    navArgument("raw") { type = NavType.BoolType; defaultValue = false })) { e ->
+                composable("xtream/series/{id}?raw={raw}&acc={acc}", arguments = listOf(navArgument("id") { type = NavType.StringType },
+                    navArgument("raw") { type = NavType.BoolType; defaultValue = false },
+                    navArgument("acc") { type = NavType.StringType; nullable = true; defaultValue = null })) { e ->
                     // The new title page; the old IPTV page only as a fallback (or from the new page's own account button).
                     XtreamSeriesEntry(seriesId = e.arguments?.getString("id").orEmpty(), raw = e.arguments?.getBoolean("raw") == true,
                         onBack = { nav.popBackStack() },
-                        onOpenDetail = { tmdb -> nav.navigate("detail/${MediaType.TV.path}/$tmdb") { popUpTo("xtream/series/{id}?raw={raw}") { inclusive = true } } })
+                        onOpenDetail = { tmdb -> nav.navigate("detail/${MediaType.TV.path}/$tmdb") { popUpTo("xtream/series/{id}?raw={raw}&acc={acc}") { inclusive = true } } },
+                        accountId = e.arguments?.getString("acc"))
                 }
                 composable("episode/{key}", arguments = listOf(navArgument("key") { type = NavType.StringType })) { e ->
                     EpisodeScreen(
