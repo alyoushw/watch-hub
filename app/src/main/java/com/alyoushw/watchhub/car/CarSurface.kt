@@ -58,6 +58,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         override fun onSurfaceDestroyed(container: SurfaceContainer) { detach() }
         override fun onClick(x: Float, y: Float) { tap(x, y) }
         override fun onScroll(distanceX: Float, distanceY: Float) { drag(distanceX, distanceY) }
+        override fun onFling(velocityX: Float, velocityY: Float) { ui.fling?.invoke(velocityX, velocityY) }
     }
 
     init {
@@ -75,8 +76,19 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         })
     }
 
-    private fun openKeyboard() {
-        screenManager.pushForResult(CarKeyboardScreen(carContext, ui.query.value)) { r -> (r as? String)?.let(ui::search) }
+    /** The car's keyboard, and at the same time a reply box in a notification on the phone: whichever is sent first. */
+    private fun openKeyboard(start: String, hint: String, onText: (String) -> Unit) {
+        var kb: CarKeyboardScreen? = null
+        val done: (String) -> Unit = { t ->
+            CarSearch.close(carContext)
+            if (kb != null && screenManager.top === kb) screenManager.pop()
+            kb = null
+            onText(t)
+        }
+        val k = CarKeyboardScreen(carContext, start, hint, done)
+        kb = k
+        screenManager.push(k)
+        CarSearch.open(carContext, hint, done)
     }
 
     private fun attach(c: SurfaceContainer) {
@@ -137,7 +149,9 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
     private fun drag(dx: Float, dy: Float) {
         if (dragDown == 0L) {
             dragDown = SystemClock.uptimeMillis()
-            dragX = ui.lastTouch.first; dragY = ui.lastTouch.second
+            // From where the finger last was; on YouTube, from the middle of the page when the last tap was elsewhere.
+            val start = ui.dragArea?.let { a -> if (a.contains(ui.lastTouch.first, ui.lastTouch.second)) null else a.centerX() to a.centerY() } ?: ui.lastTouch
+            dragX = start.first; dragY = start.second
             send(MotionEvent.ACTION_DOWN, dragX, dragY, dragDown)
         }
         dragX -= dx; dragY -= dy
@@ -153,6 +167,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
     }
 
     override fun released() {
+        CarSearch.close(carContext)
         CarLink.carOn = false
         CarLink.wake = null
         main.removeCallbacksAndMessages(null)
@@ -165,7 +180,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         // The car's own buttons over the picture: the keyboard for search, and the plain lists (in case a car does
         // not pass taps on to the screen).
         val strip = ActionStrip.Builder()
-            .addAction(Action.Builder().setIcon(icon(R.drawable.ic_car_search)).setOnClickListener(::openKeyboard).build())
+            .addAction(Action.Builder().setIcon(icon(R.drawable.ic_car_search)).setOnClickListener { ui.openSearch() }.build())
             .addAction(Action.Builder().setIcon(icon(R.drawable.ic_car_more)).setOnClickListener { screenManager.push(CarHomeScreen(carContext)) }.build())
             .build()
         return NavigationTemplate.Builder().setActionStrip(strip).build()
@@ -186,11 +201,14 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
 }
 
 /** The car's own keyboard (only it can type in the car): the text goes back to the search page. */
-class CarKeyboardScreen(context: CarContext, private val start: String) : CarScreen(context) {
+class CarKeyboardScreen(context: CarContext, private val start: String, private val hint: String, private val onSubmit: (String) -> Unit) : CarScreen(context) {
     override fun onGetTemplate(): Template = SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
         override fun onSearchTextChanged(searchText: String) {}
-        override fun onSearchSubmitted(searchText: String) { setResult(searchText); screenManager.pop() }
-    }).setHeaderAction(Action.BACK).setSearchHint("مسلسل، فيلم أو قناة").setShowKeyboardByDefault(true)
+        override fun onSearchSubmitted(searchText: String) {
+            if (searchText.isBlank()) return
+            onSubmit(searchText.trim())
+        }
+    }).setHeaderAction(Action.BACK).setSearchHint(hint).setShowKeyboardByDefault(true)
         .apply { if (start.isNotBlank()) setInitialSearchText(start) }
-        .setItemList(ItemList.Builder().setNoItemsMessage("اكتب الاسم واضغط بحث").build()).build()
+        .setItemList(ItemList.Builder().setNoItemsMessage("اكتب واضغط بحث، أو اكتب من إشعار «بحث السيارة» في الجوال").build()).build()
 }

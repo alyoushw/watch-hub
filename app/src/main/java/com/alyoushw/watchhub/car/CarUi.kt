@@ -84,6 +84,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -147,7 +154,8 @@ class CarUiState(
     private val ctx: CarContext,
     private val scope: CoroutineScope,
     private val containerOf: () -> AppContainer,
-    val openKeyboard: () -> Unit,
+    /** The car's keyboard together with the phone's (a reply box in a notification): start text, hint, where the text goes. */
+    private val openKeyboard: (String, String, (String) -> Unit) -> Unit,
 ) {
     val container get() = containerOf()
     val tab = mutableStateOf(CarTab.HOME)
@@ -163,8 +171,9 @@ class CarUiState(
     /** One step back; false when there is nowhere to go back to (the car app closes). */
     fun back(): Boolean {
         val top = stack.lastOrNull()
-        if (top == CarPlayerPage) { if (panel.value != null) { panel.value = null; return true }; stopPlayer(); stack.removeAt(stack.lastIndex); return true }
+        if (top == CarPlayerPage) { if (fitPanel.value) { fitPanel.value = false; return true }; if (panel.value != null) { panel.value = null; return true }; stopPlayer(); stack.removeAt(stack.lastIndex); return true }
         if (top != null) { stack.removeAt(stack.lastIndex); return true }
+        if (tab.value == CarTab.YOUTUBE && fitPanel.value) { fitPanel.value = false; return true }
         if (tab.value == CarTab.YOUTUBE) { youtubeBack?.invoke()?.let { if (it) return true } }
         if (tab.value == CarTab.PHONE && mirrorFull.value) { mirrorFull.value = false; return true }
         if (tab.value != CarTab.HOME) { tab.value = CarTab.HOME; return true }
@@ -178,7 +187,42 @@ class CarUiState(
     val ytFull = mutableStateOf<android.view.View?>(null)
     var ytFullDone: WebChromeClient.CustomViewCallback? = null
 
-    // --- Search ---
+    // --- Search (the home search and YouTube's, each with its last searches) ---
+    private val searchPrefs get() = ctx.getSharedPreferences("car_search", android.content.Context.MODE_PRIVATE)
+    val recentHome = mutableStateOf(readRecent("home"))
+    val recentYt = mutableStateOf(readRecent("yt"))
+    private fun readRecent(k: String): List<String> =
+        runCatching { searchPrefs.getString(k, null)?.split('\n')?.filter { it.isNotBlank() } }.getOrNull().orEmpty()
+    private fun addRecent(k: String, text: String, into: androidx.compose.runtime.MutableState<List<String>>) {
+        val list = recentList(into.value, text)
+        into.value = list
+        runCatching { searchPrefs.edit().putString(k, list.joinToString("\n")).apply() }
+    }
+
+    /** A YouTube search waiting for the YouTube page to open it. */
+    val ytSearch = mutableStateOf<String?>(null)
+    val ytQuery = mutableStateOf("")
+    /** The YouTube page's area on the screen: a drag starts there (the car reports drags without a place). */
+    var dragArea: android.graphics.RectF? = null
+    /** A quick swipe from the car, for the YouTube page. */
+    var fling: ((Float, Float) -> Unit)? = null
+
+    fun searchHome() = openKeyboard(query.value, "مسلسل، فيلم أو قناة") { search(it) }
+    fun searchYouTube() = openKeyboard(ytQuery.value, "ابحث في يوتيوب") { youTubeSearch(it) }
+    /** The car's search button: YouTube's search on the YouTube page, else the home search. */
+    fun openSearch() = if (tab.value == CarTab.YOUTUBE && stack.isEmpty()) searchYouTube() else searchHome()
+
+    fun youTubeSearch(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        addRecent("yt", t, recentYt)
+        ytQuery.value = t
+        if (stack.lastOrNull() == CarPlayerPage) stopPlayer()
+        stack.clear()
+        tab.value = CarTab.YOUTUBE
+        ytSearch.value = t
+    }
+
     val query = mutableStateOf("")
     val hits = mutableStateOf<List<CarHit>?>(emptyList())
     private var searchJob: Job? = null
@@ -189,6 +233,7 @@ class CarUiState(
         stack.clear()
         searchJob?.cancel()
         if (text.isBlank()) { hits.value = emptyList(); return }
+        addRecent("home", text.trim(), recentHome)
         hits.value = null
         searchJob = scope.launch {
             val q = XtreamApi.normalizeTitle(text)
@@ -216,7 +261,15 @@ class CarUiState(
     val buffering = mutableStateOf(false)
     val position = mutableLongStateOf(0L)
     val duration = mutableLongStateOf(0L)
-    val zoom = mutableStateOf(false)
+    /** How the picture fills the screen, kept for each channel, film and series. */
+    val fit = mutableStateOf(VideoFit())
+    val fitPanel = mutableStateOf(false)
+    private val fitPrefs get() = ctx.getSharedPreferences("car_fit", android.content.Context.MODE_PRIVATE)
+    private fun fitKey(): String? = current()?.entry?.let { e -> e.seriesId?.let { "s:${e.accountId}:$it" } ?: e.key }
+    fun setFit(f: VideoFit) {
+        fit.value = f
+        fitKey()?.let { k -> runCatching { fitPrefs.edit().putString(k, f.encode()).apply() } }
+    }
     val panel = mutableStateOf<Int?>(null)
     val tracksVersion = mutableIntStateOf(0)
     private var ticker: Job? = null
@@ -266,6 +319,7 @@ class CarUiState(
         if (!force && i == index.intValue) return
         if (!force) save()
         index.intValue = i; urlIndex = 0; message.value = null; position.longValue = 0; duration.longValue = 0
+        fit.value = VideoFit.decode(fitKey()?.let { k -> runCatching { fitPrefs.getString(k, null) }.getOrNull() })
         start(resume = true)
     }
 
@@ -297,6 +351,7 @@ class CarUiState(
         save()
         ticker?.cancel()
         panel.value = null
+        fitPanel.value = false
         player?.stop()
         player?.clearMediaItems()
     }
@@ -366,6 +421,10 @@ private object CarIcons {
     val Shrink = icon("Shrink", "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z")
     val YouTube = icon("YouTube", "M21.58 7.19c-.23-.86-.91-1.54-1.77-1.77C18.25 5 12 5 12 5s-6.25 0-7.81.42c-.86.23-1.54.91-1.77 1.77C2 8.75 2 12 2 12s0 3.25.42 4.81c.23.86.91 1.54 1.77 1.77C5.75 19 12 19 12 19s6.25 0 7.81-.42c.86-.23 1.54-.91 1.77-1.77C22 15.25 22 12 22 12s0-3.25-.42-4.81zM10 15V9l5.2 3L10 15z")
     val Minus = icon("Minus", "M19 13H5v-2h14v2z")
+    val History = icon("History", "M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z")
+    val Subscriptions = icon("Subscriptions", "M20 8H4V6h16v2zm-2-6H6v2h12V2zm4 10v8c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2v-8c0-1.1.9-2 2-2h16c1.1 0 2 .9 2 2zm-6 4-6-3.27v6.53L16 16z")
+    val Library = icon("Library", "M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z")
+    val Remote = icon("Remote", "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 4 3 3H9l3-3zm-6 6 3-3v6l-3-3zm6 6-3-3h6l-3 3zm6-6-3 3V9l3 3z")
     val Ok = icon("Ok", "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-13c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5z")
 }
 
@@ -441,7 +500,7 @@ private fun Rail(s: CarUiState, gold: Color) {
             val on = s.tab.value == t && s.stack.isEmpty()
             Column(
                 Modifier.width(76.dp).clip(RoundedCornerShape(14.dp)).background(if (on) gold.copy(alpha = 0.16f) else Color.Transparent)
-                    .clickable { if (t == CarTab.SEARCH && s.tab.value == CarTab.SEARCH && s.stack.isEmpty()) s.openKeyboard() else s.select(t) }
+                    .clickable { if (t == CarTab.SEARCH && s.tab.value == CarTab.SEARCH && s.stack.isEmpty()) s.searchHome() else s.select(t) }
                     .padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -756,11 +815,13 @@ private fun SeriesPage(s: CarUiState, page: CarSeriesPage, gold: Color) {
 private fun SearchPage(s: CarUiState, gold: Color) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(16.dp)).background(CardBg).border(1.dp, Line, RoundedCornerShape(16.dp))
-            .clickable { s.openKeyboard() }.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            .clickable { s.searchHome() }.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Search, null, tint = gold, modifier = Modifier.size(26.dp))
             Spacer(Modifier.width(10.dp))
             Text(s.query.value.ifBlank { "اضغط هنا واكتب اسم مسلسل أو فيلم أو قناة" }, color = if (s.query.value.isBlank()) TextDim else TextMain, fontSize = 17.sp, maxLines = 1)
         }
+        // The last searches: one tap searches again (no typing while driving).
+        RecentChips(s.recentHome.value, gold) { s.search(it) }
         val hits = s.hits.value
         Box(Modifier.weight(1f)) {
             when {
@@ -789,6 +850,26 @@ private fun SearchPage(s: CarUiState, gold: Color) {
     }
 }
 
+/** [text] first, then the older searches without it (any letter case), at most [max]. */
+internal fun recentList(old: List<String>, text: String, max: Int = 8): List<String> =
+    (listOf(text) + old.filterNot { it.equals(text, ignoreCase = true) }).take(max)
+
+/** The last searches, newest first, as chips. */
+@Composable
+private fun RecentChips(list: List<String>, gold: Color, onPick: (String) -> Unit) {
+    if (list.isEmpty()) return
+    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+        items(list) { q ->
+            Row(Modifier.clip(RoundedCornerShape(50)).border(1.dp, Line, RoundedCornerShape(50)).clickable { onPick(q) }
+                .padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(CarIcons.History, null, tint = TextDim, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(q, color = TextMain, fontSize = 14.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The player
 // ---------------------------------------------------------------------------------------------
@@ -805,25 +886,36 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
     var controls by remember { mutableStateOf(true) }
     var touched by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(touched, controls, s.playing.value, s.panel.value) {
-        if (controls && s.playing.value && s.panel.value == null) { delay(5000); controls = false }
+        if (controls && s.playing.value && s.panel.value == null && !s.fitPanel.value) { delay(5000); controls = false }
     }
     val item = s.current()
     val live = item?.entry?.isLive == true
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
-            factory = { c ->
-                PlayerView(c).apply {
-                    useController = false
-                    setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    setKeepContentOnPlayerReset(true)
-                    player = s.player()
-                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                }
-            },
-            update = { it.resizeMode = if (s.zoom.value) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT },
-            onRelease = { it.player = null },
-            modifier = Modifier.fillMaxSize(),
-        )
+        // The picture's box: the whole screen, or the chosen shape (16:9, 4:3, 21:9) fitted in it, made bigger by the zoom.
+        val fit = s.fit.value
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
+            val (bw, bh) = fitBox(fit, maxWidth.value, maxHeight.value)
+            AndroidView(
+                factory = { c ->
+                    PlayerView(c).apply {
+                        useController = false
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                        setKeepContentOnPlayerReset(true)
+                        player = s.player()
+                        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    }
+                },
+                update = {
+                    it.resizeMode = when (fit.mode) {
+                        FIT_FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        FIT_FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        else -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    }
+                },
+                onRelease = { it.player = null },
+                modifier = Modifier.requiredSize(bw.dp, bh.dp),
+            )
+        }
         // A tap anywhere shows or hides the buttons.
         Box(Modifier.fillMaxSize().clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) {
             controls = !controls; touched = System.currentTimeMillis()
@@ -847,7 +939,7 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
                 val text = remember(s.tracksVersion.intValue) { s.tracks(C.TRACK_TYPE_TEXT) }
                 if (audio.size > 1) { RoundButton(PlayerIcons.Audio, gold, size = 50) { touch(); s.panel.value = C.TRACK_TYPE_AUDIO }; Spacer(Modifier.width(10.dp)) }
                 if (text.isNotEmpty()) { RoundButton(PlayerIcons.Subtitles, gold, size = 50) { touch(); s.panel.value = C.TRACK_TYPE_TEXT }; Spacer(Modifier.width(10.dp)) }
-                RoundButton(PlayerIcons.Aspect, gold, size = 50, filled = s.zoom.value) { touch(); s.zoom.value = !s.zoom.value }
+                RoundButton(PlayerIcons.Aspect, gold, size = 50, filled = s.fit.value != VideoFit()) { touch(); s.fitPanel.value = true }
             }
             // Middle: previous, back 10, play / pause, forward 10, next.
             Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -879,6 +971,105 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
             }
         }
         s.panel.value?.let { type -> TrackPanel(s, type, gold) }
+        if (s.fitPanel.value) FitPanel(s.fit.value, gold, onChange = s::setFit) { s.fitPanel.value = false }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The picture's shape and size (the subscriptions' player and YouTube)
+// ---------------------------------------------------------------------------------------------
+
+internal const val FIT_FIT = 0
+internal const val FIT_FILL = 1
+internal const val FIT_STRETCH = 2
+/** The fixed shapes: 16:9, 4:3, 21:9. */
+internal val FitRatios = mapOf(3 to 16f / 9f, 4 to 4f / 3f, 5 to 21f / 9f)
+internal val FitNames = listOf("ملائمة", "ملء الشاشة", "تمديد", "16:9", "4:3", "21:9")
+
+/** How a video fills the screen: [mode] 0 fit, 1 fill (cut the edges), 2 stretch, 3 16:9, 4 4:3, 5 21:9; [zoom] 100–150 %. */
+data class VideoFit(val mode: Int = FIT_FIT, val zoom: Int = 100) {
+    fun encode() = "$mode,$zoom"
+    companion object {
+        fun decode(s: String?): VideoFit {
+            val p = s?.split(',') ?: return VideoFit()
+            return VideoFit(p.getOrNull(0)?.toIntOrNull()?.takeIf { it in 0..5 } ?: FIT_FIT, p.getOrNull(1)?.toIntOrNull()?.coerceIn(100, 150) ?: 100)
+        }
+    }
+}
+
+/** The picture's box on a [w]×[h] screen: the whole screen, or the fixed shape fitted in it; times the zoom. */
+internal fun fitBox(f: VideoFit, w: Float, h: Float): Pair<Float, Float> {
+    val z = f.zoom / 100f
+    val r = FitRatios[f.mode] ?: return w * z to h * z
+    if (w <= 0f || h <= 0f) return w to h
+    val (bw, bh) = if (w / h > r) h * r to h else w to w / r
+    return bw * z to bh * z
+}
+
+/** The same for YouTube's video in the page: the shape and zoom set on every video element, kept on as YouTube changes them. */
+internal fun ytFitJs(f: VideoFit): String {
+    val css = when (f.mode) { FIT_FIT -> "contain"; FIT_FILL -> "cover"; else -> "fill" }
+    val r = FitRatios[f.mode] ?: 0f
+    val z = f.zoom / 100f
+    return "(function(){window.__whFit={f:'$css',r:$r,z:$z};" +
+        "function a(){var s=window.__whFit;document.querySelectorAll('video').forEach(function(v){" +
+        "var W=v.clientWidth,H=v.clientHeight,sx=s.z,sy=s.z;" +
+        "if(s.r>0&&W>0&&H>0){var bw=W,bh=W/s.r;if(bh>H){bh=H;bw=H*s.r}sx=s.z*bw/W;sy=s.z*bh/H}" +
+        "v.style.objectFit=s.f;v.style.transformOrigin='center center';" +
+        "v.style.transform=(sx==1&&sy==1)?'':'scale('+sx+','+sy+')';});}" +
+        "a();if(!window.__whFitT)window.__whFitT=setInterval(function(){try{a()}catch(e){}},1000);})();"
+}
+
+/** «أبعاد الصورة»: the six shapes and a zoom bar, over the bottom of the picture. */
+@Composable
+private fun FitPanel(f: VideoFit, gold: Color, onChange: (VideoFit) -> Unit, onClose: () -> Unit) {
+    // The dim background closes on a tap (a tap, not a clickable: it must not take the focus).
+    Box(Modifier.fillMaxSize().background(Color(0x55000000)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
+        Column(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp).width(600.dp).clip(RoundedCornerShape(20.dp))
+                .background(Color(0xF01A1815)).border(1.dp, Line, RoundedCornerShape(20.dp))
+                .pointerInput(Unit) { detectTapGestures { } }.padding(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("أبعاد الصورة", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+                Text("رجوع للأصل", color = gold, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, gold, RoundedCornerShape(50)).clickable { onChange(VideoFit()) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp))
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FitNames.forEachIndexed { i, name ->
+                    val on = f.mode == i
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (on) gold.copy(alpha = 0.16f) else CardBg)
+                            .border(if (on) 2.dp else 1.dp, if (on) gold else Line, RoundedCornerShape(14.dp))
+                            .clickable { onChange(f.copy(mode = i)) }.padding(vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        // The shape, drawn: a frame of that shape (dashed for «stretch»).
+                        val (w, h) = when (i) { FIT_FIT -> 30 to 17; FIT_FILL -> 36 to 24; FIT_STRETCH -> 38 to 20; 3 -> 34 to 19; 4 -> 26 to 20; else -> 38 to 16 }
+                        val c = if (on) gold else TextMain
+                        Box(Modifier.size(40.dp, 26.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(w.dp, h.dp).border(if (i == FIT_FILL) 3.dp else 2.dp, c, RoundedCornerShape(3.dp)))
+                            if (i == FIT_STRETCH) Icon(CarIcons.Expand, null, tint = c, modifier = Modifier.size(14.dp))
+                        }
+                        Text(name, color = c, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("تكبير", color = TextDim, fontSize = 14.sp)
+                Spacer(Modifier.width(10.dp))
+                Slider(
+                    value = f.zoom.toFloat(), onValueChange = { onChange(f.copy(zoom = (Math.round(it / 5f) * 5).coerceIn(100, 150))) },
+                    valueRange = 100f..150f, steps = 9, modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(thumbColor = gold, activeTrackColor = gold, inactiveTrackColor = Line),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text("${f.zoom}%", color = gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 
@@ -963,7 +1154,29 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         val w = web.value
         if (shared != null && w != null) { CarLink.shared.value = null; s.ytFull.value = null; w.loadUrl(carWebUrl(shared, ui)) }
     }
-    Row(Modifier.fillMaxSize()) {
+    // A search typed on the car's or the phone's keyboard opens YouTube's results.
+    val pending = s.ytSearch.value
+    LaunchedEffect(pending, web.value) {
+        val w = web.value
+        if (pending != null && w != null) { s.ytSearch.value = null; s.ytFull.value = null; w.loadUrl(ytPageUrl(ui, "search", pending)) }
+    }
+    // The video's shape and zoom (one choice for YouTube, kept).
+    var ytFit by remember { mutableStateOf(VideoFit.decode(prefs.getString("car_fit", null))) }
+    LaunchedEffect(ytFit, web.value) { web.value?.evaluateJavascript(ytFitJs(ytFit), null) }
+    // The buttons over the page show on a touch and hide by themselves.
+    var chrome by remember { mutableStateOf(true) }
+    var touched by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(touched, chrome, s.fitPanel.value) { if (chrome && !s.fitPanel.value) { delay(4500); chrome = false } }
+    fun poke() { touched = System.currentTimeMillis(); chrome = true }
+    // A quick swipe from the car scrolls the phone and regular looks smoothly.
+    DisposableEffect(tv) {
+        s.fling = { vx, vy -> web.value?.let { w -> if (!tv) w.post { w.flingScroll(-vx.toInt(), -vy.toInt()) } }; poke() }
+        onDispose { s.fling = null; s.dragArea = null }
+    }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { c ->
+        val b = c.boundsInWindow()
+        s.dragArea = android.graphics.RectF(b.left, b.top, b.right, b.bottom)
+    }) {
         androidx.compose.runtime.key(ui) {
             AndroidView(
                 factory = { c ->
@@ -983,50 +1196,122 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                             }
                             override fun onHideCustomView() { s.ytFull.value = null; s.ytFullDone = null }
                         }
-                        webViewClient = WebViewClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView, url: String?) { view.evaluateJavascript(ytFitJs(ytFit), null) }
+                        }
                         isFocusable = true
                         isFocusableInTouchMode = true
-                        // The TV interface follows only a remote: swipes on the car screen move like the arrows.
-                        setOnTouchListener(com.alyoushw.watchhub.player.TvSwipe(resources.displayMetrics.density * 70f, { tv }) { key(it) })
+                        // The TV interface follows only a remote: swipes on the car screen move like the arrows (a short
+                        // swipe is one step). Any touch shows the buttons.
+                        val swipe = com.alyoushw.watchhub.player.TvSwipe(resources.displayMetrics.density * 46f, { tv }) { key(it) }
+                        setOnTouchListener { v, e -> poke(); swipe.onTouch(v, e) }
                         scale(this)
                         loadUrl(YtInterfaces[ui].third)
                         web.value = this
                     }
                 },
-                modifier = Modifier.weight(1f).fillMaxHeight(),
+                modifier = Modifier.fillMaxSize(),
             )
         }
-        Column(Modifier.width(if (tv) 150.dp else 84.dp).fillMaxHeight().background(Color(0xFF14120F)).padding(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
-            if (tv) {
-                // The remote for the TV look: arrows, OK and back.
-                RoundButton(Icons.Filled.KeyboardArrowUp, gold, size = 52) { key(KeyEvent.KEYCODE_DPAD_UP) }
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RoundButton(Icons.Filled.KeyboardArrowLeft, gold, size = 46) { key(KeyEvent.KEYCODE_DPAD_LEFT) }
-                        RoundButton(CarIcons.Ok, gold, size = 50, filled = true) { key(KeyEvent.KEYCODE_DPAD_CENTER) }
-                        RoundButton(Icons.Filled.KeyboardArrowRight, gold, size = 46) { key(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        if (chrome) {
+            // Top: YouTube's own places, the search, the picture's shape and the look.
+            Column(Modifier.align(Alignment.TopCenter).padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xE614120F)).border(1.dp, Line, RoundedCornerShape(50)).padding(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    YtChip("الرئيسية", Icons.Filled.Home, gold) { poke(); web.value?.loadUrl(ytPageUrl(ui, "home")) }
+                    YtChip("بحث", Icons.Filled.Search, gold, on = true) { poke(); s.searchYouTube() }
+                    YtChip("الاشتراكات", CarIcons.Subscriptions, gold) { poke(); web.value?.loadUrl(ytPageUrl(ui, "subs")) }
+                    YtChip("المكتبة", CarIcons.Library, gold) { poke(); web.value?.loadUrl(ytPageUrl(ui, "library")) }
+                    YtChip("الأبعاد", PlayerIcons.Aspect, gold) { poke(); s.fitPanel.value = true }
+                    YtChip("الواجهة: " + YtInterfaces[ui].first, CarIcons.YouTube, gold) {
+                        poke(); ui = (ui + 1) % YtInterfaces.size; prefs.edit().putInt("car_ui", ui).apply()
                     }
                 }
-                RoundButton(Icons.Filled.KeyboardArrowDown, gold, size = 52) { key(KeyEvent.KEYCODE_DPAD_DOWN) }
-                RoundButton(Icons.Filled.ArrowBack, gold, size = 46, mirror = true) { key(KeyEvent.KEYCODE_ESCAPE) }
-            } else {
-                RoundButton(Icons.Filled.ArrowBack, gold, size = 50, mirror = true) { web.value?.let { if (it.canGoBack()) it.goBack() } }
-                // Page size: bigger or smaller text and thumbnails.
-                RoundButton(Icons.Filled.Add, gold, size = 46) {
-                    zoom = (zoom + 0.15f).coerceAtMost(2f); prefs.edit().putFloat("car_page", zoom).apply(); web.value?.let { scale(it); it.reload() }
-                }
-                RoundButton(CarIcons.Minus, gold, size = 46) {
-                    zoom = (zoom - 0.15f).coerceAtLeast(0.5f); prefs.edit().putFloat("car_page", zoom).apply(); web.value?.let { scale(it); it.reload() }
+                // The last YouTube searches: one tap, no typing.
+                if (s.recentYt.value.isNotEmpty()) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    s.recentYt.value.take(4).forEach { q ->
+                        Text(q, color = TextMain, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 180.dp).clip(RoundedCornerShape(50)).background(Color(0xD914120F))
+                                .border(1.dp, Line, RoundedCornerShape(50)).clickable { poke(); s.youTubeSearch(q) }.padding(horizontal = 12.dp, vertical = 6.dp))
+                    }
                 }
             }
-            // Switch the look (the phone and regular looks share the phone's sign-in).
-            Text("الواجهة\n" + YtInterfaces[ui].first, color = gold, fontSize = 12.sp, textAlign = TextAlign.Center, lineHeight = 15.sp,
-                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(CardBg).clickable {
-                    ui = (ui + 1) % YtInterfaces.size; prefs.edit().putInt("car_ui", ui).apply()
-                }.padding(horizontal = 8.dp, vertical = 8.dp))
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft).padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (tv) {
+                        // The remote for the TV look, round like a real one; holding an arrow keeps moving.
+                        Box(Modifier.size(168.dp).clip(CircleShape).background(Color(0xE014120F)).border(1.dp, Line, CircleShape)) {
+                            RepeatButton(Icons.Filled.KeyboardArrowUp, Modifier.align(Alignment.TopCenter).padding(top = 4.dp), { poke() }) { key(KeyEvent.KEYCODE_DPAD_UP) }
+                            RepeatButton(Icons.Filled.KeyboardArrowDown, Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp), { poke() }) { key(KeyEvent.KEYCODE_DPAD_DOWN) }
+                            RepeatButton(Icons.Filled.KeyboardArrowLeft, Modifier.align(Alignment.CenterStart).padding(start = 4.dp), { poke() }) { key(KeyEvent.KEYCODE_DPAD_LEFT) }
+                            RepeatButton(Icons.Filled.KeyboardArrowRight, Modifier.align(Alignment.CenterEnd).padding(end = 4.dp), { poke() }) { key(KeyEvent.KEYCODE_DPAD_RIGHT) }
+                            Box(Modifier.align(Alignment.Center)) { RoundButton(CarIcons.Ok, gold, size = 58, filled = true) { poke(); key(KeyEvent.KEYCODE_DPAD_CENTER) } }
+                        }
+                        RoundButton(Icons.Filled.ArrowBack, gold, size = 52) { poke(); key(KeyEvent.KEYCODE_ESCAPE) }
+                    } else {
+                        RoundButton(Icons.Filled.ArrowBack, gold, size = 52) { poke(); web.value?.let { if (it.canGoBack()) it.goBack() } }
+                        // Page size: bigger or smaller text and thumbnails.
+                        RoundButton(Icons.Filled.Add, gold, size = 46) {
+                            poke(); zoom = (zoom + 0.15f).coerceAtMost(2f); prefs.edit().putFloat("car_page", zoom).apply(); web.value?.let { scale(it); it.reload() }
+                        }
+                        RoundButton(CarIcons.Minus, gold, size = 46) {
+                            poke(); zoom = (zoom - 0.15f).coerceAtLeast(0.5f); prefs.edit().putFloat("car_page", zoom).apply(); web.value?.let { scale(it); it.reload() }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Hidden: one small button brings them back (a touch on the page does too).
+            Box(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft).padding(12.dp)) { RoundButton(CarIcons.Remote, gold, size = 46) { poke() } }
         }
+        if (s.fitPanel.value) FitPanel(ytFit, gold, onChange = { ytFit = it; prefs.edit().putString("car_fit", it.encode()).apply() }) { s.fitPanel.value = false }
     }
+}
+
+/** YouTube's pages for each look: home, search results, subscriptions, library. */
+internal fun ytPageUrl(look: Int, page: String, q: String = ""): String {
+    val base = (YtInterfaces.getOrNull(look) ?: YtInterfaces[2]).third
+    val e = java.net.URLEncoder.encode(q, "UTF-8")
+    return if (base.endsWith("/tv")) when (page) {
+        "search" -> "$base#/search?q=$e"
+        "subs" -> "$base#/browse?c=FEsubscriptions"
+        "library" -> "$base#/browse?c=FElibrary"
+        else -> base
+    } else when (page) {
+        "search" -> "$base/results?search_query=$e"
+        "subs" -> "$base/feed/subscriptions"
+        "library" -> "$base/feed/library"
+        else -> "$base/"
+    }
+}
+
+@Composable
+private fun YtChip(label: String, icon: ImageVector, gold: Color, on: Boolean = false, onClick: () -> Unit) {
+    Row(Modifier.clip(RoundedCornerShape(50)).background(if (on) gold else Color.Transparent).clickable(onClick = onClick)
+        .padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = if (on) Color(0xFF1C1206) else TextMain, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = if (on) Color(0xFF1C1206) else TextMain, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/** An arrow of the round remote: one step on a tap; held down (where the car passes a held finger), it keeps moving. */
+@Composable
+private fun RepeatButton(icon: ImageVector, modifier: Modifier, onTouch: () -> Unit, onStep: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    Box(
+        modifier.size(46.dp).clip(CircleShape).pointerInput(Unit) {
+            detectTapGestures(onPress = {
+                onTouch(); onStep()
+                val job = scope.launch { delay(420); while (true) { onStep(); delay(110) } }
+                tryAwaitRelease()
+                job.cancel()
+            })
+        },
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, null, tint = TextMain, modifier = Modifier.size(30.dp)) }
 }
 
 /** The phone's screen on the car screen. Touch works on the phone only (Android lets no app press another app's buttons). */

@@ -88,6 +88,7 @@
         </activity>
         <activity android:name=".car.CarMirrorActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:taskAffinity="" />
+        <receiver android:name=".car.CarSearchReceiver" android:exported="false" />
         <service android:name=".car.CarMirrorService" android:exported="false" android:foregroundServiceType="mediaProjection" />
         <activity android:name=".player.EmbedPlayerActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|layoutDirection|keyboardHidden"

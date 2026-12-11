@@ -260,3 +260,60 @@ class CarMirrorService : Service() {
         const val STOP = "stop"
     }
 }
+
+/**
+ * Typing a search for the car screen in two ways at once: the car's own keyboard, and the phone's keyboard from a
+ * notification with a reply box (like answering a message). Whichever sends first is searched.
+ */
+object CarSearch {
+    private const val CHANNEL = "car_search"
+    private const val ID = 7311
+    internal const val KEY = "q"
+    private val main = Handler(Looper.getMainLooper())
+    /** Where the text goes while a search is open on the car screen. */
+    @Volatile private var target: ((String) -> Unit)? = null
+
+    fun open(context: Context, hint: String, onText: (String) -> Unit) {
+        target = onText
+        val app = context.applicationContext
+        try {
+            val nm = app.getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CHANNEL, "بحث السيارة", NotificationManager.IMPORTANCE_HIGH))
+            val input = android.app.RemoteInput.Builder(KEY).setLabel(hint).build()
+            // A reply box needs a changeable intent from Android 12 on.
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val pi = PendingIntent.getBroadcast(app, 11, Intent(app, CarSearchReceiver::class.java), flags)
+            val icon = android.graphics.drawable.Icon.createWithResource(app, R.drawable.ic_car_search)
+            val action = Notification.Action.Builder(icon, "اكتب البحث", pi).addRemoteInput(input).build()
+            @Suppress("DEPRECATION")
+            val n = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(app, CHANNEL) else Notification.Builder(app).setPriority(Notification.PRIORITY_HIGH))
+                .setSmallIcon(R.drawable.ic_car_search).setContentTitle("بحث السيارة").setContentText("اكتب هنا بكيبورد الجوال: $hint")
+                .addAction(action).setAutoCancel(true).setOnlyAlertOnce(true)
+                .apply { if (Build.VERSION.SDK_INT >= 26) setTimeoutAfter(10 * 60_000L) }
+                .build()
+            nm.notify(ID, n)
+        } catch (_: Exception) {}
+    }
+
+    /** The search was sent (from the car's keyboard or the phone's): the notification goes. */
+    fun close(context: Context) {
+        target = null
+        runCatching { context.applicationContext.getSystemService(NotificationManager::class.java)?.cancel(ID) }
+    }
+
+    /** Text typed on the phone. */
+    internal fun fromPhone(context: Context, text: String) {
+        val t = target
+        close(context)
+        val q = text.trim()
+        if (q.isNotEmpty() && t != null) main.post { t(q) }
+    }
+}
+
+/** The reply typed in the «بحث السيارة» notification. */
+class CarSearchReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val text = android.app.RemoteInput.getResultsFromIntent(intent)?.getCharSequence(CarSearch.KEY)?.toString().orEmpty()
+        CarSearch.fromPhone(context, text)
+    }
+}
