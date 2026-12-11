@@ -986,6 +986,8 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                         webViewClient = WebViewClient()
                         isFocusable = true
                         isFocusableInTouchMode = true
+                        // The TV interface follows only a remote: swipes on the car screen move like the arrows.
+                        setOnTouchListener(com.alyoushw.watchhub.player.TvSwipe(resources.displayMetrics.density * 70f, { tv }) { key(it) })
                         scale(this)
                         loadUrl(YtInterfaces[ui].third)
                         web.value = this
