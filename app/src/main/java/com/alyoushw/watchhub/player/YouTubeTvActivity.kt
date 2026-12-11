@@ -155,6 +155,8 @@ class YouTubeTvActivity : ComponentActivity() {
             }
             isFocusable = true
             isFocusableInTouchMode = true
+            // The TV interface follows only a remote: on a touch screen, swipes move like the arrows.
+            setOnTouchListener(TvSwipe(resources.displayMetrics.density * 70f, { tvInterface }) { sendKey(it) })
         }
         web = view
         frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
