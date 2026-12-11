@@ -255,6 +255,8 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
         com.alyoushw.watchhub.data.FourU.warm()
         container = AppContainer(this)
         registerComponentCallbacks(memoryCallbacks)
+        // «عرض الشاشة»: a TV or car screen that takes a phone's screen waits for it while the app runs.
+        com.alyoushw.watchhub.mirror.MirrorReceiver.startIfEnabled(this)
         com.alyoushw.watchhub.tv.WatchNextPublisher(this, container).start()
         com.alyoushw.watchhub.data.Net.watch(this)
         container.cloud.start()

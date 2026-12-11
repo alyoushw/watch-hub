@@ -86,7 +86,7 @@ private val Regions = listOf(
 private enum class SettingsPage(val title: String) {
     ACCOUNT("حسابك"), IPTV("حسابات IPTV"), TV_ROW("متابعة المشاهدة على التلفزيون"), APPEARANCE("المظهر"),
     YOUTUBE("يوتيوب واشتراكاتي"), ABOUT("التحديثات وعن التطبيق"), CLAUDE("البحث الذكي بـ Claude"),
-    KORA("رابط كوره"), APPS("تطبيقاتي الإضافية"), MATCHES("مبارياتي"), ADMIN("لوحة المدير"),
+    KORA("رابط كوره"), APPS("تطبيقاتي الإضافية"), MATCHES("مبارياتي"), ADMIN("لوحة المدير"), MIRROR("عرض الشاشة"),
 }
 
 /**
@@ -165,6 +165,7 @@ fun SettingsScreen(onOpenXtream: () -> Unit = {}, onOpenHistory: () -> Unit = {}
                 SettingsPage.CLAUDE -> ClaudeSection()
                 SettingsPage.KORA -> KoraLinkSection()
                 SettingsPage.APPS -> CustomAppsSection()
+                SettingsPage.MIRROR -> MirrorContent()
             }
         }
     }
@@ -193,6 +194,7 @@ private fun SettingsHome(onOpen: (SettingsPage) -> Unit, onOpenHistory: () -> Un
     }
     SettingsGroup {
         if (isTv()) SettingsRow("📺", "متابعة المشاهدة على التلفزيون", if (watchNext) "مفعّلة" else "مطفية") { onOpen(SettingsPage.TV_ROW) }
+        SettingsRow("", "عرض الشاشة", "اعرض شاشة الجوال على التلفزيون أو شاشة السيارة", vector = WhIcons.Cast) { onOpen(SettingsPage.MIRROR) }
         SettingsRow("🎨", "المظهر", when (mode) { "light" -> "فاتح"; "dark" -> "داكن"; else -> "حسب الجهاز" }) { onOpen(SettingsPage.APPEARANCE) }
         SettingsRow("📅", "يوتيوب واشتراكاتي", listOfNotNull("يوتيوب".takeIf { youtube }, "اشتراكاتي".takeIf { subs }).joinToString(" · ").ifEmpty { "مخفية" }) { onOpen(SettingsPage.YOUTUBE) }
         SettingsRow("🎞️", "لودي نت (تجريبي)", if (lodynet) "مفعّل · مصدر إضافي للأعمال الهندية والآسيوية والتركية" else "مطفي · اضغط للتفعيل") { s.setLodynetEnabled(!lodynet) }
@@ -273,14 +275,15 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun SettingsRow(icon: String, title: String, subtitle: String, onClick: () -> Unit) {
+private fun SettingsRow(icon: String, title: String, subtitle: String, vector: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-            Text(icon, fontSize = 17.sp)
+            if (vector != null) androidx.compose.material3.Icon(vector, contentDescription = null, tint = Gold, modifier = Modifier.size(20.dp))
+            else Text(icon, fontSize = 17.sp)
         }
         Column(Modifier.weight(1f)) {
             Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)

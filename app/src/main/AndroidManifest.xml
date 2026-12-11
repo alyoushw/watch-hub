@@ -14,6 +14,10 @@
     <!-- Downloads keep going in the background, with a notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- «عرض الشاشة»: the phone's screen and sound to a TV or car screen with Watch Hub. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- Runs on TVs too: no touchscreen needed, shows up in the TV home screen. -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -63,6 +67,10 @@
         android:theme="@style/Theme.WatchHub">
         <meta-data android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
             android:value="com.alyoushw.watchhub.player.casting.WatchHubCastOptions" />
+        <activity android:name=".mirror.MirrorViewActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboardHidden|keyboard|navigation"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+        <service android:name=".mirror.MirrorSendService" android:exported="false" android:foregroundServiceType="mediaProjection" />
         <activity android:name=".player.EmbedPlayerActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|layoutDirection|keyboardHidden"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />

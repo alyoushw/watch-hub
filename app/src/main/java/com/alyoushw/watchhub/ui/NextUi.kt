@@ -312,6 +312,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 composable("subscriptions") { SubscriptionsScreen() }
                 composable(NextTab.YOUTUBE.route) { YouTubeLauncher() }
                 composable("devices") { DevicesScreen() }
+                composable("mirror") { MirrorScreen() }
                 composable("settings") { SettingsScreen(onOpenXtream = { nav.navigate("xtream") }, onOpenHistory = { nav.navigate("watch-history") }, onOpenTitle = { t, i -> nav.openDetail(t, i) }) }
                 composable("watch-history") { WatchHistoryScreen(onBack = { nav.popBackStack() }) }
                 composable("xtream") {
@@ -1998,6 +1999,7 @@ private fun MoreScreen(nav: NavHostController) {
         if (subscriptions) add(MoreTile(WhIcons.Account, "اشتراكاتي", "subscriptions"))
         if (youtube) add(MoreTile(com.alyoushw.watchhub.player.PlayerIcons.YouTube, "يوتيوب", NextTab.YOUTUBE.route))
         if (signedIn) add(MoreTile(WhIcons.Tv, "أجهزتي", "devices"))
+        add(MoreTile(WhIcons.Cast, "عرض الشاشة", "mirror"))
         add(MoreTile(Icons.Filled.Settings, "الإعدادات", "settings"))
     }
     var showDownloads by remember { mutableStateOf(false) }
