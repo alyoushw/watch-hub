@@ -241,6 +241,10 @@ class SearchViewModel(private val container: AppContainer) : ViewModel() {
         state = SearchState.Loading
         notice = null
         var query = SmartSearch.parse(text)
+        // «حرب الجزر» is a series, not «war films»: a title with exactly this name wins over the filter.
+        if ((query !is SmartQuery.Plain || (useClaude && container.assistant.isEnabled)) && text.trim().split(Regex("\\s+")).size >= 2) {
+            titleFirst(text.trim())?.let { state = it; return }
+        }
         var heading = "فهمت إنك تبي:"
         if (useClaude && container.assistant.isEnabled) {
             when (val ai = container.assistant.interpret(text)) {
@@ -265,6 +269,27 @@ class SearchViewModel(private val container: AppContainer) : ViewModel() {
                 SmartQuery.FromWatchlist -> fromWatchlist()
             }
         }
+    }
+
+    /** Title results when TMDB or one of my accounts has a work with exactly this name, else null. */
+    private suspend fun titleFirst(text: String): SearchState.Results? {
+        val keys = exactKeys(text).toSet()
+        if (keys.isEmpty()) return null
+        return try {
+            val response = container.api.searchPage(text)
+            val hit = response.results.any { isExact(it, keys) } ||
+                container.settings.xtreamAccounts.value.filter { it.isComplete }.any { acc ->
+                    try {
+                        container.xtream.searchLocal(com.alyoushw.watchhub.data.XtreamKind.SERIES, text, acc)
+                            .any { x -> exactKeys(x.name).any { it in keys } }
+                    } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { false }
+                }
+            if (!hit) return null
+            extraParams = emptyMap()
+            page = response.page.coerceAtLeast(1)
+            totalPages = response.totalPages.coerceIn(1, 500)
+            SearchState.Results(response.results, canLoadMore = page < totalPages, titleQuery = text)
+        } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
     }
 
     /** TMDB ids for the filter's topics and people, looked up once per search. */
