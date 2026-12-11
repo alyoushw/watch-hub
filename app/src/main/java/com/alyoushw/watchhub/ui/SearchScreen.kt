@@ -38,6 +38,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -455,11 +457,25 @@ fun SearchScreen(
     val allAccounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     var mine by remember { mutableStateOf<List<AccountHit>>(emptyList()) }
     val results = vm.state as? SearchState.Results
+    // A plain title search: the same name first, the rest folded under «نتائج مشابهة».
+    val split = remember(results) {
+        val r = results ?: return@remember null
+        if (r.heading != null) return@remember null
+        val qk = exactKeys((r.titleQuery ?: vm.query).trim()).toSet()
+        if (qk.isEmpty()) return@remember null
+        SearchSplit(qk, r.items.distinctBy { "${it.mediaType}:${it.id}" }.partition { isExact(it, qk) })
+    }
+    var showSimilar by remember { mutableStateOf(false) }
+    LaunchedEffect(split?.keys) { showSimilar = false }
     LaunchedEffect(results, allAccounts) {
         mine = emptyList()
         val res = results ?: return@LaunchedEffect
-        val q = (res.titleQuery ?: if (res.heading == null) vm.query else null)?.trim()?.takeIf { it.length >= 2 } ?: return@LaunchedEffect
-        mine = accountHits(container, allAccounts.filter { it.isComplete }, q, res.items)
+        val q = (res.titleQuery ?: if (res.heading == null) vm.query else null)?.trim()?.takeIf { it.length >= 2 }
+        val hits = if (q == null) emptyList()
+            else accountHits(container, allAccounts.filter { it.isComplete }, q, split?.parts?.first ?: res.items, split?.keys)
+        mine = hits
+        // Nothing with that exact name anywhere: open the similar results by themselves.
+        if (split != null && split.parts.first.isEmpty() && hits.isEmpty()) showSimilar = true
     }
     var savingFilter by remember { mutableStateOf<DiscoverFilter?>(null) }
 
@@ -577,7 +593,17 @@ fun SearchScreen(
                                 )
                             }
                         }
-                        items(s.items.distinctBy { "${it.mediaType}:${it.id}" }, key = { "${it.mediaType}:${it.id}" }) { item ->
+                        val sp = split
+                        val main = if (sp == null) s.items.distinctBy { "${it.mediaType}:${it.id}" } else sp.parts.first
+                        if (sp != null && main.isNotEmpty()) {
+                            item(key = "exact-head") {
+                                Text(
+                                    "النتيجة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 4.dp),
+                                )
+                            }
+                        }
+                        items(main, key = { "${it.mediaType}:${it.id}" }) { item ->
                             SearchRow(item) { item.type?.let { onOpen(it, item.id) } }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
@@ -597,7 +623,18 @@ fun SearchScreen(
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
                         }
-                        if (s.canLoadMore) {
+                        if (sp != null && sp.parts.second.isNotEmpty()) {
+                            item(key = "similar-toggle") {
+                                SimilarToggle(sp.parts.second.size, showSimilar) { showSimilar = !showSimilar }
+                            }
+                            if (showSimilar) {
+                                items(sp.parts.second, key = { "${it.mediaType}:${it.id}" }) { item ->
+                                    SearchRow(item) { item.type?.let { onOpen(it, item.id) } }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                }
+                            }
+                        }
+                        if (s.canLoadMore && (sp == null || showSimilar || sp.parts.second.isEmpty())) {
                             item {
                                 TextButton(
                                     onClick = vm::loadMore,
@@ -901,12 +938,48 @@ private fun SaveFilterDialog(suggestedName: String, onDismiss: () -> Unit, onSav
 private data class AccountHit(val item: com.alyoushw.watchhub.data.XtreamItem, val accounts: List<com.alyoushw.watchhub.data.XtreamAccount>)
 
 /** My accounts' series named like [query], minus the ones TMDB's [tmdb] results already show (by id or by name). */
+private data class SearchSplit(val keys: Set<String>, val parts: Pair<List<SearchResult>, List<SearchResult>>)
+
+/** A name's comparable forms: Latin and Arabic, without words like «مسلسل» or a part number. */
+private fun exactKeys(name: String): List<String> {
+    val X = com.alyoushw.watchhub.data.XtreamApi
+    val n = X.normalizeTitle(name)
+    val k = listOf(X.coreTitle(n), X.coreTitle(X.arabicTitle(name))).filter { it.length >= 2 }.distinct()
+    return k.ifEmpty { listOf(n).filter { it.length >= 2 } }
+}
+
+private fun isExact(r: SearchResult, keys: Set<String>) =
+    listOfNotNull(r.title, r.name, r.originalTitle, r.originalName).any { n -> exactKeys(n).any { it in keys } }
+
+@Composable
+private fun SimilarToggle(count: Int, open: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .focusHighlight()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("نتائج مشابهة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Box(Modifier.clip(RoundedCornerShape(50)).background(Gold.copy(alpha = 0.18f)).padding(horizontal = 9.dp, vertical = 2.dp)) {
+            Text("$count", color = Gold, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        }
+        Box(Modifier.weight(1f))
+        Icon(
+            if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+            contentDescription = if (open) "إخفاء" else "عرض", tint = Gold, modifier = Modifier.size(26.dp),
+        )
+    }
+}
+
 private suspend fun accountHits(
     container: com.alyoushw.watchhub.AppContainer, accounts: List<com.alyoushw.watchhub.data.XtreamAccount>,
-    query: String, tmdb: List<SearchResult>,
+    query: String, tmdb: List<SearchResult>, exact: Set<String>? = null,
 ): List<AccountHit> {
     val X = com.alyoushw.watchhub.data.XtreamApi
-    fun keys(name: String) = listOf(X.coreTitle(X.normalizeTitle(name)), X.coreTitle(X.arabicTitle(name))).filter { it.length >= 2 }.distinct()
+    fun keys(name: String) = exactKeys(name)
     val tmdbIds = tmdb.map { it.id.toString() }.toSet()
     val tmdbWords = tmdb.flatMap { listOfNotNull(it.title, it.name, it.originalTitle, it.originalName) }.flatMap(::keys).map { X.titleWords(it) }
     val found = LinkedHashMap<String, AccountHit>()
@@ -916,6 +989,8 @@ private suspend fun accountHits(
         for (x in items) {
             if (x.tmdb?.trim() in tmdbIds) continue
             val ks = keys(x.name)
+            // Exact-name search: only series with the same name («حرب الجزر 2» counts).
+            if (exact != null && ks.none { it in exact }) continue
             // One row per name (part 2 keeps its own row); the same name in several accounts shares one.
             val key = X.normalizeTitle(x.name).ifBlank { null } ?: ks.firstOrNull() ?: continue
             // Already in TMDB's results under its own name («انمي الصيدلانية» = «يوميات الصيدلانية»).
