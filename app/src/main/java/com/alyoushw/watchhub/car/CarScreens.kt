@@ -170,7 +170,8 @@ abstract class CarScreen(context: CarContext) : Screen(context) {
 class CarItem(val urls: List<String>, val entry: WatchEntry)
 
 /** The first page: big tiles for what I watch, my channels and search. */
-class CarHomeScreen(context: CarContext) : CarScreen(context) {
+/** [onHome]: back on the app's own screen, at its home page. */
+class CarHomeScreen(context: CarContext, private val onHome: () -> Unit = {}) : CarScreen(context) {
     override fun onGetTemplate(): Template = grid("Watch Hub", listOf(
         tile("كمّل المشاهدة", image = icon(R.drawable.ic_car_continue)) { screenManager.push(CarContinueScreen(carContext)) },
         tile("مسلسلاتي", image = icon(R.drawable.ic_car_series)) { screenManager.push(CarMySeriesScreen(carContext)) },
@@ -181,7 +182,7 @@ class CarHomeScreen(context: CarContext) : CarScreen(context) {
         },
         tile("بحث", image = icon(R.drawable.ic_car_search)) { screenManager.push(CarSearchScreen(carContext)) },
         // Back to the app's own main screen (the one drawn on the car's screen).
-        tile("الواجهة الرئيسية", image = icon(R.drawable.ic_car_home)) { screenManager.popToRoot() },
+        tile("الواجهة الرئيسية", image = icon(R.drawable.ic_car_home)) { onHome(); screenManager.popToRoot() },
     ))
 }
 

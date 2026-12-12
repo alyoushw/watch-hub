@@ -181,7 +181,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         // not pass taps on to the screen).
         val strip = ActionStrip.Builder()
             .addAction(Action.Builder().setIcon(icon(R.drawable.ic_car_search)).setOnClickListener { ui.openSearch() }.build())
-            .addAction(Action.Builder().setIcon(icon(R.drawable.ic_car_more)).setOnClickListener { screenManager.push(CarHomeScreen(carContext)) }.build())
+            .addAction(Action.Builder().setIcon(icon(R.drawable.ic_car_more)).setOnClickListener { screenManager.push(CarHomeScreen(carContext) { ui.select(CarTab.HOME) }) }.build())
             .build()
         return NavigationTemplate.Builder().setActionStrip(strip).build()
     }
