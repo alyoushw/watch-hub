@@ -208,3 +208,19 @@ jobs:
           make_latest: false
           target_commitish: ${{ github.sha }}
           body: 'رابط ثابت لنسخة التجربة على التلفاز (Downloader). يتبدّل الملف مع كل نسخة تجريبية. تطبيق مستقل لا يستبدل الرسمي.'
+
+      # The car version's public update channel: one pre-release "auto-preview" (never "latest") whose APK is
+      # replaced by each private build of feat/android-auto. Its name carries the build number: the car
+      # preview app checks it and shows «يوجد تحديث جديد». Only the car branch publishes here.
+      - name: Update Android Auto update channel
+        if: github.event_name == 'workflow_dispatch' && inputs.distribution == 'private' && github.ref == 'refs/heads/feat/android-auto'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: auto-preview
+          name: Watch Hub Auto build ${{ github.run_number }}
+          files: ${{ env.APK_NAME }}
+          draft: false
+          prerelease: true
+          make_latest: false
+          target_commitish: ${{ github.sha }}
+          body_path: docs/whats-new.md
