@@ -64,6 +64,8 @@ class PlayerActivity : ComponentActivity() {
     private var phoneCast: PhoneCastController? = null
     /** Opened by a phone («اعرض على الشاشة»): its remote drives this player. */
     private var forPhone = false
+    /** Opened by any phone's cast button (DLNA). */
+    private var forDlna = false
     /** Where the phone was, for the first item (taken once). */
     private var castAt: Long? = null
     /** «وين تبي تشغّله؟» is open: nothing plays on the phone until it is answered. */
@@ -324,6 +326,11 @@ class PlayerActivity : ComponentActivity() {
             phoneCast = PhoneCastController(this, player, ::castSource) { queue to position }
         }
         forPhone = intent.getBooleanExtra("cast", false)
+        forDlna = intent.getBooleanExtra("dlna", false)
+        if (forDlna) {
+            castAt = com.alyoushw.watchhub.mirror.CastBridge.startAt.also { com.alyoushw.watchhub.mirror.CastBridge.startAt = null }
+            com.alyoushw.watchhub.mirror.DlnaRenderer.attach(this, player)
+        }
         if (forPhone) {
             castAt = com.alyoushw.watchhub.mirror.CastBridge.startAt.also { com.alyoushw.watchhub.mirror.CastBridge.startAt = null }
             com.alyoushw.watchhub.mirror.CastBridge.attach(this, player, title = { entry?.title.orEmpty() },
@@ -1195,6 +1202,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (forPhone) com.alyoushw.watchhub.mirror.CastBridge.detach(this)
+        if (forDlna) com.alyoushw.watchhub.mirror.DlnaRenderer.detach(this)
         phoneCast?.close()
         runCatching { mediaSession?.release() }
         resolveJob?.cancel()
@@ -1211,6 +1219,14 @@ class PlayerActivity : ComponentActivity() {
             PlayerQueue.items = items
             PlayerQueue.index = index
             context.startActivity(Intent(context, PlayerActivity::class.java).putExtra("cast", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+
+        /** On a TV / car screen: a video any phone cast here (DLNA); that phone is the remote. */
+        internal fun startDlna(context: Context, item: QueueItem) {
+            PlayerQueue.items = listOf(item)
+            PlayerQueue.index = 0
+            context.startActivity(Intent(context, PlayerActivity::class.java).putExtra("dlna", true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
 

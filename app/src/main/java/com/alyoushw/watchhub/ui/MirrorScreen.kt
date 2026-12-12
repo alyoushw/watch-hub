@@ -148,7 +148,7 @@ fun MirrorReceiveSection(focusFirst: Boolean) {
     val first = remember { FocusRequester() }
     if (focusFirst) LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
 
-    MirrorHeader(WhIcons.Cast, "استقبال عرض الشاشة", "للتلفزيون وشاشة السيارة: يخلي جوالك يعرض شاشته هنا.")
+    MirrorHeader(WhIcons.Cast, "استقبال عرض الشاشة", "للتلفزيون وشاشة السيارة: يخلي جوالك يعرض شاشته هنا، ويطلع هذا الجهاز في قائمة البث (DLNA) في أي جوال على نفس الواي فاي، حتى لو ما فيه Watch Hub.")
     MirrorSwitchRow("استقبال عرض الشاشة", if (on) "مفعّل" else "مطفي", on, Modifier.focusRequester(first)) {
         on = it
         MirrorPrefs.setReceiving(context, it)
@@ -163,7 +163,7 @@ fun MirrorReceiveSection(focusFirst: Boolean) {
                 Icon(WhIcons.Cast, contentDescription = null, tint = Gold, modifier = Modifier.size(32.dp))
             }
             Text("$name جاهز", fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            Text("افتح Watch Hub في الجوال واضغط «عرض الشاشة» ثم «ابدأ العرض»", fontSize = 13.sp, textAlign = TextAlign.Center,
+            Text("افتح Watch Hub في الجوال واضغط «عرض الشاشة» ثم «ابدأ العرض». ومن أي جوال: زر البث في تطبيق الفيديو أو Smart View ثم اختار «$name»", fontSize = 13.sp, textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (ask) {
                 Text(code.toCharArray().joinToString("  "), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Gold)

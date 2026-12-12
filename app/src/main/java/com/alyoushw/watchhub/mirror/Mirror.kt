@@ -150,6 +150,8 @@ object MirrorReceiver {
     fun start(context: Context) {
         if (!started.compareAndSet(false, true)) return
         val app = context.applicationContext
+        // Also in every phone's cast list (DLNA): a video from any phone plays here.
+        DlnaRenderer.start(app)
         Thread {
             val s = try {
                 ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(Wire.PORT)) }
@@ -166,6 +168,7 @@ object MirrorReceiver {
     }
 
     fun stop() {
+        DlnaRenderer.stop()
         val l = registration
         registration = null
         if (l != null) runCatching { nsd?.unregisterService(l) }
