@@ -147,15 +147,7 @@ class YouTubeTvActivity : ComponentActivity() {
                 // YouTube moves between videos without loading a page: each new video can go to the screen.
                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { offerScreen(url) }
 
-                // Google does not allow signing in inside apps on YouTube's site: offer the TV
-                // interface instead, which signs in by scanning a code with the phone.
-                override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
-                    if (request.isForMainFrame && request.url.host == "accounts.google.com" && !tvInterface) {
-                        signInBlocked.value = true
-                        return true
-                    }
-                    return false
-                }
+                // Google's own sign-in page opens here (e-mail and password), as in the car version.
             }
             isFocusable = true
             isFocusableInTouchMode = true
