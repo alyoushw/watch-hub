@@ -72,6 +72,7 @@ import com.alyoushw.watchhub.ui.Gold
 import com.alyoushw.watchhub.ui.focusFrame
 import com.alyoushw.watchhub.ui.WatchHubTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -137,6 +138,7 @@ class YouTubeTvActivity : ComponentActivity() {
                     fullscreenView?.let { frame.removeView(it) }
                     fullscreenView = view
                     fullscreenDone = callback
+                    view.setOnTouchListener(TouchNote(null) { touches.longValue = System.currentTimeMillis() })
                     frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 }
 
@@ -145,6 +147,7 @@ class YouTubeTvActivity : ComponentActivity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     view.evaluateJavascript(PictureScript, null)
+                    autoFull(view)
                     onGooglePage.value = url?.let { android.net.Uri.parse(it).host } == "accounts.google.com"
                 }
                 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
@@ -152,14 +155,17 @@ class YouTubeTvActivity : ComponentActivity() {
                 }
 
                 // YouTube moves between videos without loading a page: each new video can go to the screen.
-                override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { offerScreen(url) }
+                override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                    offerScreen(url)
+                    autoFull(view)
+                }
 
                 // Google's own sign-in page opens here (e-mail and password), as in the car version.
             }
             isFocusable = true
             isFocusableInTouchMode = true
             // The TV interface follows only a remote: on a touch screen, swipes move like the arrows.
-            setOnTouchListener(TvSwipe(resources.displayMetrics.density * 70f, { tvInterface }) { sendKey(it) })
+            setOnTouchListener(TouchNote(TvSwipe(resources.displayMetrics.density * 70f, { tvInterface }) { sendKey(it) }) { touches.longValue = System.currentTimeMillis() })
         }
         web = view
         frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
@@ -194,6 +200,9 @@ class YouTubeTvActivity : ComponentActivity() {
                         switchTo((ui.intValue + 1) % Interfaces.size)
                         Interfaces[ui.intValue].name
                     },
+                    tools = tools,
+                    touches = touches,
+                    onAutoFull = { web?.let { autoFull(it) } },
                     bind = { toggle, isOpen, close ->
                         railToggle = toggle
                         railOpen = isOpen
@@ -203,6 +212,16 @@ class YouTubeTvActivity : ComponentActivity() {
             }
         }
         view.requestFocus()
+    }
+
+    /** The floating tools' settings, and the last touch on the page (it brings hidden tools back). */
+    private val tools by lazy { ToolPrefs(prefs) }
+    private val touches = androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis())
+
+    /** Full screen on play (phone and regular looks), when chosen in the tools' settings. */
+    private fun autoFull(view: WebView) {
+        view.evaluateJavascript(AutoFullScript, null)
+        view.evaluateJavascript("window.__whAuto=${tools.autoFull.value && !tvInterface}", null)
     }
 
     /** A YouTube link shared to the app, opened once the page is ready. */
@@ -425,12 +444,12 @@ class YouTubeTvActivity : ComponentActivity() {
 private data class Fit(val label: String, val mode: String, val ratio: Float = 0f)
 
 private val Fits = listOf(
-    Fit("الأصل", "orig"),
+    Fit("ملائمة", "orig"),
     Fit("ملء الشاشة", "cover"),
     Fit("تمديد", "stretch"),
-    Fit("21:9", "ratio", 21f / 9f),
     Fit("16:9", "ratio", 16f / 9f),
     Fit("4:3", "ratio", 4f / 3f),
+    Fit("21:9", "ratio", 21f / 9f),
 )
 
 @Composable
@@ -450,20 +469,35 @@ private fun YouTubeScreen(
     onKey: (Int) -> Unit,
     onHome: () -> Unit,
     onInterface: () -> String,
+    tools: ToolPrefs,
+    touches: androidx.compose.runtime.MutableLongState,
+    onAutoFull: (Boolean) -> Unit,
     bind: (toggle: () -> Unit, isOpen: () -> Boolean, close: () -> Unit) -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
+    // 0 nothing open, 1 «أبعاد الصورة», 2 the tools' settings.
+    var panel by remember { mutableIntStateOf(0) }
+    val backFocus = remember { FocusRequester() }
     var fit by remember { mutableStateOf(Fits.first()) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var widen by remember { mutableFloatStateOf(1f) }
-    var touchedAt by remember { mutableLongStateOf(0L) }
     var note by remember { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var screen by remember { mutableStateOf(IntSize.Zero) }
-    val firstFocus = remember { FocusRequester() }
     // The on-screen remote for the TV interface: shown on touch screens (cars, phones), not on TVs.
     val context = androidx.compose.ui.platform.LocalContext.current
     var remote by remember { mutableStateOf(!context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)) }
-    bind({ open = !open; touchedAt = System.currentTimeMillis() }, { open }, { open = false })
+    // The remote's Menu key: hidden tools come back first (with the focus on «رجوع»), then the picture panel.
+    bind({
+        val hidden = tools.show.intValue == 2 && System.currentTimeMillis() - touches.longValue > 4_000
+        when {
+            panel != 0 -> panel = 0
+            hidden -> {
+                touches.longValue = System.currentTimeMillis()
+                scope.launch { delay(150); runCatching { backFocus.requestFocus() } }
+            }
+            else -> panel = 1
+        }
+    }, { panel != 0 }, { panel = 0 })
 
     // TV interface: a 16:9 frame (it is drawn for 16:9), scaled by the tools. Other interfaces:
     // the whole screen, and the tools scale only the video inside YouTube's player.
@@ -510,15 +544,6 @@ private fun YouTubeScreen(
         }
     }
 
-    // The rail hides by itself after a few seconds untouched.
-    LaunchedEffect(open, touchedAt) {
-        if (open) {
-            runCatching { firstFocus.requestFocus() }
-            delay(6_000)
-            open = false
-            web.requestFocus()
-        }
-    }
     LaunchedEffect(note) {
         if (note != null) {
             delay(2_500)
@@ -526,81 +551,62 @@ private fun YouTubeScreen(
         }
     }
     val changed = fit != Fits.first() || zoom != 1f || widen != 1f
-    fun touched() {
-        touchedAt = System.currentTimeMillis()
-    }
 
     // Laid out left to right: the tools sit on the left whatever the language.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(factory = { frame }, modifier = Modifier.fillMaxSize().onSizeChanged { screen = it })
 
-            // Always on the left edge: back, home and the picture tools (screens without buttons).
-            if (!open) {
-                Column(
-                    Modifier.align(Alignment.CenterStart).padding(start = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    EdgeButton("→", "رجوع", onClick = onBack)
-                    EdgeButton("⌂", "الرئيسية", onClick = onHome)
-                    EdgeButton("⛶", "حجم الصورة", highlight = changed) {
-                        open = true
-                        touched()
-                    }
-                    if (tvInterface) EdgeButton("✥", "ريموت على الشاشة", highlight = remote) { remote = !remote }
-                }
+            if (tvInterface && remote && panel == 0) {
+                val p = tools.place.intValue
+                ScreenRemote(
+                    onKey,
+                    Modifier.align(if (p == 3) Alignment.BottomEnd else Alignment.BottomStart)
+                        .padding(start = if (p == 0) 72.dp else 12.dp, end = 12.dp, bottom = 12.dp),
+                )
             }
 
-            if (tvInterface && remote && !open) {
-                ScreenRemote(onKey, Modifier.align(Alignment.BottomStart).padding(start = 56.dp, bottom = 12.dp))
+            // The floating tools (placed, shown and sized as chosen in their settings).
+            if (panel == 0) {
+                ToolBar(
+                    tools = tools, touches = touches, screen = screen, tvInterface = tvInterface,
+                    sizeChanged = changed, remoteOn = remote, backFocus = backFocus,
+                    onBack = onBack, onHome = onHome,
+                    onSize = { panel = 1 },
+                    onRemote = { remote = !remote },
+                    onSettings = { panel = 2 },
+                )
             }
 
-            AnimatedVisibility(
-                open,
-                enter = slideInHorizontally { -it } + fadeIn(),
-                exit = slideOutHorizontally { -it } + fadeOut(),
-                modifier = Modifier.align(Alignment.CenterStart),
-            ) {
-                Column(
-                    Modifier
-                        .fillMaxHeight()
-                        .width(136.dp)
-                        .background(Color(0xE6141210))
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        listOf(fit.label, if (zoom != 1f) "${Math.round(zoom * 100)}%" else null, if (widen != 1f) "عرض ${Math.round(widen * 100)}%" else null)
-                            .filterNotNull().joinToString(" · "),
-                        color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    RailButton("↺ الأصل", selected = !changed, modifier = Modifier.focusRequester(firstFocus)) {
+            if (panel == 1) {
+                FitPanel(
+                    fits = Fits.mapIndexed { i, f -> f.label to i },
+                    selected = Fits.indexOf(fit).coerceAtLeast(0),
+                    zoom = zoom,
+                    onPick = { fit = Fits[it] },
+                    onZoom = { zoom = it.round() },
+                    onReset = {
                         fit = Fits.first()
                         zoom = 1f
                         widen = 1f
-                        touched()
-                    }
-                    Fits.drop(1).forEach { f ->
-                        RailButton(f.label, selected = fit == f) {
-                            fit = f
-                            touched()
-                        }
-                    }
-                    RailButton("تكبير +") { zoom = (zoom + 0.05f).coerceAtMost(3f).round(); touched() }
-                    RailButton("تصغير −") { zoom = (zoom - 0.05f).coerceAtLeast(0.5f).round(); touched() }
-                    RailButton("أعرض ↔") { widen = (widen + 0.05f).coerceAtMost(2f).round(); touched() }
-                    RailButton("أضيق →←") { widen = (widen - 0.05f).coerceAtLeast(0.5f).round(); touched() }
-                    if (!tvInterface) {
-                        Text("حجم الصفحة ${Math.round(pageSize * 100)}%", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                        RailButton("الصفحة أصغر") { onPageSize(-0.05f); touched() }
-                        RailButton("الصفحة أكبر") { onPageSize(0.05f); touched() }
-                    }
-                    Text("الواجهة: $interfaceName", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                    RailButton("واجهة ثانية") { note = "فتحنا ${onInterface()}" }
-                    RailButton("إغلاق الأدوات") { open = false }
-                }
+                    },
+                    onClose = {
+                        panel = 0
+                        web.requestFocus()
+                    },
+                )
+            }
+
+            if (panel == 2) {
+                ToolSettings(
+                    tools = tools, tvInterface = tvInterface, pageSize = pageSize, interfaceName = interfaceName,
+                    onPageSize = onPageSize, onAutoFull = onAutoFull,
+                    onInterface = { note = "فتحنا ${onInterface()}" },
+                    onClose = {
+                        panel = 0
+                        web.requestFocus()
+                    },
+                )
             }
 
             // Spare way in, under Google's own page: the TV look's sign-in with a code.
@@ -676,45 +682,4 @@ private fun ScreenRemote(onKey: (Int) -> Unit, modifier: Modifier) {
             key("⏯", KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
         }
     }
-}
-
-/** A small see-through button on the left edge. */
-@Composable
-private fun EdgeButton(symbol: String, description: String, highlight: Boolean = false, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    Box(
-        Modifier
-            .size(width = 40.dp, height = 46.dp)
-            .onFocusChanged { focused = it.isFocused }
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (focused) Gold else Color.Black.copy(alpha = if (highlight) 0.65f else 0.45f))
-            .border(1.dp, if (highlight) Gold else Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-            .clickable(onClickLabel = description, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(symbol, color = if (focused) Color.Black else if (highlight) Gold else Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun RailButton(text: String, selected: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    Text(
-        text,
-        color = when {
-            focused -> Color.Black
-            selected -> Gold
-            else -> Color.White
-        },
-        fontSize = 14.sp,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        textAlign = TextAlign.Center,
-        modifier = modifier
-            .fillMaxWidth()
-            .onFocusChanged { focused = it.isFocused }
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (focused) Gold else if (selected) Gold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f))
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-    )
 }
