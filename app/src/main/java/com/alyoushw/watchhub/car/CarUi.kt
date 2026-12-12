@@ -1334,8 +1334,14 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
         w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
+    // The TV look draws a 16:9 picture sized from the page's height: the page is given exactly that shape, 540 points
+    // high (as a TV's own screen), scaled to the car screen's full height.
+    var tvHeightPx by remember { mutableIntStateOf(0) }
     fun scale(w: WebView) {
-        if (tv) { w.settings.useWideViewPort = true; w.settings.loadWithOverviewMode = true; w.setInitialScale(0) }
+        if (tv) {
+            w.settings.useWideViewPort = false; w.settings.loadWithOverviewMode = false
+            w.setInitialScale(if (tvHeightPx > 0) Math.round(tvHeightPx * 100f / 540f).coerceAtLeast(1) else 0)
+        }
         else {
             w.settings.useWideViewPort = false; w.settings.loadWithOverviewMode = false
             w.setInitialScale(Math.round(w.resources.displayMetrics.density * 100 * zoom))
@@ -1450,10 +1456,17 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         s.fling = { vx, vy -> web.value?.let { w -> if (!tv) w.post { w.flingScroll(-vx.toInt(), -vy.toInt()) } }; poke() }
         onDispose { s.fling = null; s.dragArea = null }
     }
-    Box(Modifier.fillMaxSize().onGloballyPositioned { c ->
-        val b = c.boundsInWindow()
-        s.dragArea = android.graphics.RectF(b.left, b.top, b.right, b.bottom)
-    }.anyTouch { poke() }) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().anyTouch { poke() }) {
+        // The TV look: its 16:9 picture over the whole height, beside the side rail; its buttons in the space left over.
+        val stageW = if (tv) minOf(maxWidth, maxHeight * 16f / 9f) else maxWidth
+        val stageH = if (tv) minOf(maxHeight, maxWidth * 9f / 16f) else maxHeight
+        val tvBand = tv && maxWidth - stageW >= 250.dp
+        val stagePx = with(LocalDensity.current) { stageH.roundToPx() }
+        if (tv && tvHeightPx == 0) tvHeightPx = stagePx
+        // The car's visible area changed size: the TV page is laid out again for it.
+        LaunchedEffect(stagePx, tv) {
+            if (tv && Math.abs(stagePx - tvHeightPx) > 4) { tvHeightPx = stagePx; web.value?.let { scale(it); it.reload() } }
+        }
         androidx.compose.runtime.key(ui) {
             AndroidView(
                 factory = { c ->
@@ -1545,10 +1558,52 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                         web.value = this
                     }
                 },
-                modifier = Modifier.fillMaxSize(),
+                modifier = (if (!tv) Modifier.fillMaxSize()
+                    else Modifier.align(if (tvBand) androidx.compose.ui.AbsoluteAlignment.CenterRight else Alignment.Center).size(stageW, stageH))
+                    .onGloballyPositioned { c ->
+                        // A drag from the car starts on the page itself.
+                        val b = c.boundsInWindow()
+                        s.dragArea = android.graphics.RectF(b.left, b.top, b.right, b.bottom)
+                    },
             )
         }
-        if (chrome) {
+        if (tvBand) {
+            // Beside the TV picture, never over it: YouTube's places, then the remote and back.
+            Column(
+                Modifier.align(androidx.compose.ui.AbsoluteAlignment.CenterLeft).width(maxWidth - stageW).fillMaxHeight().padding(12.dp),
+                verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        YtChip("الرئيسية", Icons.Filled.Home, gold, band = true) { web.value?.loadUrl(ytPageUrl(ui, "home")) }
+                        YtChip("بحث", Icons.Filled.Search, gold, on = true, band = true) { s.searchYouTube() }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        YtChip("الاشتراكات", CarIcons.Subscriptions, gold, band = true) { web.value?.loadUrl(ytPageUrl(ui, "subs")) }
+                        YtChip("المكتبة", CarIcons.Library, gold, band = true) { web.value?.loadUrl(ytPageUrl(ui, "library")) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        YtChip("الأبعاد", PlayerIcons.Aspect, gold, band = true) { s.fitPanel.value = true }
+                        YtChip("الواجهة: " + YtInterfaces[ui].first, CarIcons.YouTube, gold, band = true) {
+                            ui = (ui + 1) % YtInterfaces.size; prefs.edit().putInt("car_ui", ui).apply()
+                        }
+                    }
+                }
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        RoundButton(Icons.Filled.ArrowBack, gold, size = 52) { key(KeyEvent.KEYCODE_ESCAPE) }
+                        // The remote, round like a real one; holding an arrow keeps moving.
+                        Box(Modifier.size(168.dp).clip(CircleShape).background(Color(0xE014120F)).border(1.dp, Line, CircleShape)) {
+                            RepeatButton(Icons.Filled.KeyboardArrowUp, Modifier.align(Alignment.TopCenter).padding(top = 4.dp), { poke() }) { key(KeyEvent.KEYCODE_DPAD_UP) }
+                            RepeatButton(Icons.Filled.KeyboardArrowDown, Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp), { poke() }) { key(KeyEvent.KEYCODE_DPAD_DOWN) }
+                            RepeatButton(Icons.Filled.KeyboardArrowLeft, Modifier.align(Alignment.CenterStart).padding(start = 4.dp), { poke() }) { key(KeyEvent.KEYCODE_DPAD_LEFT) }
+                            RepeatButton(Icons.Filled.KeyboardArrowRight, Modifier.align(Alignment.CenterEnd).padding(end = 4.dp), { poke() }) { key(KeyEvent.KEYCODE_DPAD_RIGHT) }
+                            Box(Modifier.align(Alignment.Center)) { RoundButton(CarIcons.Ok, gold, size = 58, filled = true) { key(KeyEvent.KEYCODE_DPAD_CENTER) } }
+                        }
+                    }
+                }
+            }
+        } else if (chrome) {
             // Top: YouTube's own places, the search, the picture's shape and the look.
             Column(Modifier.align(Alignment.TopCenter).padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(
@@ -1729,8 +1784,10 @@ private fun SetRow(title: String, sub: String, on: Boolean, gold: Color, modifie
 }
 
 @Composable
-private fun YtChip(label: String, icon: ImageVector, gold: Color, on: Boolean = false, onClick: () -> Unit) {
-    Row(Modifier.clip(RoundedCornerShape(50)).background(if (on) gold else Color.Transparent).clickable(onClick = onClick)
+private fun YtChip(label: String, icon: ImageVector, gold: Color, on: Boolean = false, band: Boolean = false, onClick: () -> Unit) {
+    // [band]: on its own beside the TV picture, framed like a button.
+    Row(Modifier.clip(RoundedCornerShape(50)).background(if (on) gold else if (band) Color(0xE014120F) else Color.Transparent)
+        .then(if (band && !on) Modifier.border(1.dp, Line, RoundedCornerShape(50)) else Modifier).clickable(onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = if (on) Color(0xFF1C1206) else TextMain, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(5.dp))
