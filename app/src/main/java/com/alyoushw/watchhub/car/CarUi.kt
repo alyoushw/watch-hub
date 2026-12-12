@@ -181,6 +181,11 @@ class CarUiState(
     }
 
     var youtubeBack: (() -> Boolean)? = null
+    /** YouTube's home page (from the buttons over a full-screen video). */
+    var youtubeHome: (() -> Unit)? = null
+
+    /** A text box tapped in a web page (YouTube, Google's sign-in): the car's / phone's keyboard types into it. */
+    fun typeInPage(start: String, hint: String, onText: (String) -> Unit) = openKeyboard(start, hint, onText)
     /** The phone's screen over the whole car screen (no side rail). */
     val mirrorFull = mutableStateOf(false)
     /** YouTube's own full-screen video, drawn over everything while it is on. */
@@ -481,6 +486,13 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
                     androidx.compose.runtime.key(full) {
                         AndroidView(factory = { (full.parent as? ViewGroup)?.removeView(full); full }, modifier = Modifier.fillMaxSize())
+                    }
+                    // Back to the page (and YouTube's home), always reachable over the video.
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(Modifier.align(androidx.compose.ui.AbsoluteAlignment.TopLeft).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            RoundButton(Icons.Filled.ArrowBack, gold, size = 48) { s.back() }
+                            RoundButton(Icons.Filled.Home, gold, size = 48) { s.youtubeHome?.invoke() }
+                        }
                     }
                 }
             }
@@ -1147,7 +1159,12 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                 else -> false
             }
         }
-        onDispose { s.youtubeBack = null; s.ytFull.value = null; web.value?.destroy(); web.value = null }
+        s.youtubeHome = {
+            val w = web.value
+            if (s.ytFull.value != null) { w?.evaluateJavascript("document.exitFullscreen && document.exitFullscreen()", null); s.ytFull.value = null; s.ytFullDone?.onCustomViewHidden() }
+            w?.loadUrl(ytPageUrl(ui, "home"))
+        }
+        onDispose { s.youtubeBack = null; s.youtubeHome = null; s.ytFull.value = null; web.value?.destroy(); web.value = null }
     }
     val shared = CarLink.shared.value
     LaunchedEffect(shared, web.value) {
@@ -1197,8 +1214,36 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                             override fun onHideCustomView() { s.ytFull.value = null; s.ytFullDone = null }
                         }
                         webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView, url: String?) { view.evaluateJavascript(ytFitJs(ytFit), null) }
+                            override fun onPageFinished(view: WebView, url: String?) {
+                                view.evaluateJavascript(ytFitJs(ytFit), null)
+                                view.evaluateJavascript(CarTypeJs, null)
+                            }
+                            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { view.evaluateJavascript(CarTypeJs, null) }
                         }
+                        // The car screen has no keyboard of its own for a web page: a tapped text box opens the car's / phone's.
+                        var lastAsk = 0L
+                        addJavascriptInterface(object {
+                            @android.webkit.JavascriptInterface
+                            fun type(kind: String, value: String, label: String) {
+                                post {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastAsk < 1200) return@post
+                                    lastAsk = now
+                                    val hint = when {
+                                        kind.equals("password", true) -> "كلمة المرور"
+                                        kind.equals("email", true) || label.contains("mail", true) || label.contains("بريد") -> "البريد الإلكتروني أو الهاتف"
+                                        label.isNotBlank() -> label.take(40)
+                                        else -> "اكتب هنا"
+                                    }
+                                    s.typeInPage(if (kind.equals("password", true)) "" else value, hint) { text ->
+                                        post {
+                                            lastAsk = System.currentTimeMillis()
+                                            evaluateJavascript("window.__whPut && __whPut(" + org.json.JSONObject.quote(text) + ")", null)
+                                        }
+                                    }
+                                }
+                            }
+                        }, "WHCar")
                         isFocusable = true
                         isFocusableInTouchMode = true
                         // The TV interface follows only a remote: swipes on the car screen move like the arrows (a short
@@ -1269,6 +1314,24 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         if (s.fitPanel.value) FitPanel(ytFit, gold, onChange = { ytFit = it; prefs.edit().putString("car_fit", it.encode()).apply() }) { s.fitPanel.value = false }
     }
 }
+
+/**
+ * A tapped text box in the page (YouTube's or Google's sign-in) asks the app for the car's / phone's keyboard; the text
+ * comes back into that box as if typed (the page's own listeners see it).
+ */
+private const val CarTypeJs = """(function(){
+if(window.__whKb)return;window.__whKb=1;
+function ok(t){if(!t)return false;var g=(t.tagName||'').toLowerCase();
+if(g=='textarea')return true;if(t.isContentEditable)return true;
+return g=='input'&&!/^(button|submit|checkbox|radio|range|color|file|hidden|image|reset)$/i.test(t.type||'');}
+function ask(e){var t=e.target;if(!ok(t))return;window.__whEl=t;
+try{WHCar.type(t.type||'text',t.value||'',t.getAttribute('aria-label')||t.placeholder||t.name||'');}catch(x){}}
+document.addEventListener('focusin',ask,true);document.addEventListener('click',ask,true);
+window.__whPut=function(v){var t=window.__whEl||document.activeElement;if(!t)return;try{t.focus();}catch(x){}
+if(t.isContentEditable){t.textContent=v;}else{var p=t.tagName=='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(t,v);else t.value=v;}
+t.dispatchEvent(new Event('input',{bubbles:true}));t.dispatchEvent(new Event('change',{bubbles:true}));};
+})();"""
 
 /** YouTube's pages for each look: home, search results, subscriptions, library. */
 internal fun ytPageUrl(look: Int, page: String, q: String = ""): String {
