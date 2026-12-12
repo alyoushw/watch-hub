@@ -542,28 +542,36 @@ class YouTubeTvActivity : ComponentActivity() {
               if (window.__wh) { window.__wh.apply(); return; }
               var s = {mode:'orig', ratio:0, zoom:1, widen:1};
               // One style sheet rule (!important), not the video's own style: YouTube's phone page keeps
-              // resetting that, and the picture jumped between its size and ours.
+              // resetting that, and the picture jumped between its size and ours. The video is sized and
+              // placed inside the player (as YouTube does itself), not scaled over it: a scaled video
+              // stopped YouTube's swipe up for suggested videos.
               function apply(){
                 var vs = document.querySelectorAll('video'), v = null, best = 0;
                 for (var i = 0; i < vs.length; i++) {
                   var a = vs[i].clientWidth * vs[i].clientHeight;
                   if (a > best) { best = a; v = vs[i]; }
                 }
+                for (var j = 0; j < vs.length; j++) if (vs[j] !== v && vs[j].hasAttribute('data-whfit')) vs[j].removeAttribute('data-whfit');
                 var css = '';
-                if (v) {
-                  var cw = v.clientWidth, ch = v.clientHeight;
+                if (v && v.videoWidth && v.videoHeight) {
                   var box = v.closest('.html5-video-player') || v.parentElement || document.body;
                   var W = box.clientWidth || innerWidth, H = box.clientHeight || innerHeight;
-                  var vw = v.videoWidth || cw, vh = v.videoHeight || ch;
-                  // What YouTube shows now: the video fitted inside its element.
-                  var f = Math.min(cw / vw, ch / vh), pw = vw * f, ph = vh * f, sx = 1, sy = 1;
+                  var vw = v.videoWidth, vh = v.videoHeight;
+                  // YouTube's own picture: the video fitted inside the player.
+                  var f = Math.min(W / vw, H / vh), pw = vw * f, ph = vh * f, sx = 1, sy = 1;
                   if (s.mode === 'cover') { sx = sy = Math.max(W / pw, H / ph); }
                   else if (s.mode === 'stretch') { sx = W / pw; sy = H / ph; }
                   else if (s.mode === 'ratio' && s.ratio > 0) { var h = Math.min(H, W / s.ratio); sx = h * s.ratio / pw; sy = h / ph; }
                   sx *= s.zoom * s.widen; sy *= s.zoom;
-                  sx = Math.round(sx * 1000) / 1000; sy = Math.round(sy * 1000) / 1000;
-                  if (isFinite(sx) && isFinite(sy) && (sx !== 1 || sy !== 1))
-                    css = 'video{transform-origin:center center !important;transform:scale(' + sx + ',' + sy + ') !important}';
+                  if (isFinite(sx) && isFinite(sy) && (Math.abs(sx - 1) > 0.002 || Math.abs(sy - 1) > 0.002)) {
+                    var tw = pw * sx, th = ph * sy;
+                    var par = v.offsetParent || box, br = box.getBoundingClientRect(), pr = par.getBoundingClientRect();
+                    var r1 = function(x){ return Math.round(x * 10) / 10; };
+                    var left = r1(br.left - pr.left + (W - tw) / 2), top = r1(br.top - pr.top + (H - th) / 2);
+                    if (!v.hasAttribute('data-whfit')) v.setAttribute('data-whfit', '');
+                    css = 'video[data-whfit]{position:absolute !important;object-fit:fill !important;transform:none !important;' +
+                      'width:' + r1(tw) + 'px !important;height:' + r1(th) + 'px !important;left:' + left + 'px !important;top:' + top + 'px !important}';
+                  }
                 }
                 var st = document.getElementById('__whfit');
                 if (!st) {
