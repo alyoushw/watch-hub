@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -104,16 +105,27 @@ internal class ToolPrefs(private val p: SharedPreferences) {
     val seekSwipe = mutableStateOf(p.getBoolean("seekSwipe", true))
     val seekStep = mutableIntStateOf(p.getInt("seekStep", 10))
 
+    /** Picture quality: 0 = YouTube decides, else the highest height (480, 720, 1080). */
+    val quality = mutableIntStateOf(p.getInt("quality", 0))
+
     fun save() = p.edit()
         .putInt("tbPlace", place.intValue).putInt("tbShow", show.intValue).putBoolean("tbBig", big.value)
         .putBoolean("tbHome", home.value).putBoolean("tbSize", size.value).putBoolean("tbRemote", remote.value).putBoolean("tbVoice", voice.value)
         .putBoolean("autoFull", autoFull.value).putFloat("tbX", freeX.floatValue).putFloat("tbY", freeY.floatValue)
         .putInt("fit", fit.intValue).putFloat("zoom", zoom.floatValue)
-        .putBoolean("seekTap", seekTap.value).putBoolean("seekSwipe", seekSwipe.value).putInt("seekStep", seekStep.intValue)
+        .putBoolean("seekTap", seekTap.value).putBoolean("seekSwipe", seekSwipe.value).putInt("seekStep", seekStep.intValue).putInt("quality", quality.intValue)
         .apply()
 
     /** The page's seeking settings, for [SeekScript]. */
-    fun seekJs() = "window.__whSeek={tap:${seekTap.value},swipe:${seekSwipe.value},step:${seekStep.intValue}}"
+    fun seekJs(): String {
+        val q = quality.intValue
+        // YouTube's own remembered quality, read when a video starts.
+        val keep = if (q > 0) {
+            ";try{var n=Date.now();localStorage.setItem('yt-player-quality',JSON.stringify({data:JSON.stringify({quality:$q,previousQuality:$q})," +
+                "expiration:n+31536000000,creation:n}))}catch(e){}"
+        } else ""
+        return "window.__whSeek={tap:${seekTap.value},swipe:${seekSwipe.value},step:${seekStep.intValue},q:$q}$keep"
+    }
 }
 
 private fun vec(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
@@ -372,6 +384,11 @@ internal fun ToolSettings(
                         Chip("لمستين: يمين يقدّم ويسار يرجّع", tools.seekTap.value) { tools.seekTap.value = !tools.seekTap.value; changed(); onSeek() }
                         Chip("سحب يمين ويسار", tools.seekSwipe.value) { tools.seekSwipe.value = !tools.seekSwipe.value; changed(); onSeek() }
                     }
+                    Section("جودة الفيديو (أقل = تقطيع أقل)") {
+                        listOf(0 to "تلقائي", 480 to "480", 720 to "720", 1080 to "1080").forEach { (n, label) ->
+                            Chip(label, tools.quality.intValue == n) { tools.quality.intValue = n; changed(); onSeek() }
+                        }
+                    }
                     Section("كل لمستين") {
                         listOf(5, 10, 15, 30).forEach { n ->
                             Chip("$n ثواني", tools.seekStep.intValue == n) { tools.seekStep.intValue = n; changed(); onSeek() }
@@ -530,48 +547,82 @@ internal val SeekScript = """
         hideT = setTimeout(function(){ label.style.display = 'none'; }, 900);
       }
       function fmt(s){ s = Math.round(s); return (s >= 0 ? '+' : '-') + Math.abs(s) + ' ث'; }
+      var mode = null, ey = 0;
+      function fs(){ return document.fullscreenElement || document.webkitFullscreenElement; }
+      function boxOf(v){ return (v.closest && v.closest('.html5-video-player')) || v; }
+      // Swiping up in full screen: out of full screen, to the suggested videos under the player.
+      function suggestions(){
+        var ex = document.exitFullscreen || document.webkitExitFullscreen;
+        try { if (ex) ex.call(document); } catch (x) {}
+        setTimeout(function(){
+          var r = document.querySelector('ytm-item-section-renderer[section-identifier="related-items"], ytm-watch-next-secondary-results-renderer, #related, ytd-watch-next-secondary-results-renderer');
+          if (r && r.scrollIntoView) r.scrollIntoView({behavior: 'smooth', block: 'start'}); else window.scrollBy(0, innerHeight * 0.6);
+        }, 500);
+      }
       document.addEventListener('touchstart', function(e){
         if (e.touches.length !== 1) { sv = null; return; }
         var t = e.touches[0];
         sv = videoAt(e.target);
-        sx = t.clientX; sy = t.clientY; swiping = false;
+        sx = t.clientX; sy = t.clientY; mode = null;
         if (sv) start = sv.currentTime;
       }, {capture: true, passive: true});
       document.addEventListener('touchmove', function(e){
-        if (!sv || !cfg().swipe || e.touches.length !== 1) return;
+        if (!sv || e.touches.length !== 1) return;
         var t = e.touches[0], dx = t.clientX - sx, dy = t.clientY - sy;
-        if (!swiping && Math.abs(dx) > 30 && Math.abs(dx) > Math.abs(dy) * 1.5) swiping = true;
-        if (swiping) {
-          e.preventDefault(); e.stopImmediatePropagation();
-          show(fmt(dx / innerWidth * 90));
+        ey = dy;
+        if (!mode) {
+          if (cfg().swipe && Math.abs(dx) > 30 && Math.abs(dx) > Math.abs(dy) * 1.5) mode = 'h';
+          else if (fs() && Math.abs(dy) > 30 && Math.abs(dy) > Math.abs(dx) * 1.5) mode = 'v';
         }
+        if (mode) { e.preventDefault(); e.stopImmediatePropagation(); }
+        if (mode === 'h') show(fmt(dx / innerWidth * 90));
       }, {capture: true, passive: false});
       document.addEventListener('touchend', function(e){
         var v = sv; sv = null;
         if (!v) return;
         var t = e.changedTouches[0];
-        if (swiping) {
+        if (mode === 'h') {
           e.preventDefault(); e.stopImmediatePropagation();
-          var to = Math.max(0, Math.min(v.duration - 1, start + (t.clientX - sx) / innerWidth * 90));
-          v.currentTime = to;
-          swiping = false;
+          v.currentTime = Math.max(0, Math.min(v.duration - 1, start + (t.clientX - sx) / innerWidth * 90));
+          mode = null;
           return;
         }
-        if (!cfg().tap || Math.abs(t.clientX - sx) > 20 || Math.abs(t.clientY - sy) > 20) return;
-        var r = v.getBoundingClientRect();
+        if (mode === 'v') {
+          e.preventDefault(); e.stopImmediatePropagation();
+          mode = null;
+          if (t.clientY - sy < -60) suggestions();
+          return;
+        }
+        if (Math.abs(t.clientX - sx) > 20 || Math.abs(t.clientY - sy) > 20) return;
+        var r = boxOf(v).getBoundingClientRect();
         var x = t.clientX - r.left, side = x > r.width * 0.6 ? 1 : (x < r.width * 0.4 ? -1 : 0);
         var now = Date.now();
-        if (side !== 0 && side === lastSide && now - lastT < 350) {
+        if (cfg().tap && side !== 0 && side === lastSide && now - lastT < 350) {
           e.preventDefault(); e.stopImmediatePropagation();
           count++;
           var step = cfg().step || 10;
           v.currentTime = Math.max(0, Math.min(v.duration - 1, v.currentTime + side * step));
           show(fmt(side * step * count));
-        } else {
-          count = 0;
+          lastT = now;
+          return;
         }
-        lastT = now; lastSide = side;
+        count = 0; lastT = now; lastSide = side;
+        // One tap in full screen: the app's own buttons (play / pause, next, previous), not YouTube's pause.
+        if (fs() && window.WHTap) {
+          e.preventDefault(); e.stopImmediatePropagation();
+          WHTap.tap(!!v.paused);
+        }
       }, {capture: true, passive: false});
+      // The chosen picture quality (0 = YouTube decides).
+      document.addEventListener('playing', function(e){
+        var q = cfg().q, name = {480: 'large', 720: 'hd720', 1080: 'hd1080'}[q];
+        if (!name) return;
+        var p = document.getElementById('movie_player') || (e.target && e.target.closest && e.target.closest('.html5-video-player'));
+        try {
+          if (p && p.setPlaybackQualityRange) p.setPlaybackQualityRange(name, name);
+          if (p && p.setPlaybackQuality) p.setPlaybackQuality(name);
+        } catch (x) {}
+      }, true);
     })();
 """.trimIndent()
 
@@ -597,3 +648,41 @@ internal val VoiceScript = """
       });
     })();
 """.trimIndent()
+
+/** One tap on the video in full screen: previous, play / pause and next, in the middle, for a few seconds. */
+@Composable
+internal fun BoxScope.CenterControls(
+    shownAt: Long,
+    paused: Boolean,
+    onPrevious: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onUsed: () -> Unit,
+) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(shownAt) {
+        if (shownAt <= 0L) return@LaunchedEffect
+        visible = true
+        delay(4_000)
+        visible = false
+    }
+    AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.Center)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
+            RoundControl(PlayerIcons.Previous, "الفيديو السابق", 60.dp) { onPrevious(); onUsed() }
+            RoundControl(if (paused) Icons.Filled.PlayArrow else PlayerIcons.Pause, if (paused) "تشغيل" else "إيقاف", 78.dp) { onPlayPause(); onUsed() }
+            RoundControl(PlayerIcons.Next, "الفيديو التالي", 60.dp) { onNext(); onUsed() }
+        }
+    }
+}
+
+@Composable
+private fun RoundControl(icon: ImageVector, description: String, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.size(size).onFocusChanged { focused = it.isFocused }.focusFrame(CircleShape).clip(CircleShape)
+            .background(if (focused) Gold else Color.Black.copy(alpha = 0.55f))
+            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+            .clickable(onClickLabel = description, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, description, tint = if (focused) Color.Black else Color.White, modifier = Modifier.size(size * 0.5f)) }
+}

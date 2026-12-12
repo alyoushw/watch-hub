@@ -164,6 +164,7 @@ class YouTubeTvActivity : ComponentActivity() {
             }
             addJavascriptInterface(FullTap(), "WHFull")
             addJavascriptInterface(VoiceBridge(), "WHVoice")
+            addJavascriptInterface(TapBridge(), "WHTap")
             isFocusable = true
             isFocusableInTouchMode = true
             // The TV interface follows only a remote: on a touch screen, swipes move like the arrows.
@@ -207,6 +208,15 @@ class YouTubeTvActivity : ComponentActivity() {
                     touches = touches,
                     onAutoFull = { web?.let { autoFull(it) } },
                     onVoice = ::startVoice,
+                    controlsAt = controlsAt.longValue,
+                    videoPaused = videoPaused.value,
+                    onPrevious = { videoStep(false) },
+                    onNext = { videoStep(true) },
+                    onPlayPause = {
+                        playPause(null)
+                        videoPaused.value = !videoPaused.value
+                    },
+                    onControlsUsed = { controlsAt.longValue = System.currentTimeMillis() },
                     bind = { toggle, isOpen, close ->
                         railToggle = toggle
                         railOpen = isOpen
@@ -264,6 +274,20 @@ class YouTubeTvActivity : ComponentActivity() {
         val host = w.url?.let { android.net.Uri.parse(it).host }?.takeIf { it.endsWith("youtube.com") }
             ?: android.net.Uri.parse(Interfaces[ui.intValue].url).host ?: "m.youtube.com"
         w.loadUrl("https://$host/results?search_query=$q")
+    }
+
+    /** One tap on the video in full screen: the app's own play / pause, next and previous show. */
+    private val controlsAt = androidx.compose.runtime.mutableLongStateOf(0L)
+    private val videoPaused = androidx.compose.runtime.mutableStateOf(false)
+
+    private inner class TapBridge {
+        @android.webkit.JavascriptInterface
+        fun tap(paused: Boolean) {
+            runOnUiThread {
+                videoPaused.value = paused
+                controlsAt.longValue = System.currentTimeMillis()
+            }
+        }
     }
 
     private inner class VoiceBridge {
@@ -633,7 +657,7 @@ class YouTubeTvActivity : ComponentActivity() {
                 if (st.textContent !== css) st.textContent = css;
               }
               window.__wh = { set: function(o){ for (var k in o) s[k] = o[k]; apply(); }, apply: apply };
-              setInterval(apply, 700);
+              setInterval(apply, 1500);
             })();
         """.trimIndent()
     }
@@ -672,6 +696,12 @@ private fun YouTubeScreen(
     touches: androidx.compose.runtime.MutableLongState,
     onAutoFull: (Boolean) -> Unit,
     onVoice: () -> Unit,
+    controlsAt: Long,
+    videoPaused: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onPlayPause: () -> Unit,
+    onControlsUsed: () -> Unit,
     bind: (toggle: () -> Unit, isOpen: () -> Boolean, close: () -> Unit) -> Unit,
 ) {
     // 0 nothing open, 1 «أبعاد الصورة», 2 the tools' settings.
@@ -770,6 +800,10 @@ private fun YouTubeScreen(
                     Modifier.align(if (p == 3) Alignment.BottomEnd else Alignment.BottomStart)
                         .padding(start = if (p == 0) 72.dp else 12.dp, end = 12.dp, bottom = 12.dp),
                 )
+            }
+
+            if (panel == 0 && !tvInterface) {
+                CenterControls(controlsAt, videoPaused, onPrevious, onPlayPause, onNext, onControlsUsed)
             }
 
             // The floating tools (placed, shown and sized as chosen in their settings).
