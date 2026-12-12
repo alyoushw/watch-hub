@@ -138,7 +138,6 @@ class YouTubeTvActivity : ComponentActivity() {
                     fullscreenView?.let { frame.removeView(it) }
                     fullscreenView = view
                     fullscreenDone = callback
-                    view.setOnTouchListener(TouchNote(null) { touches.longValue = System.currentTimeMillis() })
                     frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 }
 
@@ -165,7 +164,7 @@ class YouTubeTvActivity : ComponentActivity() {
             isFocusable = true
             isFocusableInTouchMode = true
             // The TV interface follows only a remote: on a touch screen, swipes move like the arrows.
-            setOnTouchListener(TouchNote(TvSwipe(resources.displayMetrics.density * 70f, { tvInterface }) { sendKey(it) }) { touches.longValue = System.currentTimeMillis() })
+            setOnTouchListener(TvSwipe(resources.displayMetrics.density * 70f, { tvInterface }) { sendKey(it) })
         }
         web = view
         frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
@@ -288,6 +287,12 @@ class YouTubeTvActivity : ComponentActivity() {
             w.canGoBack() -> w.goBack()
             else -> finish()
         }
+    }
+
+    /** Any touch anywhere (page, YouTube's full screen, the tools) brings hidden tools back. */
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) touches.longValue = System.currentTimeMillis()
+        return super.dispatchTouchEvent(ev)
     }
 
     // This Activity override must delegate unhandled keys to its superclass. AndroidX core
@@ -415,11 +420,17 @@ class YouTubeTvActivity : ComponentActivity() {
             (function(){
               if (window.__wh) { window.__wh.apply(); return; }
               var s = {mode:'orig', ratio:0, zoom:1, widen:1};
+              // One style sheet rule (!important), not the video's own style: YouTube's phone page keeps
+              // resetting that, and the picture jumped between its size and ours.
               function apply(){
-                var vs = document.querySelectorAll('video');
+                var vs = document.querySelectorAll('video'), v = null, best = 0;
                 for (var i = 0; i < vs.length; i++) {
-                  var v = vs[i], cw = v.clientWidth, ch = v.clientHeight;
-                  if (!cw || !ch) continue;
+                  var a = vs[i].clientWidth * vs[i].clientHeight;
+                  if (a > best) { best = a; v = vs[i]; }
+                }
+                var css = '';
+                if (v) {
+                  var cw = v.clientWidth, ch = v.clientHeight;
                   var box = v.closest('.html5-video-player') || v.parentElement || document.body;
                   var W = box.clientWidth || innerWidth, H = box.clientHeight || innerHeight;
                   var vw = v.videoWidth || cw, vh = v.videoHeight || ch;
@@ -429,9 +440,18 @@ class YouTubeTvActivity : ComponentActivity() {
                   else if (s.mode === 'stretch') { sx = W / pw; sy = H / ph; }
                   else if (s.mode === 'ratio' && s.ratio > 0) { var h = Math.min(H, W / s.ratio); sx = h * s.ratio / pw; sy = h / ph; }
                   sx *= s.zoom * s.widen; sy *= s.zoom;
-                  var t = (Math.abs(sx - 1) < 0.001 && Math.abs(sy - 1) < 0.001) ? '' : 'scale(' + sx + ',' + sy + ')';
-                  if (v.style.transform !== t) { v.style.transformOrigin = 'center center'; v.style.transform = t; }
+                  sx = Math.round(sx * 1000) / 1000; sy = Math.round(sy * 1000) / 1000;
+                  if (isFinite(sx) && isFinite(sy) && (sx !== 1 || sy !== 1))
+                    css = 'video{transform-origin:center center !important;transform:scale(' + sx + ',' + sy + ') !important}';
                 }
+                var st = document.getElementById('__whfit');
+                if (!st) {
+                  if (!css) return;
+                  st = document.createElement('style');
+                  st.id = '__whfit';
+                  (document.head || document.documentElement).appendChild(st);
+                }
+                if (st.textContent !== css) st.textContent = css;
               }
               window.__wh = { set: function(o){ for (var k in o) s[k] = o[k]; apply(); }, apply: apply };
               setInterval(apply, 700);

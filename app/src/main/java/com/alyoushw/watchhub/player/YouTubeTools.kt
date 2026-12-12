@@ -101,15 +101,6 @@ internal class ToolPrefs(private val p: SharedPreferences) {
         .apply()
 }
 
-/** Notes every touch on the page (to bring hidden tools back), then lets [inner] handle it. */
-internal class TouchNote(private val inner: View.OnTouchListener?, private val note: () -> Unit) : View.OnTouchListener {
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouch(v: View, e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) note()
-        return inner?.onTouch(v, e) ?: false
-    }
-}
-
 private fun vec(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
     .addPath(addPathNodes(path), fill = SolidColor(Color.White)).build()
 
