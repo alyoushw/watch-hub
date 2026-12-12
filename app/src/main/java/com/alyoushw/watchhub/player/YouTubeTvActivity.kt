@@ -69,6 +69,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.alyoushw.watchhub.ui.Gold
+import com.alyoushw.watchhub.ui.focusFrame
 import com.alyoushw.watchhub.ui.WatchHubTheme
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -86,6 +87,8 @@ class YouTubeTvActivity : ComponentActivity() {
     private var fullscreenDone: WebChromeClient.CustomViewCallback? = null
     private val ui: MutableIntState = mutableIntStateOf(0)
     private val signInBlocked = mutableStateOf(false)
+    /** Google's sign-in page is open: a spare «سجّل بالرمز» shows under it, in case Google refuses the app. */
+    private val onGooglePage = mutableStateOf(false)
     private lateinit var prefs: android.content.SharedPreferences
     private var railToggle: (() -> Unit)? = null
     private var railOpen: () -> Boolean = { false }
@@ -142,6 +145,10 @@ class YouTubeTvActivity : ComponentActivity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     view.evaluateJavascript(PictureScript, null)
+                    onGooglePage.value = url?.let { android.net.Uri.parse(it).host } == "accounts.google.com"
+                }
+                override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    onGooglePage.value = url?.let { android.net.Uri.parse(it).host } == "accounts.google.com"
                 }
 
                 // YouTube moves between videos without loading a page: each new video can go to the screen.
@@ -166,6 +173,8 @@ class YouTubeTvActivity : ComponentActivity() {
                     tvInterface = tvInterface,
                     interfaceName = Interfaces[ui.intValue].name,
                     signInBlocked = signInBlocked.value,
+                    googlePage = onGooglePage.value && !tvInterface,
+                    onCodeSignIn = { signInBlocked.value = true },
                     onUseTv = {
                         signInBlocked.value = false
                         switchTo(1)
@@ -431,6 +440,8 @@ private fun YouTubeScreen(
     tvInterface: Boolean,
     interfaceName: String,
     signInBlocked: Boolean,
+    googlePage: Boolean,
+    onCodeSignIn: () -> Unit,
     onUseTv: () -> Unit,
     onDismissSignIn: () -> Unit,
     pageSize: Float,
@@ -592,13 +603,24 @@ private fun YouTubeScreen(
                 }
             }
 
+            // Spare way in, under Google's own page: the TV look's sign-in with a code.
+            if (googlePage && !signInBlocked) {
+                Text(
+                    "ما ضبط؟ سجّل بالرمز (واجهة التلفاز)",
+                    color = Color.Black, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp).focusFrame()
+                        .clip(RoundedCornerShape(50)).background(Gold).clickable(onClick = onCodeSignIn)
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                )
+            }
+
             if (signInBlocked) {
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = onDismissSignIn,
                     title = { Text("تسجيل الدخول") },
                     text = {
                         Text(
-                            "قوقل ما تسمح بتسجيل الدخول داخل التطبيقات في هذي الواجهة. " +
+                            "إذا قوقل رفضت الدخول بالإيميل هنا، " +
                                 "سجّل دخولك من «واجهة التلفاز»: يطلع لك باركود، تصوّره بجوالك وتوافق، ويصير يوتيوب بحسابك (واشتراك بريميوم يشتغل).",
                         )
                     },
