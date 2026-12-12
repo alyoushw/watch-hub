@@ -1132,7 +1132,10 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
     var ui by remember {
         mutableIntStateOf(ytStartInterface(prefs.getInt("car_ui", -1).takeIf { it >= 0 }, prefs.getInt("ui3", -1).takeIf { it >= 0 }))
     }
-    var zoom by remember { mutableFloatStateOf(prefs.getFloat("car_page", 1f)) }
+    // The same page size as the app's YouTube on the phone.
+    var zoom by remember { mutableFloatStateOf(prefs.getFloat("car_page", 0.75f)) }
+    // Google refuses e-mail sign-in inside apps: as in the phone app, sign in with a code through the TV look.
+    var signIn by remember { mutableStateOf(false) }
     val tv = YtInterfaces[ui].third.endsWith("/tv")
     val web = remember { mutableStateOf<WebView?>(null) }
     fun key(code: Int) {
@@ -1219,6 +1222,10 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                                 view.evaluateJavascript(CarTypeJs, null)
                             }
                             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { view.evaluateJavascript(CarTypeJs, null) }
+                            override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                                if (request.isForMainFrame && request.url.host == "accounts.google.com" && !tv) { signIn = true; return true }
+                                return false
+                            }
                         }
                         // The car screen has no keyboard of its own for a web page: a tapped text box opens the car's / phone's.
                         var lastAsk = 0L
@@ -1312,6 +1319,30 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
             Box(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft).padding(12.dp)) { RoundButton(CarIcons.Remote, gold, size = 46) { poke() } }
         }
         if (s.fitPanel.value) FitPanel(ytFit, gold, onChange = { ytFit = it; prefs.edit().putString("car_fit", it.encode()).apply() }) { s.fitPanel.value = false }
+        if (signIn) {
+            val tvIndex = YtInterfaces.indexOfFirst { it.third.endsWith("/tv") }.coerceAtLeast(0)
+            Box(Modifier.fillMaxSize().background(Color(0xB3000000)).pointerInput(Unit) { detectTapGestures { signIn = false } },
+                contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier.widthIn(max = 520.dp).padding(24.dp).clip(RoundedCornerShape(20.dp)).background(CardBg)
+                        .border(1.dp, Line, RoundedCornerShape(20.dp)).pointerInput(Unit) { detectTapGestures { } }.padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("تسجيل الدخول بالرمز", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("Google ما تسمح بالإيميل والباسورد داخل التطبيقات. افتح واجهة التلفاز، واختار «تسجيل الدخول» من القائمة، بيطلع لك رمز تكتبه في الجوال على yt.be/activate. بعدها تكون مسجّل في كل الواجهات.",
+                        color = TextDim, fontSize = 15.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("افتح واجهة التلفاز", color = Color(0xFF1C1206), fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(RoundedCornerShape(50)).background(gold).clickable {
+                                signIn = false; ui = tvIndex; prefs.edit().putInt("car_ui", ui).apply()
+                            }.padding(horizontal = 18.dp, vertical = 11.dp))
+                        Text("إلغاء", color = TextMain, fontSize = 16.sp,
+                            modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, Line, RoundedCornerShape(50))
+                                .clickable { signIn = false }.padding(horizontal = 18.dp, vertical = 11.dp))
+                    }
+                }
+            }
+        }
     }
 }
 
