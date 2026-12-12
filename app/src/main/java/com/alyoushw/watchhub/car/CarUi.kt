@@ -1202,6 +1202,25 @@ internal const val CarSeekJs = """(function(){
   }, {capture: true, passive: false});
 })();"""
 
+/**
+ * `(ratio) => …`: the TV look sizes its picture from the page's height, which the car's page reported wrong (the picture
+ * filled only part of it). The page's height is given from its width and its real shape, and the picture is redrawn.
+ */
+internal const val CarTvViewportJs = """function(r){
+  window.__whR = r;
+  if (!window.__whVH) {
+    window.__whVH = 1;
+    var d = Object.getOwnPropertyDescriptor(window, 'innerWidth') || Object.getOwnPropertyDescriptor(Window.prototype, 'innerWidth');
+    var dh = Object.getOwnPropertyDescriptor(window, 'innerHeight') || Object.getOwnPropertyDescriptor(Window.prototype, 'innerHeight');
+    if (!d || !d.get || !dh || !dh.get) return;
+    Object.defineProperty(window, 'innerHeight', {configurable: true, get: function(){
+      var w = d.get.call(window), h = dh.get.call(window);
+      return window.__whR > 0 && w > 0 ? Math.round(w / window.__whR) : h;
+    }});
+  }
+  dispatchEvent(new Event('resize'));
+}"""
+
 /** `(next) => …`: the next / previous video (previous restarts the video first when it has played over 5 seconds). */
 internal const val CarStepJs = """function(next){
   function tap(sel){ var b = document.querySelector(sel); if (b && b.getClientRects().length) { b.click(); return true; } return false; }
@@ -1337,6 +1356,10 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
     // The TV look draws a 16:9 picture sized from the page's height: the page is given exactly that shape, 540 points
     // high (as a TV's own screen), scaled to the car screen's full height.
     var tvHeightPx by remember { mutableIntStateOf(0) }
+    /** The TV page's real width ÷ height, told to the page (it measured its height wrong in the car). */
+    var tvRatio by remember { mutableFloatStateOf(0f) }
+    /** A video plays in the TV look: it takes the whole page and the buttons hide until a touch. */
+    var tvWatch by remember { mutableStateOf(false) }
     fun scale(w: WebView) {
         if (tv) {
             w.settings.useWideViewPort = false; w.settings.loadWithOverviewMode = false
@@ -1386,7 +1409,7 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
     val seekStep = remember { mutableIntStateOf(prefs.getInt("car_seekStep", 10).takeIf { it in listOf(5, 10, 15, 30) } ?: 10) }
     fun install(w: WebView) {
         w.evaluateJavascript(ytFitJs(ytFit), null)
-        if (tv) return
+        if (tv) { if (tvRatio > 0f) w.evaluateJavascript("($CarTvViewportJs)($tvRatio)", null); return }
         w.evaluateJavascript(CarAutoFullJs, null)
         w.evaluateJavascript("window.__whAuto=${autoFull.value}", null)
         w.evaluateJavascript(CarSeekJs, null)
@@ -1460,7 +1483,13 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         // The TV look: its 16:9 picture over the whole height, beside the side rail; its buttons in the space left over.
         val stageW = if (tv) minOf(maxWidth, maxHeight * 16f / 9f) else maxWidth
         val stageH = if (tv) minOf(maxHeight, maxWidth * 9f / 16f) else maxHeight
-        val tvBand = tv && maxWidth - stageW >= 250.dp
+        val tvBand = tv && !tvWatch && maxWidth - stageW >= 250.dp
+        val fill = !tv || tvWatch || !tvBand
+        val ratio = (if (tv && !fill) stageW / stageH else maxWidth / maxHeight).takeIf { it.isFinite() && it > 0f } ?: 0f
+        if (tv && tvRatio == 0f) tvRatio = ratio
+        LaunchedEffect(ratio, tv) {
+            if (tv && ratio > 0f && ratio != tvRatio) { tvRatio = ratio; web.value?.evaluateJavascript("($CarTvViewportJs)($ratio)", null) }
+        }
         val stagePx = with(LocalDensity.current) { stageH.roundToPx() }
         if (tv && tvHeightPx == 0) tvHeightPx = stagePx
         // The car's visible area changed size: the TV page is laid out again for it.
@@ -1488,6 +1517,7 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                         }
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                                tvWatch = tv && url?.contains("#/watch") == true
                                 onGoogle = url?.let { android.net.Uri.parse(it).host } == "accounts.google.com"
                             }
                             override fun onPageFinished(view: WebView, url: String?) {
@@ -1497,6 +1527,7 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                             }
                             // YouTube moves between videos without loading a page.
                             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                                tvWatch = tv && url?.contains("#/watch") == true
                                 install(view)
                                 view.evaluateJavascript(CarTypeJs, null)
                             }
@@ -1558,8 +1589,8 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                         web.value = this
                     }
                 },
-                modifier = (if (!tv) Modifier.fillMaxSize()
-                    else Modifier.align(if (tvBand) androidx.compose.ui.AbsoluteAlignment.CenterRight else Alignment.Center).size(stageW, stageH))
+                modifier = (if (fill) Modifier.fillMaxSize()
+                    else Modifier.align(androidx.compose.ui.AbsoluteAlignment.CenterRight).size(stageW, stageH))
                     .onGloballyPositioned { c ->
                         // A drag from the car starts on the page itself.
                         val b = c.boundsInWindow()
@@ -1654,8 +1685,8 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                 }
             }
         } else {
-            // Hidden: one small button brings them back (a touch on the page does too).
-            Box(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft).padding(12.dp)) { RoundButton(CarIcons.Remote, gold, size = 46) { poke() } }
+            // Hidden: one small button brings them back (a touch on the page does too); none over a TV video.
+            if (!tvWatch) Box(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft).padding(12.dp)) { RoundButton(CarIcons.Remote, gold, size = 46) { poke() } }
         }
         if (s.fitPanel.value) FitPanel(ytFit, gold, onChange = { ytFit = it; prefs.edit().putString("car_fit", it.encode()).apply() }) { s.fitPanel.value = false }
         if (s.ytSettings.value) YtSettingsPanel(gold, autoFull.value, seekTap.value, seekSwipe.value, seekStep.intValue, onChange = { a, t, sw, st ->
