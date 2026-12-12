@@ -53,6 +53,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.ui.focus.focusRequester
+import com.alyoushw.watchhub.ui.focusFrame
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -174,6 +177,7 @@ class CarUiState(
         if (top == CarPlayerPage) { if (fitPanel.value) { fitPanel.value = false; return true }; if (panel.value != null) { panel.value = null; return true }; stopPlayer(); stack.removeAt(stack.lastIndex); return true }
         if (top != null) { stack.removeAt(stack.lastIndex); return true }
         if (tab.value == CarTab.YOUTUBE && fitPanel.value) { fitPanel.value = false; return true }
+        if (tab.value == CarTab.YOUTUBE && ytSettings.value) { ytSettings.value = false; return true }
         if (tab.value == CarTab.YOUTUBE) { youtubeBack?.invoke()?.let { if (it) return true } }
         if (tab.value == CarTab.PHONE && mirrorFull.value) { mirrorFull.value = false; return true }
         if (tab.value != CarTab.HOME) { tab.value = CarTab.HOME; return true }
@@ -191,6 +195,10 @@ class CarUiState(
     /** YouTube's own full-screen video, drawn over everything while it is on. */
     val ytFull = mutableStateOf<android.view.View?>(null)
     var ytFullDone: WebChromeClient.CustomViewCallback? = null
+    /** YouTube's tool settings (full screen on play, seeking). */
+    val ytSettings = mutableStateOf(false)
+    /** The last touch on the YouTube page or its full-screen video: it brings hidden buttons back. */
+    val ytTouch = mutableLongStateOf(0L)
 
     // --- Search (the home search and YouTube's, each with its last searches) ---
     private val searchPrefs get() = ctx.getSharedPreferences("car_search", android.content.Context.MODE_PRIVATE)
@@ -483,12 +491,16 @@ fun CarApp(s: CarUiState, heightPx: Int) {
             // YouTube's own full-screen video, drawn over everything.
             val full = s.ytFull.value
             if (full != null && top == null && s.tab.value == CarTab.YOUTUBE) {
-                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                // The buttons hide by themselves; any touch on the video brings them back.
+                var shown by remember { mutableStateOf(true) }
+                val touch = s.ytTouch.longValue
+                LaunchedEffect(touch, full) { shown = true; delay(4500); shown = false }
+                Box(Modifier.fillMaxSize().background(Color.Black).anyTouch { s.ytTouch.longValue = System.currentTimeMillis() }) {
                     androidx.compose.runtime.key(full) {
                         AndroidView(factory = { (full.parent as? ViewGroup)?.removeView(full); full }, modifier = Modifier.fillMaxSize())
                     }
-                    // Back to the page (and YouTube's home), always reachable over the video.
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    // Back to the page (and YouTube's home), over the video.
+                    if (shown) CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Row(Modifier.align(androidx.compose.ui.AbsoluteAlignment.TopLeft).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             RoundButton(Icons.Filled.ArrowBack, gold, size = 48) { s.back() }
                             RoundButton(Icons.Filled.Home, gold, size = 48) { s.youtubeHome?.invoke() }
@@ -548,6 +560,16 @@ private fun RoundButton(icon: ImageVector, gold: Color, size: Int = 48, filled: 
 
 /** Arrows point the reading way in Arabic. */
 private fun Modifier.mirrored() = this.scale(scaleX = -1f, scaleY = 1f)
+
+/** Sees every finger put down here (before the page or the video gets it) without taking it. */
+private fun Modifier.anyTouch(onDown: () -> Unit) = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            if (e.changes.any { it.pressed && !it.previousPressed }) onDown()
+        }
+    }
+}
 
 @Composable
 private fun Poster(url: String?, modifier: Modifier, fallback: ImageVector = CarIcons.Live, fit: Boolean = false) {
@@ -1018,19 +1040,185 @@ internal fun fitBox(f: VideoFit, w: Float, h: Float): Pair<Float, Float> {
     return bw * z to bh * z
 }
 
-/** The same for YouTube's video in the page: the shape and zoom set on every video element, kept on as YouTube changes them. */
+/**
+ * The same for YouTube's video in the page, as in the phone app: one style rule (!important) sizes and places only the
+ * playing video inside YouTube's player (not a scale over it, which YouTube kept undoing and which stopped its swipe up
+ * for suggested videos). Kept on while YouTube changes videos.
+ */
 internal fun ytFitJs(f: VideoFit): String {
-    val css = when (f.mode) { FIT_FIT -> "contain"; FIT_FILL -> "cover"; else -> "fill" }
+    val mode = when (f.mode) { FIT_FIT -> "orig"; FIT_FILL -> "cover"; FIT_STRETCH -> "stretch"; else -> "ratio" }
     val r = FitRatios[f.mode] ?: 0f
-    val z = f.zoom / 100f
-    return "(function(){window.__whFit={f:'$css',r:$r,z:$z};" +
-        "function a(){var s=window.__whFit;document.querySelectorAll('video').forEach(function(v){" +
-        "var W=v.clientWidth,H=v.clientHeight,sx=s.z,sy=s.z;" +
-        "if(s.r>0&&W>0&&H>0){var bw=W,bh=W/s.r;if(bh>H){bh=H;bw=H*s.r}sx=s.z*bw/W;sy=s.z*bh/H}" +
-        "v.style.objectFit=s.f;v.style.transformOrigin='center center';" +
-        "v.style.transform=(sx==1&&sy==1)?'':'scale('+sx+','+sy+')';});}" +
-        "a();if(!window.__whFitT)window.__whFitT=setInterval(function(){try{a()}catch(e){}},1000);})();"
+    return CarPictureJs + "\nwindow.__wh.set({mode:'$mode',ratio:$r,zoom:${f.zoom / 100f}});"
 }
+
+internal const val CarPictureJs = """(function(){
+  if (window.__wh) { window.__wh.apply(); return; }
+  var s = {mode:'orig', ratio:0, zoom:1};
+  function apply(){
+    var vs = document.querySelectorAll('video'), v = null, best = 0;
+    for (var i = 0; i < vs.length; i++) {
+      var a = vs[i].clientWidth * vs[i].clientHeight;
+      if (a > best) { best = a; v = vs[i]; }
+    }
+    for (var j = 0; j < vs.length; j++) if (vs[j] !== v && vs[j].hasAttribute('data-whfit')) vs[j].removeAttribute('data-whfit');
+    var css = '';
+    if (v && v.videoWidth && v.videoHeight) {
+      var box = v.closest('.html5-video-player') || v.parentElement || document.body;
+      var W = box.clientWidth || innerWidth, H = box.clientHeight || innerHeight;
+      var vw = v.videoWidth, vh = v.videoHeight;
+      var f = Math.min(W / vw, H / vh), pw = vw * f, ph = vh * f, sx = 1, sy = 1;
+      if (s.mode === 'cover') { sx = sy = Math.max(W / pw, H / ph); }
+      else if (s.mode === 'stretch') { sx = W / pw; sy = H / ph; }
+      else if (s.mode === 'ratio' && s.ratio > 0) { var h = Math.min(H, W / s.ratio); sx = h * s.ratio / pw; sy = h / ph; }
+      sx *= s.zoom; sy *= s.zoom;
+      if (isFinite(sx) && isFinite(sy) && (Math.abs(sx - 1) > 0.002 || Math.abs(sy - 1) > 0.002)) {
+        var tw = pw * sx, th = ph * sy;
+        var par = v.offsetParent || box, br = box.getBoundingClientRect(), pr = par.getBoundingClientRect();
+        var r1 = function(x){ return Math.round(x * 10) / 10; };
+        var left = r1(br.left - pr.left + (W - tw) / 2), top = r1(br.top - pr.top + (H - th) / 2);
+        if (!v.hasAttribute('data-whfit')) v.setAttribute('data-whfit', '');
+        css = 'video[data-whfit]{position:absolute !important;object-fit:fill !important;transform:none !important;' +
+          'width:' + r1(tw) + 'px !important;height:' + r1(th) + 'px !important;left:' + left + 'px !important;top:' + top + 'px !important}';
+      }
+    }
+    var st = document.getElementById('__whfit');
+    if (!st) {
+      if (!css) return;
+      st = document.createElement('style');
+      st.id = '__whfit';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    if (st.textContent !== css) st.textContent = css;
+  }
+  window.__wh = { set: function(o){ for (var k in o) s[k] = o[k]; apply(); }, apply: apply };
+  setInterval(function(){ try { apply(); } catch (x) {} }, 700);
+})();"""
+
+/**
+ * Full screen on play (once per video, when `window.__whAuto` is on). YouTube allows full screen only right after a
+ * tap, so the page asks the app for one tap (`WHFull.tap`); that tap, held back from YouTube, asks for full screen.
+ */
+internal const val CarAutoFullJs = """(function(){
+  if (window.__whFs) return; window.__whFs = 1;
+  var done = '', want = null;
+  function full(){
+    var p = want; want = null;
+    if (!p || document.fullscreenElement || document.webkitFullscreenElement) return;
+    try {
+      var r = p.requestFullscreen ? p.requestFullscreen() : (p.webkitRequestFullscreen && p.webkitRequestFullscreen());
+      if (r && r.catch) r.catch(function(){});
+    } catch (x) {}
+  }
+  function hold(e){ if (want) { e.preventDefault(); e.stopImmediatePropagation(); } }
+  document.addEventListener('touchstart', hold, {capture: true, passive: false});
+  document.addEventListener('touchend', function(e){ if (want) { hold(e); full(); } }, {capture: true, passive: false});
+  document.addEventListener('click', function(e){ if (want) { hold(e); full(); } }, true);
+  document.addEventListener('playing', function(e){
+    try {
+      var v = e.target;
+      if (!window.__whAuto || !v || v.tagName !== 'VIDEO') return;
+      if (location.pathname.indexOf('/watch') !== 0) return;
+      if (document.fullscreenElement || document.webkitFullscreenElement) return;
+      var id = location.search;
+      if (id === done) return;
+      done = id;
+      want = v.closest('.html5-video-player') || v.closest('#player-container-id') || v.parentElement || v;
+      setTimeout(function(){ want = null; }, 3000);
+      if (window.WHFull) WHFull.tap(); else full();
+    } catch (x) {}
+  }, true);
+})();"""
+
+/**
+ * Seeking on the video: two taps on its right side go forward `__whSeek.step` seconds, on its left side back (each
+ * more tap one more step); a sideways swipe seeks (the whole width = 90 seconds). A gold label shows how far.
+ * The car's taps come a little slower than a finger's, so two taps may be up to half a second apart.
+ */
+internal const val CarSeekJs = """(function(){
+  if (window.__whSk) return; window.__whSk = 1;
+  var lastT = 0, lastSide = 0, count = 0, sx = 0, sy = 0, start = 0, swiping = false, sv = null, label = null, hideT = 0;
+  function cfg(){ return window.__whSeek || {tap: true, swipe: true, step: 10}; }
+  function playerOf(t){ return t && t.closest ? t.closest('.html5-video-player, #player-container-id, ytm-player') : null; }
+  function videoAt(t){
+    var p = playerOf(t);
+    var v = p ? p.querySelector('video') : (t && t.tagName === 'VIDEO' ? t : null);
+    return v && v.duration ? v : null;
+  }
+  function show(text){
+    var host = document.fullscreenElement || document.webkitFullscreenElement || document.body;
+    if (!label) {
+      label = document.createElement('div');
+      label.style.cssText = 'position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);z-index:2147483647;' +
+        'background:rgba(0,0,0,.72);color:#E8A93E;font:bold 22px sans-serif;padding:10px 20px;border-radius:24px;pointer-events:none';
+    }
+    if (label.parentNode !== host) host.appendChild(label);
+    label.textContent = text;
+    label.style.display = 'block';
+    clearTimeout(hideT);
+    hideT = setTimeout(function(){ label.style.display = 'none'; }, 900);
+  }
+  function fmt(s){ s = Math.round(s); return (s >= 0 ? '+' : '-') + Math.abs(s) + ' ث'; }
+  window.__whSeekFmt = fmt;
+  document.addEventListener('touchstart', function(e){
+    if (e.touches.length !== 1) { sv = null; return; }
+    var t = e.touches[0];
+    sv = videoAt(e.target);
+    sx = t.clientX; sy = t.clientY; swiping = false;
+    if (sv) start = sv.currentTime;
+  }, {capture: true, passive: true});
+  document.addEventListener('touchmove', function(e){
+    if (!sv || !cfg().swipe || e.touches.length !== 1) return;
+    var t = e.touches[0], dx = t.clientX - sx, dy = t.clientY - sy;
+    if (!swiping && Math.abs(dx) > 30 && Math.abs(dx) > Math.abs(dy) * 1.5) swiping = true;
+    if (swiping) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      show(fmt(dx / innerWidth * 90));
+    }
+  }, {capture: true, passive: false});
+  document.addEventListener('touchend', function(e){
+    var v = sv; sv = null;
+    if (!v) return;
+    var t = e.changedTouches[0];
+    if (swiping) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      v.currentTime = Math.max(0, Math.min(v.duration - 1, start + (t.clientX - sx) / innerWidth * 90));
+      swiping = false;
+      return;
+    }
+    if (!cfg().tap || Math.abs(t.clientX - sx) > 20 || Math.abs(t.clientY - sy) > 20) return;
+    var r = (playerOf(e.target) || v).getBoundingClientRect();
+    var x = t.clientX - r.left, side = x > r.width * 0.6 ? 1 : (x < r.width * 0.4 ? -1 : 0);
+    var now = Date.now();
+    if (side !== 0 && side === lastSide && now - lastT < 500) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      count++;
+      var step = cfg().step || 10;
+      v.currentTime = Math.max(0, Math.min(v.duration - 1, v.currentTime + side * step));
+      show(fmt(side * step * count));
+    } else {
+      count = 0;
+    }
+    lastT = now; lastSide = side;
+  }, {capture: true, passive: false});
+})();"""
+
+/** `(next) => …`: the next / previous video (previous restarts the video first when it has played over 5 seconds). */
+internal const val CarStepJs = """function(next){
+  function tap(sel){ var b = document.querySelector(sel); if (b && b.getClientRects().length) { b.click(); return true; } return false; }
+  var v = document.querySelector('video');
+  if (next) {
+    if (tap('.ytp-next-button:not([aria-disabled="true"])')) return;
+    if (tap('button[aria-label*="Next" i], button[aria-label*="التالي"]')) return;
+    if (location.pathname.indexOf('/watch') !== 0) return;
+    var a = document.querySelector('ytm-video-with-context-renderer a[href*="/watch"], ytm-compact-video-renderer a[href*="/watch"], ytd-compact-video-renderer a[href*="/watch"], #related a[href*="/watch"]');
+    if (a) a.click();
+  } else {
+    if (v && v.currentTime > 5) { v.currentTime = 0; return; }
+    if (tap('.ytp-prev-button:not([aria-disabled="true"])')) return;
+    if (tap('button[aria-label*="Previous" i], button[aria-label*="السابق"]')) return;
+    history.back();
+  }
+}"""
 
 /** «أبعاد الصورة»: the six shapes and a zoom bar, over the bottom of the picture. */
 @Composable
@@ -1182,14 +1370,81 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         val w = web.value
         if (pending != null && w != null) { s.ytSearch.value = null; s.ytFull.value = null; w.loadUrl(ytPageUrl(ui, "search", pending)) }
     }
-    // The video's shape and zoom (one choice for YouTube, kept).
+    // The video's shape and zoom (one choice for YouTube, kept for every video and every visit).
     var ytFit by remember { mutableStateOf(VideoFit.decode(prefs.getString("car_fit", null))) }
     LaunchedEffect(ytFit, web.value) { web.value?.evaluateJavascript(ytFitJs(ytFit), null) }
+    // Full screen on play and seeking on the video (phone and regular looks), kept.
+    val autoFull = remember { mutableStateOf(prefs.getBoolean("car_autoFull", false)) }
+    val seekTap = remember { mutableStateOf(prefs.getBoolean("car_seekTap", true)) }
+    val seekSwipe = remember { mutableStateOf(prefs.getBoolean("car_seekSwipe", true)) }
+    val seekStep = remember { mutableIntStateOf(prefs.getInt("car_seekStep", 10).takeIf { it in listOf(5, 10, 15, 30) } ?: 10) }
+    fun install(w: WebView) {
+        w.evaluateJavascript(ytFitJs(ytFit), null)
+        if (tv) return
+        w.evaluateJavascript(CarAutoFullJs, null)
+        w.evaluateJavascript("window.__whAuto=${autoFull.value}", null)
+        w.evaluateJavascript(CarSeekJs, null)
+        w.evaluateJavascript("window.__whSeek={tap:${seekTap.value},swipe:${seekSwipe.value},step:${seekStep.intValue}}", null)
+    }
     // The buttons over the page show on a touch and hide by themselves.
     var chrome by remember { mutableStateOf(true) }
     var touched by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(touched, chrome, s.fitPanel.value) { if (chrome && !s.fitPanel.value) { delay(4500); chrome = false } }
+    LaunchedEffect(touched, chrome, s.fitPanel.value, s.ytSettings.value) {
+        if (chrome && !s.fitPanel.value && !s.ytSettings.value) { delay(4500); chrome = false }
+    }
     fun poke() { touched = System.currentTimeMillis(); chrome = true }
+    // Any touch, on the page or on the full-screen video, brings the buttons back.
+    LaunchedEffect(s.ytTouch.longValue) { if (s.ytTouch.longValue != 0L) poke() }
+    // The steering wheel: next / previous video and play / pause go to the video on the page.
+    fun videoStep(next: Boolean) {
+        val w = web.value ?: return
+        if (tv) { key(if (next) KeyEvent.KEYCODE_MEDIA_NEXT else KeyEvent.KEYCODE_MEDIA_PREVIOUS); return }
+        w.evaluateJavascript("($CarStepJs)($next)", null)
+    }
+    fun playPause(play: Boolean?) {
+        val w = web.value ?: return
+        if (tv) {
+            key(when (play) { true -> KeyEvent.KEYCODE_MEDIA_PLAY; false -> KeyEvent.KEYCODE_MEDIA_PAUSE; null -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE })
+            return
+        }
+        val js = when (play) { true -> "v.play()"; false -> "v.pause()"; null -> "v.paused ? v.play() : v.pause()" }
+        w.evaluateJavascript("(function(){var v=document.querySelector('video');if(v){$js}})()", null)
+    }
+    DisposableEffect(tv) {
+        // The car sends the wheel's buttons to the app holding a media session: this page holds one while it is open.
+        val session = runCatching {
+            android.media.session.MediaSession(context.applicationContext, "WatchHubCarYouTube").apply {
+                setCallback(object : android.media.session.MediaSession.Callback() {
+                    override fun onSkipToNext() = videoStep(true)
+                    override fun onSkipToPrevious() = videoStep(false)
+                    override fun onPlay() = playPause(true)
+                    override fun onPause() = playPause(false)
+                    override fun onStop() = playPause(false)
+                    override fun onMediaButtonEvent(intent: android.content.Intent): Boolean {
+                        @Suppress("DEPRECATION")
+                        val e = intent.getParcelableExtra<KeyEvent>(android.content.Intent.EXTRA_KEY_EVENT)
+                        if (e == null || e.action != KeyEvent.ACTION_DOWN || e.repeatCount != 0) return super.onMediaButtonEvent(intent)
+                        when (e.keyCode) {
+                            KeyEvent.KEYCODE_MEDIA_NEXT -> videoStep(true)
+                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> videoStep(false)
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> playPause(true)
+                            KeyEvent.KEYCODE_MEDIA_PAUSE -> playPause(false)
+                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> playPause(null)
+                            else -> return super.onMediaButtonEvent(intent)
+                        }
+                        return true
+                    }
+                })
+                val p = android.media.session.PlaybackState.ACTION_PLAY or android.media.session.PlaybackState.ACTION_PAUSE or
+                    android.media.session.PlaybackState.ACTION_PLAY_PAUSE or android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT or
+                    android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS or android.media.session.PlaybackState.ACTION_STOP
+                setPlaybackState(android.media.session.PlaybackState.Builder().setActions(p)
+                    .setState(android.media.session.PlaybackState.STATE_PLAYING, 0L, 1f).build())
+                isActive = true
+            }
+        }.getOrNull()
+        onDispose { runCatching { session?.release() } }
+    }
     // A quick swipe from the car scrolls the phone and regular looks smoothly.
     DisposableEffect(tv) {
         s.fling = { vx, vy -> web.value?.let { w -> if (!tv) w.post { w.flingScroll(-vx.toInt(), -vy.toInt()) } }; poke() }
@@ -1198,7 +1453,7 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
     Box(Modifier.fillMaxSize().onGloballyPositioned { c ->
         val b = c.boundsInWindow()
         s.dragArea = android.graphics.RectF(b.left, b.top, b.right, b.bottom)
-    }) {
+    }.anyTouch { poke() }) {
         androidx.compose.runtime.key(ui) {
             AndroidView(
                 factory = { c ->
@@ -1224,11 +1479,37 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                             }
                             override fun onPageFinished(view: WebView, url: String?) {
                                 onGoogle = url?.let { android.net.Uri.parse(it).host } == "accounts.google.com"
-                                view.evaluateJavascript(ytFitJs(ytFit), null)
+                                install(view)
                                 view.evaluateJavascript(CarTypeJs, null)
                             }
-                            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { view.evaluateJavascript(CarTypeJs, null) }
+                            // YouTube moves between videos without loading a page.
+                            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                                install(view)
+                                view.evaluateJavascript(CarTypeJs, null)
+                            }
                         }
+                        // The page asks for one tap (YouTube goes full screen only after a tap): tapped here, held back from YouTube.
+                        var lastFull = 0L
+                        addJavascriptInterface(object {
+                            @android.webkit.JavascriptInterface
+                            fun tap() {
+                                post {
+                                    val now = android.os.SystemClock.uptimeMillis()
+                                    if (!autoFull.value || tv || now - lastFull < 3_000 || width == 0) return@post
+                                    lastFull = now
+                                    val x = width / 2f
+                                    val y = height / 3f
+                                    val down = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
+                                    dispatchTouchEvent(down)
+                                    down.recycle()
+                                    postDelayed({
+                                        val up = android.view.MotionEvent.obtain(now, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_UP, x, y, 0)
+                                        dispatchTouchEvent(up)
+                                        up.recycle()
+                                    }, 40)
+                                }
+                            }
+                        }, "WHFull")
                         // The car screen has no keyboard of its own for a web page: a tapped text box opens the car's / phone's.
                         var lastAsk = 0L
                         addJavascriptInterface(object {
@@ -1282,6 +1563,7 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                     YtChip("الواجهة: " + YtInterfaces[ui].first, CarIcons.YouTube, gold) {
                         poke(); ui = (ui + 1) % YtInterfaces.size; prefs.edit().putInt("car_ui", ui).apply()
                     }
+                    if (!tv) YtChip("الإعدادات", Icons.Filled.Settings, gold) { poke(); s.ytSettings.value = true }
                 }
                 // The last YouTube searches: one tap, no typing.
                 if (s.recentYt.value.isNotEmpty()) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1321,6 +1603,11 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
             Box(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft).padding(12.dp)) { RoundButton(CarIcons.Remote, gold, size = 46) { poke() } }
         }
         if (s.fitPanel.value) FitPanel(ytFit, gold, onChange = { ytFit = it; prefs.edit().putString("car_fit", it.encode()).apply() }) { s.fitPanel.value = false }
+        if (s.ytSettings.value) YtSettingsPanel(gold, autoFull.value, seekTap.value, seekSwipe.value, seekStep.intValue, onChange = { a, t, sw, st ->
+            autoFull.value = a; seekTap.value = t; seekSwipe.value = sw; seekStep.intValue = st
+            prefs.edit().putBoolean("car_autoFull", a).putBoolean("car_seekTap", t).putBoolean("car_seekSwipe", sw).putInt("car_seekStep", st).apply()
+            web.value?.let { install(it) }
+        }) { s.ytSettings.value = false }
         if (onGoogle && !tv && !signIn) {
             Text("ما ضبط؟ سجّل بالرمز (واجهة التلفاز)", color = Color(0xFF1C1206), fontSize = 16.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp).clip(RoundedCornerShape(50)).background(gold)
@@ -1385,6 +1672,59 @@ internal fun ytPageUrl(look: Int, page: String, q: String = ""): String {
         "subs" -> "$base/feed/subscriptions"
         "library" -> "$base/feed/library"
         else -> "$base/"
+    }
+}
+
+/** YouTube's tool settings on the car: full screen on play, and seeking with two taps or a swipe. */
+@Composable
+private fun YtSettingsPanel(
+    gold: Color, autoFull: Boolean, seekTap: Boolean, seekSwipe: Boolean, step: Int,
+    onChange: (Boolean, Boolean, Boolean, Int) -> Unit, onClose: () -> Unit,
+) {
+    val first = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0x88000000)).pointerInput(Unit) { detectTapGestures { onClose() } }, contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.widthIn(max = 600.dp).padding(16.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xF01A1815))
+                .border(1.dp, Line, RoundedCornerShape(20.dp)).pointerInput(Unit) { detectTapGestures { } }.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("إعدادات يوتيوب", color = gold, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+            SetRow("الشاشة الكاملة تلقائياً", "أول ما يشتغل الفيديو يملأ الشاشة", autoFull, gold, Modifier.focusRequester(first)) {
+                onChange(!autoFull, seekTap, seekSwipe, step)
+            }
+            SetRow("لمستين للتقديم والترجيع", "يمين الفيديو يقدّم ويساره يرجّع", seekTap, gold) { onChange(autoFull, !seekTap, seekSwipe, step) }
+            SetRow("سحب يمين ويسار", "عرض الشاشة كامل = 90 ثانية", seekSwipe, gold) { onChange(autoFull, seekTap, !seekSwipe, step) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("كل لمستين", color = TextMain, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                listOf(5, 10, 15, 30).forEach { n ->
+                    val on = n == step
+                    Text("$n ث", color = if (on) Color(0xFF1C1206) else TextMain, fontSize = 15.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                        modifier = Modifier.focusFrame().clip(RoundedCornerShape(50)).background(if (on) gold else Color.Transparent)
+                            .border(1.dp, if (on) gold else Line, RoundedCornerShape(50)).clickable { onChange(autoFull, seekTap, seekSwipe, n) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp))
+                }
+            }
+            Text("تم", color = Color(0xFF1C1206), fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.CenterHorizontally).focusFrame().clip(RoundedCornerShape(50)).background(gold)
+                    .clickable(onClick = onClose).padding(horizontal = 40.dp, vertical = 10.dp))
+        }
+    }
+}
+
+/** One on / off setting: a title, a line under it and a switch drawn in the app's colours. */
+@Composable
+private fun SetRow(title: String, sub: String, on: Boolean, gold: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(modifier.focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)).background(CardBg).clickable(onClick = onClick)
+        .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(sub, color = TextDim, fontSize = 13.sp)
+        }
+        Box(Modifier.size(46.dp, 26.dp).clip(RoundedCornerShape(50)).background(if (on) gold else Line).padding(3.dp),
+            contentAlignment = if (on) Alignment.CenterStart else Alignment.CenterEnd) {
+            Box(Modifier.size(20.dp).clip(CircleShape).background(if (on) Color(0xFF1C1206) else TextDim))
+        }
     }
 }
 
