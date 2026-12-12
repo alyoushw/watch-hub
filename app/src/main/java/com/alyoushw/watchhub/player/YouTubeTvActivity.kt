@@ -169,6 +169,7 @@ class YouTubeTvActivity : ComponentActivity() {
         web = view
         frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         load(view)
+        startWheelKeys()
 
         setContent {
             WatchHubTheme(forceDark = true) {
@@ -302,6 +303,20 @@ class YouTubeTvActivity : ComponentActivity() {
         if (web == null) return super.dispatchKeyEvent(event)
         when (event.keyCode) {
             // Picture tools: Menu (or the info / settings / red button) opens the rail.
+            // The steering wheel's (or a keyboard's) next / previous / play-pause.
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_MEDIA_NEXT -> videoStep(true)
+                        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> videoStep(false)
+                        KeyEvent.KEYCODE_MEDIA_PLAY -> playPause(true)
+                        KeyEvent.KEYCODE_MEDIA_PAUSE -> playPause(false)
+                        else -> playPause(null)
+                    }
+                }
+                return true
+            }
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_PROG_RED, KeyEvent.KEYCODE_GUIDE -> {
                 if (event.action == KeyEvent.ACTION_DOWN) railToggle?.invoke()
                 return true
@@ -356,7 +371,62 @@ class YouTubeTvActivity : ComponentActivity() {
         runCatching { startActivity(Intent(this, ScreenShareActivity::class.java).putExtra(EXTRA_URL, url).putExtra("in_app", true)) }
     }
 
+    /**
+     * The car's steering wheel sends next / previous to the app that holds a media session, not
+     * always to the screen in front: this page holds one while it is open.
+     */
+    private var wheel: android.media.session.MediaSession? = null
+
+    private fun startWheelKeys() {
+        runCatching {
+            val s = android.media.session.MediaSession(this, "WatchHubYouTube")
+            s.setCallback(object : android.media.session.MediaSession.Callback() {
+                override fun onSkipToNext() = videoStep(true)
+                override fun onSkipToPrevious() = videoStep(false)
+                override fun onPlay() = playPause(true)
+                override fun onPause() = playPause(false)
+                override fun onStop() = playPause(false)
+            })
+            val p = android.media.session.PlaybackState.ACTION_PLAY or android.media.session.PlaybackState.ACTION_PAUSE or
+                android.media.session.PlaybackState.ACTION_PLAY_PAUSE or android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT or
+                android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS or android.media.session.PlaybackState.ACTION_STOP
+            s.setPlaybackState(
+                android.media.session.PlaybackState.Builder().setActions(p)
+                    .setState(android.media.session.PlaybackState.STATE_PLAYING, 0L, 1f).build(),
+            )
+            s.isActive = true
+            wheel = s
+        }
+    }
+
+    /** Next / previous video: YouTube's own buttons, else the first suggested video / going back. */
+    private fun videoStep(next: Boolean) {
+        val w = web ?: return
+        if (tvInterface) {
+            val code = if (next) KeyEvent.KEYCODE_MEDIA_NEXT else KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            return
+        }
+        w.evaluateJavascript("($StepScript)($next)", null)
+    }
+
+    /** Play / pause the video on the page (null = switch). */
+    private fun playPause(play: Boolean?) {
+        val w = web ?: return
+        if (tvInterface) {
+            val code = when (play) { true -> KeyEvent.KEYCODE_MEDIA_PLAY; false -> KeyEvent.KEYCODE_MEDIA_PAUSE; null -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE }
+            w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            return
+        }
+        val js = when (play) { true -> "v.play()"; false -> "v.pause()"; null -> "v.paused ? v.play() : v.pause()" }
+        w.evaluateJavascript("(function(){var v=document.querySelector('video');if(v){$js}})()", null)
+    }
+
     override fun onDestroy() {
+        runCatching { wheel?.release() }
+        wheel = null
         web?.apply {
             loadUrl("about:blank")
             destroy()
@@ -391,6 +461,26 @@ class YouTubeTvActivity : ComponentActivity() {
         fun openHere(context: Context, url: String) = context.startActivity(
             Intent(context, YouTubeTvActivity::class.java).putExtra(EXTRA_URL, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
+
+        /** `(next) => …`: the next / previous video on YouTube's regular and phone pages. */
+        internal val StepScript = """
+            function(next){
+              function tap(sel){ var b = document.querySelector(sel); if (b && b.getClientRects().length) { b.click(); return true; } return false; }
+              var v = document.querySelector('video');
+              if (next) {
+                if (tap('.ytp-next-button:not([aria-disabled="true"])')) return;
+                if (tap('button[aria-label*="Next" i], button[aria-label*="التالي"]')) return;
+                if (location.pathname.indexOf('/watch') !== 0) return;
+                var a = document.querySelector('ytm-video-with-context-renderer a[href*="/watch"], ytm-compact-video-renderer a[href*="/watch"], ytd-compact-video-renderer a[href*="/watch"], #related a[href*="/watch"]');
+                if (a) a.click();
+              } else {
+                if (v && v.currentTime > 5) { v.currentTime = 0; return; }
+                if (tap('.ytp-prev-button:not([aria-disabled="true"])')) return;
+                if (tap('button[aria-label*="Previous" i], button[aria-label*="السابق"]')) return;
+                history.back();
+              }
+            }
+        """.trimIndent()
 
         /** YouTube's interfaces, as (name, browser id, address): the regular site first. */
         private val Interfaces = listOf(
