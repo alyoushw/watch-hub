@@ -163,6 +163,7 @@ class YouTubeTvActivity : ComponentActivity() {
                 // Google's own sign-in page opens here (e-mail and password), as in the car version.
             }
             addJavascriptInterface(FullTap(), "WHFull")
+            addJavascriptInterface(VoiceBridge(), "WHVoice")
             isFocusable = true
             isFocusableInTouchMode = true
             // The TV interface follows only a remote: on a touch screen, swipes move like the arrows.
@@ -205,6 +206,7 @@ class YouTubeTvActivity : ComponentActivity() {
                     tools = tools,
                     touches = touches,
                     onAutoFull = { web?.let { autoFull(it) } },
+                    onVoice = ::startVoice,
                     bind = { toggle, isOpen, close ->
                         railToggle = toggle
                         railOpen = isOpen
@@ -225,8 +227,56 @@ class YouTubeTvActivity : ComponentActivity() {
         view.evaluateJavascript(AutoFullScript, null)
         view.evaluateJavascript("window.__whAuto=${tools.autoFull.value && !tvInterface}", null)
         if (!tvInterface) {
+            view.evaluateJavascript(VoiceScript, null)
             view.evaluateJavascript(SeekScript, null)
             view.evaluateJavascript(tools.seekJs(), null)
+        }
+    }
+
+    /** Voice search: Android's voice typing (YouTube's own microphone cannot listen in the app). */
+    private val voiceAsk = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
+        val text = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+        if (r.resultCode == RESULT_OK && !text.isNullOrEmpty()) searchFor(text)
+    }
+
+    fun startVoice() {
+        val ask = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "قل اللي تبي تدوّر عليه في يوتيوب")
+        val ok = runCatching { voiceAsk.launch(ask) }.isSuccess
+        if (!ok) {
+            android.widget.Toast.makeText(
+                this, "ما فيه خدمة تحويل الصوت لكتابة في هذا الجهاز: ثبّت تطبيق Google أو «الكتابة بالصوت من Google».",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    /** Opens YouTube's results for [text] in the current look. */
+    private fun searchFor(text: String) {
+        val w = web ?: return
+        val q = android.net.Uri.encode(text)
+        if (tvInterface) {
+            w.loadUrl("https://www.youtube.com/tv#/search?q=$q")
+            return
+        }
+        val host = w.url?.let { android.net.Uri.parse(it).host }?.takeIf { it.endsWith("youtube.com") }
+            ?: android.net.Uri.parse(Interfaces[ui.intValue].url).host ?: "m.youtube.com"
+        w.loadUrl("https://$host/results?search_query=$q")
+    }
+
+    private inner class VoiceBridge {
+        private var last = 0L
+
+        @android.webkit.JavascriptInterface
+        fun listen() {
+            runOnUiThread {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - last < 1_500) return@runOnUiThread
+                last = now
+                startVoice()
+            }
         }
     }
 
@@ -621,6 +671,7 @@ private fun YouTubeScreen(
     tools: ToolPrefs,
     touches: androidx.compose.runtime.MutableLongState,
     onAutoFull: (Boolean) -> Unit,
+    onVoice: () -> Unit,
     bind: (toggle: () -> Unit, isOpen: () -> Boolean, close: () -> Unit) -> Unit,
 ) {
     // 0 nothing open, 1 «أبعاد الصورة», 2 the tools' settings.
@@ -730,6 +781,7 @@ private fun YouTubeScreen(
                     onSize = { panel = 1 },
                     onRemote = { remote = !remote },
                     onSettings = { panel = 2 },
+                    onVoice = onVoice,
                 )
             }
 

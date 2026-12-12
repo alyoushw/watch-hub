@@ -90,6 +90,7 @@ internal class ToolPrefs(private val p: SharedPreferences) {
     val home = mutableStateOf(p.getBoolean("tbHome", true))
     val size = mutableStateOf(p.getBoolean("tbSize", true))
     val remote = mutableStateOf(p.getBoolean("tbRemote", true))
+    val voice = mutableStateOf(p.getBoolean("tbVoice", true))
     val autoFull = mutableStateOf(p.getBoolean("autoFull", false))
     val freeX = mutableFloatStateOf(p.getFloat("tbX", 0.03f))
     val freeY = mutableFloatStateOf(p.getFloat("tbY", 0.05f))
@@ -105,7 +106,7 @@ internal class ToolPrefs(private val p: SharedPreferences) {
 
     fun save() = p.edit()
         .putInt("tbPlace", place.intValue).putInt("tbShow", show.intValue).putBoolean("tbBig", big.value)
-        .putBoolean("tbHome", home.value).putBoolean("tbSize", size.value).putBoolean("tbRemote", remote.value)
+        .putBoolean("tbHome", home.value).putBoolean("tbSize", size.value).putBoolean("tbRemote", remote.value).putBoolean("tbVoice", voice.value)
         .putBoolean("autoFull", autoFull.value).putFloat("tbX", freeX.floatValue).putFloat("tbY", freeY.floatValue)
         .putInt("fit", fit.intValue).putFloat("zoom", zoom.floatValue)
         .putBoolean("seekTap", seekTap.value).putBoolean("seekSwipe", seekSwipe.value).putInt("seekStep", seekStep.intValue)
@@ -127,6 +128,10 @@ private val DragIcon = vec(
     "M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
 )
 private val MinusIcon = vec("Minus", "M19 13H5v-2h14v2z")
+private val MicIcon = vec(
+    "Mic",
+    "M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z",
+)
 
 private val Dark = Color(0xF01A1815)
 private val Line = Color(0xFF3A342A)
@@ -151,6 +156,7 @@ internal fun BoxScope.ToolBar(
     onSize: () -> Unit,
     onRemote: () -> Unit,
     onSettings: () -> Unit,
+    onVoice: () -> Unit,
 ) {
     val mode = tools.show.intValue
     var recent by remember { mutableStateOf(true) }
@@ -187,6 +193,7 @@ internal fun BoxScope.ToolBar(
             if (tools.home.value) ToolButton(Icons.Filled.Home, "الرئيسية", btn, onClick = onHome)
             if (tools.size.value) ToolButton(PlayerIcons.Aspect, "أبعاد الصورة", btn, highlight = sizeChanged, onClick = onSize)
             if (tvInterface && tools.remote.value) ToolButton(RemoteIcon, "ريموت على الشاشة", btn, highlight = remoteOn, onClick = onRemote)
+            if (tools.voice.value) ToolButton(MicIcon, "بحث بالصوت", btn, onClick = onVoice)
             ToolButton(Icons.Filled.Settings, "إعدادات الأدوات", btn, onClick = onSettings)
             if (place == 5) {
                 Box(
@@ -390,6 +397,7 @@ internal fun ToolSettings(
                 Section("الأزرار الظاهرة") {
                     Chip("الرئيسية", tools.home.value) { tools.home.value = !tools.home.value; changed() }
                     Chip("أبعاد الصورة", tools.size.value) { tools.size.value = !tools.size.value; changed() }
+                    Chip("بحث بالصوت", tools.voice.value) { tools.voice.value = !tools.voice.value; changed() }
                     if (tvInterface) Chip("الريموت", tools.remote.value) { tools.remote.value = !tools.remote.value; changed() }
                 }
                 Section("حجم الأزرار") {
@@ -564,5 +572,28 @@ internal val SeekScript = """
         }
         lastT = now; lastSide = side;
       }, {capture: true, passive: false});
+    })();
+""".trimIndent()
+
+/**
+ * Installed in the page: YouTube's own microphone button cannot listen inside the app, so a tap
+ * on it asks the app (`WHVoice.listen`), which uses Android's voice typing and searches.
+ */
+internal val VoiceScript = """
+    (function(){
+      if (window.__whVo) return; window.__whVo = 1;
+      var sel = '#voice-search-button, ytm-voice-search-button, .voice-search-button, ' +
+        'button[aria-label*="voice" i], button[aria-label*="صوت"], button[aria-label*="بالصوت"], button[aria-label*="microphone" i], button[aria-label*="الميكروفون"]';
+      function hit(e){
+        if (!window.WHVoice || !e.target || !e.target.closest) return false;
+        return !!e.target.closest(sel);
+      }
+      ['touchend', 'click'].forEach(function(t){
+        document.addEventListener(t, function(e){
+          if (!hit(e)) return;
+          e.preventDefault(); e.stopImmediatePropagation();
+          WHVoice.listen();
+        }, {capture: true, passive: false});
+      });
     })();
 """.trimIndent()
