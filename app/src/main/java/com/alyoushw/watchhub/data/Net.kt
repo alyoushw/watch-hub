@@ -19,8 +19,46 @@ object Net {
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
-        .dns(SafeDns)
+        .dns(CurrentDns)
+        .socketFactory(CurrentSockets)
         .build()
+
+    /** The connection manager, once [watch] ran: new connections go over its current network. */
+    @Volatile private var cm: ConnectivityManager? = null
+
+    /** When the network last changed (0 = not since the app started). */
+    @Volatile var changedAt = 0L
+        private set
+
+    private fun network(): Network? = runCatching { cm?.activeNetwork }.getOrNull()
+
+    /**
+     * Every new connection is made on the network in use now. After Wi-Fi ↔ mobile data a socket
+     * could otherwise still be opened on the network that is going away, and fail until a restart.
+     */
+    private object CurrentSockets : javax.net.SocketFactory() {
+        private fun f(): javax.net.SocketFactory = network()?.socketFactory ?: getDefault()
+        override fun createSocket(): java.net.Socket = f().createSocket()
+        override fun createSocket(host: String?, port: Int) = f().createSocket(host, port)
+        override fun createSocket(host: String?, port: Int, localHost: java.net.InetAddress?, localPort: Int) =
+            f().createSocket(host, port, localHost, localPort)
+        override fun createSocket(host: java.net.InetAddress?, port: Int) = f().createSocket(host, port)
+        override fun createSocket(address: java.net.InetAddress?, port: Int, localAddress: java.net.InetAddress?, localPort: Int) =
+            f().createSocket(address, port, localAddress, localPort)
+    }
+
+    /** Addresses asked of the network in use now (the hidden film sites still over encrypted DNS). */
+    private object CurrentDns : okhttp3.Dns {
+        override fun lookup(hostname: String): List<java.net.InetAddress> {
+            if (!SafeDns.handles(hostname)) {
+                val n = network()
+                if (n != null) {
+                    runCatching { n.getAllByName(hostname).toList() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { return it }
+                }
+            }
+            return SafeDns.lookup(hostname)
+        }
+    }
 
     private val _changes = MutableStateFlow(0)
 
@@ -28,19 +66,27 @@ object Net {
     val changes: StateFlow<Int> = _changes.asStateFlow()
 
     private var current: Network? = null
+    private var lost = false
 
     fun watch(context: Context) {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        this.cm = cm
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     val before = current
                     current = network
-                    if (before != null && before != network) changed()
+                    // Another network, or back after none (the player reconnects on it at once).
+                    if ((before != null && before != network) || lost) changed()
+                    lost = false
                 }
 
                 override fun onLost(network: Network) {
-                    if (network == current) streams.connectionPool.evictAll()
+                    if (network == current) {
+                        current = null
+                        lost = true
+                        changed()
+                    }
                 }
             })
         }
@@ -53,7 +99,13 @@ object Net {
         if (offlineCache == null) offlineCache = runCatching { okhttp3.Cache(java.io.File(context.cacheDir, "offline_http"), 150L * 1024 * 1024) }.getOrNull()
     }
 
+    /**
+     * The network changed: the running downloads are stopped now (while the old network may still
+     * carry the goodbye, so an IPTV server frees that connection) and nothing old is reused.
+     */
     private fun changed() {
+        changedAt = System.currentTimeMillis()
+        runCatching { streams.dispatcher.cancelAll() }
         streams.connectionPool.evictAll()
         _changes.value++
     }

@@ -274,6 +274,16 @@ class PlayerActivity : ComponentActivity() {
                     handler.postDelayed({ if (!isFinishing) setMedia(at) }, wait)
                     return
                 }
+                // Just after Wi-Fi ↔ mobile data an IPTV server may still hold the old connection
+                // (one allowed at a time): keep trying for up to two more minutes instead of giving up.
+                if (System.currentTimeMillis() - com.alyoushw.watchhub.data.Net.changedAt < 180_000 && retries < RetryDelays.size + 12) {
+                    retries++
+                    if (retries == RetryDelays.size + 1) {
+                        Toast.makeText(this@PlayerActivity, "تغيّرت الشبكة: ننتظر السيرفر يفك الاتصال القديم ويرجع يشتغل…", Toast.LENGTH_LONG).show()
+                    }
+                    handler.postDelayed({ if (!isFinishing) setMedia(at) }, 10_000)
+                    return
+                }
                 retries = 0
                 if (urlIndex < urls.lastIndex) {
                     val at = resumePoint()

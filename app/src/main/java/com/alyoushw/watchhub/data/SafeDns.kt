@@ -32,6 +32,9 @@ object SafeDns : Dns {
 
     private fun isHidden(host: String) = hidden.any { host == it || host.endsWith(".$it") }
 
+    /** Whether [host] is one of the sites looked up over the encrypted line. */
+    fun handles(host: String) = isHidden(host.lowercase())
+
     override fun lookup(hostname: String): List<InetAddress> {
         if (isHidden(hostname.lowercase())) {
             for (r in resolvers) {
