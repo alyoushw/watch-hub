@@ -180,6 +180,8 @@ class CarHomeScreen(context: CarContext) : CarScreen(context) {
             screenManager.push(if (a.size == 1) CarCategoriesScreen(carContext, a[0]) else CarAccountsScreen(carContext))
         },
         tile("بحث", image = icon(R.drawable.ic_car_search)) { screenManager.push(CarSearchScreen(carContext)) },
+        // Back to the app's own main screen (the one drawn on the car's screen).
+        tile("الواجهة الرئيسية", image = icon(R.drawable.ic_car_home)) { screenManager.popToRoot() },
     ))
 }
 
