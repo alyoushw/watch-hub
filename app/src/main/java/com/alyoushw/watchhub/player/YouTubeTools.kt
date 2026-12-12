@@ -94,11 +94,25 @@ internal class ToolPrefs(private val p: SharedPreferences) {
     val freeX = mutableFloatStateOf(p.getFloat("tbX", 0.03f))
     val freeY = mutableFloatStateOf(p.getFloat("tbY", 0.05f))
 
+    /** The picture choice (index in the panel) and zoom, kept for every video. */
+    val fit = mutableIntStateOf(p.getInt("fit", 0).coerceIn(0, 5))
+    val zoom = mutableFloatStateOf(p.getFloat("zoom", 1f).coerceIn(1f, 1.5f))
+
+    /** Seeking with two taps (right side forward, left back) and / or a sideways swipe. */
+    val seekTap = mutableStateOf(p.getBoolean("seekTap", true))
+    val seekSwipe = mutableStateOf(p.getBoolean("seekSwipe", true))
+    val seekStep = mutableIntStateOf(p.getInt("seekStep", 10))
+
     fun save() = p.edit()
         .putInt("tbPlace", place.intValue).putInt("tbShow", show.intValue).putBoolean("tbBig", big.value)
         .putBoolean("tbHome", home.value).putBoolean("tbSize", size.value).putBoolean("tbRemote", remote.value)
         .putBoolean("autoFull", autoFull.value).putFloat("tbX", freeX.floatValue).putFloat("tbY", freeY.floatValue)
+        .putInt("fit", fit.intValue).putFloat("zoom", zoom.floatValue)
+        .putBoolean("seekTap", seekTap.value).putBoolean("seekSwipe", seekSwipe.value).putInt("seekStep", seekStep.intValue)
         .apply()
+
+    /** The page's seeking settings, for [SeekScript]. */
+    fun seekJs() = "window.__whSeek={tap:${seekTap.value},swipe:${seekSwipe.value},step:${seekStep.intValue}}"
 }
 
 private fun vec(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
@@ -320,6 +334,7 @@ internal fun ToolSettings(
     interfaceName: String,
     onPageSize: (Float) -> Unit,
     onAutoFull: (Boolean) -> Unit,
+    onSeek: () -> Unit,
     onInterface: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -343,6 +358,17 @@ internal fun ToolSettings(
                         tools.autoFull.value = !tools.autoFull.value
                         changed()
                         onAutoFull(tools.autoFull.value)
+                    }
+                }
+                if (!tvInterface) {
+                    Section("التقديم والترجيع") {
+                        Chip("لمستين: يمين يقدّم ويسار يرجّع", tools.seekTap.value) { tools.seekTap.value = !tools.seekTap.value; changed(); onSeek() }
+                        Chip("سحب يمين ويسار", tools.seekSwipe.value) { tools.seekSwipe.value = !tools.seekSwipe.value; changed(); onSeek() }
+                    }
+                    Section("كل لمستين") {
+                        listOf(5, 10, 15, 30).forEach { n ->
+                            Chip("$n ثواني", tools.seekStep.intValue == n) { tools.seekStep.intValue = n; changed(); onSeek() }
+                        }
                     }
                 }
                 Section("مكان الأزرار") {
@@ -464,5 +490,79 @@ internal val AutoFullScript = """
           if (window.WHFull) WHFull.tap(); else full();
         } catch (x) {}
       }, true);
+    })();
+""".trimIndent()
+
+/**
+ * Installed in the page: two taps on the video's right side go forward `__whSeek.step` seconds,
+ * on its left side back (more taps, more steps); a sideways swipe on the video seeks (the whole
+ * width = 90 seconds). A small label shows how far.
+ */
+internal val SeekScript = """
+    (function(){
+      if (window.__whSk) return; window.__whSk = 1;
+      var lastT = 0, lastSide = 0, count = 0, sx = 0, sy = 0, start = 0, swiping = false, sv = null, label = null, hideT = 0;
+      function cfg(){ return window.__whSeek || {tap: true, swipe: true, step: 10}; }
+      function videoAt(t){
+        var p = t && t.closest ? t.closest('.html5-video-player, #player-container-id, ytm-player') : null;
+        var v = p ? p.querySelector('video') : (t && t.tagName === 'VIDEO' ? t : null);
+        return v && v.duration ? v : null;
+      }
+      function show(text){
+        var host = document.fullscreenElement || document.webkitFullscreenElement || document.body;
+        if (!label) {
+          label = document.createElement('div');
+          label.style.cssText = 'position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);z-index:2147483647;' +
+            'background:rgba(0,0,0,.72);color:#E8A93E;font:bold 22px sans-serif;padding:10px 20px;border-radius:24px;pointer-events:none';
+        }
+        if (label.parentNode !== host) host.appendChild(label);
+        label.textContent = text;
+        label.style.display = 'block';
+        clearTimeout(hideT);
+        hideT = setTimeout(function(){ label.style.display = 'none'; }, 900);
+      }
+      function fmt(s){ s = Math.round(s); return (s >= 0 ? '+' : '-') + Math.abs(s) + ' ث'; }
+      document.addEventListener('touchstart', function(e){
+        if (e.touches.length !== 1) { sv = null; return; }
+        var t = e.touches[0];
+        sv = videoAt(e.target);
+        sx = t.clientX; sy = t.clientY; swiping = false;
+        if (sv) start = sv.currentTime;
+      }, {capture: true, passive: true});
+      document.addEventListener('touchmove', function(e){
+        if (!sv || !cfg().swipe || e.touches.length !== 1) return;
+        var t = e.touches[0], dx = t.clientX - sx, dy = t.clientY - sy;
+        if (!swiping && Math.abs(dx) > 30 && Math.abs(dx) > Math.abs(dy) * 1.5) swiping = true;
+        if (swiping) {
+          e.preventDefault(); e.stopImmediatePropagation();
+          show(fmt(dx / innerWidth * 90));
+        }
+      }, {capture: true, passive: false});
+      document.addEventListener('touchend', function(e){
+        var v = sv; sv = null;
+        if (!v) return;
+        var t = e.changedTouches[0];
+        if (swiping) {
+          e.preventDefault(); e.stopImmediatePropagation();
+          var to = Math.max(0, Math.min(v.duration - 1, start + (t.clientX - sx) / innerWidth * 90));
+          v.currentTime = to;
+          swiping = false;
+          return;
+        }
+        if (!cfg().tap || Math.abs(t.clientX - sx) > 20 || Math.abs(t.clientY - sy) > 20) return;
+        var r = v.getBoundingClientRect();
+        var x = t.clientX - r.left, side = x > r.width * 0.6 ? 1 : (x < r.width * 0.4 ? -1 : 0);
+        var now = Date.now();
+        if (side !== 0 && side === lastSide && now - lastT < 350) {
+          e.preventDefault(); e.stopImmediatePropagation();
+          count++;
+          var step = cfg().step || 10;
+          v.currentTime = Math.max(0, Math.min(v.duration - 1, v.currentTime + side * step));
+          show(fmt(side * step * count));
+        } else {
+          count = 0;
+        }
+        lastT = now; lastSide = side;
+      }, {capture: true, passive: false});
     })();
 """.trimIndent()

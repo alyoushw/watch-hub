@@ -140,8 +140,9 @@
             android:hardwareAccelerated="true"
             android:theme="@style/Theme.WatchHub" />
         <receiver android:name=".data.ReminderReceiver" android:exported="false" />
-        <receiver android:name=".player.YouTubeBootReceiver" android:exported="true">
+        <receiver android:name=".player.YouTubeBootReceiver" android:exported="true" android:directBootAware="true">
             <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />

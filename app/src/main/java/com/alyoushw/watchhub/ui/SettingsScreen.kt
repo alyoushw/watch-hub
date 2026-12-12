@@ -1591,6 +1591,21 @@ private fun YouTubeAutoStartRows() {
             Text("فعّل الإذن")
         }
     }
+    if (boot) {
+        var wait by remember { mutableStateOf(auto.delay(context)) }
+        Text("انتظر قبل الفتح (عشان واجهة السيارة ما تغطي يوتيوب)", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "بدون", 10 to "10 ث", 20 to "20 ث", 30 to "30 ث").forEach { (n, label) ->
+                androidx.compose.material3.FilterChip(
+                    modifier = Modifier.focusFrame(), selected = wait == n,
+                    onClick = { wait = n; auto.setDelay(context, n) }, label = { Text(label) },
+                )
+            }
+        }
+        auto.log(context)?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f)) {
             Text("افتح يوتيوب على طول لما أفتح التطبيق", fontWeight = FontWeight.Medium)

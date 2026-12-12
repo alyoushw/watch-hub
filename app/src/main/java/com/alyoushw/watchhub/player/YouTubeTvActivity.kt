@@ -107,6 +107,7 @@ class YouTubeTvActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+        if (savedInstanceState == null && intent?.getBooleanExtra(YouTubeAutoStart.EXTRA_AUTO, false) == true) YouTubeAutoStart.note(this, "open")
         prefs = getSharedPreferences("youtube", Context.MODE_PRIVATE)
         sharedUrl = intent?.getStringExtra(EXTRA_URL)
         offeredVideo = sharedUrl?.let { youTubeVideo(it)?.first }
@@ -223,6 +224,10 @@ class YouTubeTvActivity : ComponentActivity() {
     private fun autoFull(view: WebView) {
         view.evaluateJavascript(AutoFullScript, null)
         view.evaluateJavascript("window.__whAuto=${tools.autoFull.value && !tvInterface}", null)
+        if (!tvInterface) {
+            view.evaluateJavascript(SeekScript, null)
+            view.evaluateJavascript(tools.seekJs(), null)
+        }
     }
 
     /** A YouTube link shared to the app, opened once the page is ready. */
@@ -613,8 +618,14 @@ private fun YouTubeScreen(
     // 0 nothing open, 1 «أبعاد الصورة», 2 the tools' settings.
     var panel by remember { mutableIntStateOf(0) }
     val backFocus = remember { FocusRequester() }
-    var fit by remember { mutableStateOf(Fits.first()) }
-    var zoom by remember { mutableFloatStateOf(1f) }
+    // The last picture choice stays for every video and every visit.
+    var fit by remember { mutableStateOf(Fits.getOrElse(tools.fit.intValue) { Fits.first() }) }
+    var zoom by remember { mutableFloatStateOf(tools.zoom.floatValue) }
+    LaunchedEffect(fit, zoom) {
+        tools.fit.intValue = Fits.indexOf(fit).coerceAtLeast(0)
+        tools.zoom.floatValue = zoom
+        tools.save()
+    }
     var widen by remember { mutableFloatStateOf(1f) }
     var note by remember { mutableStateOf<String?>(null) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -737,6 +748,7 @@ private fun YouTubeScreen(
                 ToolSettings(
                     tools = tools, tvInterface = tvInterface, pageSize = pageSize, interfaceName = interfaceName,
                     onPageSize = onPageSize, onAutoFull = onAutoFull,
+                    onSeek = { onAutoFull(tools.autoFull.value) },
                     onInterface = { note = "فتحنا ${onInterface()}" },
                     onClose = {
                         panel = 0

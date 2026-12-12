@@ -4,16 +4,36 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 
 /** Opening YouTube by itself: when the device (a car box) starts, and / or whenever the app opens. */
 object YouTubeAutoStart {
     private fun prefs(context: Context) = context.getSharedPreferences("youtube", Context.MODE_PRIVATE)
 
-    fun onBoot(context: Context) = prefs(context).getBoolean("bootYouTube", false)
-    fun setOnBoot(context: Context, on: Boolean) = prefs(context).edit().putBoolean("bootYouTube", on).apply()
+    /**
+     * The start-up choices live in storage readable before the device is unlocked, so the early
+     * start-up message ([Intent.ACTION_LOCKED_BOOT_COMPLETED]) can read them.
+     */
+    private fun early(context: Context) =
+        context.createDeviceProtectedStorageContext().getSharedPreferences("autostart", Context.MODE_PRIVATE)
+
+    fun onBoot(context: Context): Boolean {
+        val e = early(context)
+        if (e.contains("boot")) return e.getBoolean("boot", false)
+        // Chosen in an older version: kept in the regular storage.
+        return runCatching { prefs(context).getBoolean("bootYouTube", false) }.getOrDefault(false)
+    }
+
+    fun setOnBoot(context: Context, on: Boolean) = early(context).edit().putBoolean("boot", on).apply()
     fun onLaunch(context: Context) = prefs(context).getBoolean("launchYouTube", false)
     fun setOnLaunch(context: Context, on: Boolean) = prefs(context).edit().putBoolean("launchYouTube", on).apply()
+
+    /** Seconds to wait after the start-up message, so the car box's own screen does not cover YouTube. */
+    fun delay(context: Context) = early(context).getInt("delay", 0)
+    fun setDelay(context: Context, s: Int) = early(context).edit().putInt("delay", s).apply()
 
     /** Android 10 and newer let an app open a screen by itself after start-up only with «الظهور فوق التطبيقات». */
     fun needsOverlay(context: Context) = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !Settings.canDrawOverlays(context)
@@ -21,20 +41,74 @@ object YouTubeAutoStart {
     fun overlaySettings(context: Context) = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    fun open(context: Context) {
+    fun open(context: Context, auto: Boolean = false) {
         runCatching {
             context.startActivity(
-                Intent(context, YouTubeTvActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+                Intent(context, YouTubeTvActivity::class.java).putExtra(EXTRA_AUTO, auto)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
             )
         }
     }
+
+    const val EXTRA_AUTO = "auto_start"
+
+    /** The device's start, as a clock time in 10 s steps: the same for every message of one start. */
+    private fun bootId() = (System.currentTimeMillis() - SystemClock.elapsedRealtime()) / 10_000
+
+    /** Notes when [what] happened, in seconds after the device started (a new start clears the old notes). */
+    fun note(context: Context, what: String) {
+        runCatching {
+            val e = early(context)
+            val id = bootId()
+            val ed = e.edit()
+            if (Math.abs(e.getLong("bootId", 0L) - id) > 6) {
+                ed.putLong("bootId", id).remove("t_early").remove("t_boot").remove("t_open").remove("opened")
+            }
+            ed.putLong("t_$what", SystemClock.elapsedRealtime() / 1000).commit()
+        }
+    }
+
+    /** Whether YouTube was already opened by itself since this start. */
+    fun openedThisBoot(context: Context): Boolean {
+        val e = early(context)
+        return Math.abs(e.getLong("bootId", 0L) - bootId()) <= 6 && e.getBoolean("opened", false)
+    }
+
+    fun markOpened(context: Context) = early(context).edit().putBoolean("opened", true).commit()
+
+    /** «آخر تشغيل للجهاز: …» — when each start-up message came and when YouTube opened. */
+    fun log(context: Context): String? {
+        val e = early(context)
+        if (!e.contains("bootId")) return null
+        fun t(k: String) = if (e.contains(k)) "بعد ${e.getLong(k, 0)} ثانية" else "ما وصلت"
+        return "آخر تشغيل للجهاز:\n• الرسالة المبكرة: ${t("t_early")}\n• الرسالة العادية: ${t("t_boot")}\n" +
+            "• انفتح يوتيوب: ${if (e.contains("t_open")) "بعد ${e.getLong("t_open", 0)} ثانية" else "ما انفتح"}"
+    }
 }
 
-/** The device finished starting: open YouTube if chosen. */
+/** The device finished starting (the early or the regular message): open YouTube if chosen, once per start. */
 class YouTubeBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val a = intent.action ?: return
-        if (a != Intent.ACTION_BOOT_COMPLETED && a != "android.intent.action.QUICKBOOT_POWERON" && a != "com.htc.intent.action.QUICKBOOT_POWERON") return
-        if (YouTubeAutoStart.onBoot(context)) YouTubeAutoStart.open(context)
+        val what = when (intent.action) {
+            Intent.ACTION_LOCKED_BOOT_COMPLETED -> "early"
+            Intent.ACTION_BOOT_COMPLETED, "android.intent.action.QUICKBOOT_POWERON", "com.htc.intent.action.QUICKBOOT_POWERON" -> "boot"
+            else -> return
+        }
+        YouTubeAutoStart.note(context, what)
+        // Still locked (a device with a screen lock): the regular message comes after unlocking.
+        if (what == "early" && context.getSystemService(android.os.UserManager::class.java)?.isUserUnlocked == false) return
+        if (!YouTubeAutoStart.onBoot(context) || YouTubeAutoStart.openedThisBoot(context)) return
+        YouTubeAutoStart.markOpened(context)
+        val wait = YouTubeAutoStart.delay(context) * 1000L
+        val app = context.applicationContext
+        if (wait <= 0) {
+            YouTubeAutoStart.open(app, auto = true)
+            return
+        }
+        // Waiting: the app stays running for it (right after start-up there is plenty of room).
+        val done = goAsync()
+        val main = Handler(Looper.getMainLooper())
+        main.postDelayed({ runCatching { done.finish() } }, minOf(wait, 9_000L))
+        main.postDelayed({ YouTubeAutoStart.open(app, auto = true) }, wait)
     }
 }
