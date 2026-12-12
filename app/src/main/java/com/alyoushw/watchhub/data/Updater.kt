@@ -79,7 +79,6 @@ class Updater(private val context: Context) {
      * [manual] (the Settings button) shows the card again even after "لاحقاً".
      */
     suspend fun check(manual: Boolean = false): AppUpdate? = withContext(Dispatchers.IO) {
-        if (BuildConfig.IS_PREVIEW) return@withContext null
         if (manual) {
             prefs.edit().remove(KEY_DISMISSED).apply()
             _available.value = null
@@ -88,10 +87,13 @@ class Updater(private val context: Context) {
             http.newCall(
                 // The automatic check reads only the "latest" release (a silent release is skipped, so nobody
                 // gets a notice). The Settings button also sees silent releases: it takes the newest build-N.
-                Request.Builder().url(if (manual) RELEASES else LATEST).header("Accept", "application/vnd.github+json").build(),
+                // The car preview app (its own id) follows its own public channel, "auto-preview".
+                Request.Builder().url(if (BuildConfig.IS_PREVIEW) AUTO else if (manual) RELEASES else LATEST)
+                    .header("Accept", "application/vnd.github+json").build(),
             ).execute().use { res ->
                 if (!res.isSuccessful) return@use null
                 val text = res.body?.string().orEmpty()
+                if (BuildConfig.IS_PREVIEW) return@use previewUpdate(text)
                 val o = if (manual) {
                     json.parseToJsonElement(text).jsonArray.map { it.jsonObject }
                         .filter { it["draft"]?.jsonPrimitive?.let { p -> p.contentOrNull == "true" } != true &&
@@ -119,6 +121,17 @@ class Updater(private val context: Context) {
         val newer = found?.takeIf { currentBuild > 0 && it.build > currentBuild }
         _available.value = newer
         newer
+    }
+
+    /** The car preview channel: one release whose name carries the build number ("… build 1600") and whose APK is replaced. */
+    private fun previewUpdate(text: String): AppUpdate? {
+        val o = json.parseToJsonElement(text).jsonObject
+        val build = o["name"]?.jsonPrimitive?.contentOrNull?.let { Regex("build\\s*(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: return null
+        val apk = o["assets"]?.jsonArray?.map { it.jsonObject }
+            ?.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull?.endsWith(".apk") == true }
+            ?.get("browser_download_url")?.jsonPrimitive?.contentOrNull ?: return null
+        val notes = o["body"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        return AppUpdate(build, apk, notes, null)
     }
 
     /** The newest official (published) build number, as the app's own version code counts it (100 + build), or null. */
@@ -193,7 +206,6 @@ class Updater(private val context: Context) {
 
     /** Checks every few hours in the background and posts a notification for a new build. */
     fun scheduleBackgroundChecks() {
-        if (BuildConfig.IS_PREVIEW) return
         val request = PeriodicWorkRequestBuilder<UpdateWorker>(6, TimeUnit.HOURS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
@@ -232,6 +244,7 @@ class Updater(private val context: Context) {
     companion object {
         private const val NOTES = "https://raw.githubusercontent.com/alyoushw/watch-hub"
         private const val LATEST = "https://api.github.com/repos/alyoushw/watch-hub/releases/latest"
+        private const val AUTO = "https://api.github.com/repos/alyoushw/watch-hub/releases/tags/auto-preview"
         private const val RELEASES = "https://api.github.com/repos/alyoushw/watch-hub/releases?per_page=15"
         private const val KEY_DISMISSED = "dismissed"
         private const val KEY_NOTIFIED = "notified"

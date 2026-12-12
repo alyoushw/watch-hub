@@ -1557,17 +1557,15 @@ private fun YouTubeSection() {
 /** This build's number, and a button to look for a newer one now. */
 @Composable
 private fun AppVersionRow() {
-    if (com.alyoushw.watchhub.BuildConfig.IS_PREVIEW) {
-        Text("نسخة خاصة · ${com.alyoushw.watchhub.BuildConfig.VERSION_NAME}")
-        Text("هذه النسخة مستقلة عن التطبيق الرئيسي ولا تستقبل تحديثاته.", style = MaterialTheme.typography.bodySmall)
-        return
-    }
     val updater = appContainer().updater
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<String?>(null) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f)) {
-            Text("النسخة v${updater.currentVersion}", fontWeight = FontWeight.Medium)
+            Text(
+                if (com.alyoushw.watchhub.BuildConfig.IS_PREVIEW) "نسخة السيارة · بناء ${updater.currentBuild}" else "النسخة v${updater.currentVersion}",
+                fontWeight = FontWeight.Medium,
+            )
             status?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         OutlinedButton(modifier = Modifier.focusFrame(), onClick = {
