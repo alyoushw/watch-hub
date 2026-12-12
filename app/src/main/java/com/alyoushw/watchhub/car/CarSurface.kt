@@ -53,9 +53,11 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
     }
 
     private val surfaceCallback = object : SurfaceCallback {
-        override fun onSurfaceAvailable(container: SurfaceContainer) { attach(container) }
+        override fun onSurfaceAvailable(container: SurfaceContainer) { reconnect(container) }
         override fun onVisibleAreaChanged(visibleArea: Rect) { ui.visible.value = Rect(visibleArea) }
-        override fun onSurfaceDestroyed(container: SurfaceContainer) { detach() }
+        // The screen is taken away (the car's keyboard, the plain lists): the interface stays alive behind it, with its
+        // pages (a half-filled sign-in page keeps what was typed), and is shown again when the screen comes back.
+        override fun onSurfaceDestroyed(container: SurfaceContainer) { park() }
         override fun onClick(x: Float, y: Float) { tap(x, y) }
         override fun onScroll(distanceX: Float, distanceY: Float) { drag(distanceX, distanceY) }
         override fun onFling(velocityX: Float, velocityY: Float) { ui.fling?.invoke(velocityX, velocityY) }
@@ -73,6 +75,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
             override fun onStart(owner: LifecycleOwner) {
                 carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
             }
+            override fun onStop(owner: LifecycleOwner) { park() }
         })
     }
 
@@ -89,6 +92,24 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         kb = k
         screenManager.push(k)
         CarSearch.open(carContext, hint, done)
+    }
+
+    /** The size the interface was made for: the same screen back is drawn on again, a new size makes it anew. */
+    private var shape: Triple<Int, Int, Int>? = null
+
+    private fun reconnect(c: SurfaceContainer) {
+        val surface = c.surface ?: return
+        val vd = display
+        if (vd != null && presentation != null && shape == Triple(c.width, c.height, c.dpi)) {
+            if (runCatching { vd.surface = surface }.isSuccess) return
+        }
+        attach(c)
+    }
+
+    /** No screen for now: the interface keeps running, drawing nowhere. */
+    private fun park() {
+        finishDrag()
+        runCatching { display?.surface = null }
     }
 
     private fun attach(c: SurfaceContainer) {
@@ -109,7 +130,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
             pres.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             pres.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
             pres.show()
-            display = vd; presentation = pres; owner = o
+            display = vd; presentation = pres; owner = o; shape = Triple(c.width, c.height, c.dpi)
         } catch (e: Exception) {
             runCatching { presentation?.dismiss() }; runCatching { display?.release() }
             display = null; presentation = null
@@ -120,7 +141,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         runCatching { presentation?.dismiss() }
         runCatching { display?.release() }
         owner?.stop()
-        display = null; presentation = null; owner = null
+        display = null; presentation = null; owner = null; shape = null
     }
 
     // --- Touches from the car ---
