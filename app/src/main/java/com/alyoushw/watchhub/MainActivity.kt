@@ -15,6 +15,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleLink(intent)
+        // «افتح يوتيوب على طول»: opening the app from its icon goes straight to YouTube.
+        if (savedInstanceState == null && intent?.action == android.content.Intent.ACTION_MAIN &&
+            com.alyoushw.watchhub.player.YouTubeAutoStart.onLaunch(this)) {
+            com.alyoushw.watchhub.player.YouTubeAutoStart.open(this)
+        }
         // Safety net: if this version closed while starting the new interface, it opens the previous interface instead (and shows
         // why it closed), so the app is never locked out. The next version tries the new interface again.
         val safety = getSharedPreferences("ui_safety", MODE_PRIVATE)

@@ -161,6 +161,7 @@ class YouTubeTvActivity : ComponentActivity() {
 
                 // Google's own sign-in page opens here (e-mail and password), as in the car version.
             }
+            addJavascriptInterface(FullTap(), "WHFull")
             isFocusable = true
             isFocusableInTouchMode = true
             // The TV interface follows only a remote: on a touch screen, swipes move like the arrows.
@@ -409,6 +410,31 @@ class YouTubeTvActivity : ComponentActivity() {
             return
         }
         w.evaluateJavascript("($StepScript)($next)", null)
+    }
+
+    /** The page asks for one tap (YouTube goes full screen only after a tap): tapped here, held back from YouTube. */
+    private inner class FullTap {
+        private var last = 0L
+
+        @android.webkit.JavascriptInterface
+        fun tap() {
+            runOnUiThread {
+                val w = web ?: return@runOnUiThread
+                val now = android.os.SystemClock.uptimeMillis()
+                if (!tools.autoFull.value || tvInterface || now - last < 3_000 || w.width == 0) return@runOnUiThread
+                last = now
+                val x = w.width / 2f
+                val y = w.height / 3f
+                val down = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
+                w.dispatchTouchEvent(down)
+                down.recycle()
+                w.postDelayed({
+                    val up = android.view.MotionEvent.obtain(now, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_UP, x, y, 0)
+                    w.dispatchTouchEvent(up)
+                    up.recycle()
+                }, 40)
+            }
+        }
     }
 
     /** Play / pause the video on the page (null = switch). */

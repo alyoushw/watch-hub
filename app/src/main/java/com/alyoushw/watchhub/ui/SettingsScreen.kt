@@ -1554,6 +1554,49 @@ private fun YouTubeSection() {
             Text("إظهار تبويب «اشتراكاتي»", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
             androidx.compose.material3.Switch(checked = subs, onCheckedChange = settings::setSubscriptionsTab, modifier = Modifier.focusFrame())
         }
+        YouTubeAutoStartRows()
+    }
+}
+
+/** Opening YouTube by itself (car boxes like Carlinkit): at start-up, and whenever the app opens. */
+@Composable
+private fun YouTubeAutoStartRows() {
+    val context = LocalContext.current
+    val auto = com.alyoushw.watchhub.player.YouTubeAutoStart
+    var boot by remember { mutableStateOf(auto.onBoot(context)) }
+    var launch by remember { mutableStateOf(auto.onLaunch(context)) }
+    // Checked again when coming back from Android's settings.
+    var needsOverlay by remember { mutableStateOf(auto.needsOverlay(context)) }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(owner) {
+        val o = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) needsOverlay = auto.needsOverlay(context) }
+        owner.lifecycle.addObserver(o)
+        onDispose { owner.lifecycle.removeObserver(o) }
+    }
+    HorizontalDivider()
+    Text("التشغيل التلقائي (للسيارة)", fontWeight = FontWeight.Bold)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("افتح يوتيوب أول ما يشتغل الجهاز", fontWeight = FontWeight.Medium)
+            Text("أول ما تشغّل السيارة ويشتغل الجهاز (مثل Carlinkit)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(checked = boot, onCheckedChange = { boot = it; auto.setOnBoot(context, it) }, modifier = Modifier.focusFrame())
+    }
+    if (boot && needsOverlay) {
+        Text(
+            "عشان يقدر يفتح بنفسه، فعّل لـ Watch Hub إذن «الظهور فوق التطبيقات».",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(modifier = Modifier.focusFrame(), onClick = { runCatching { context.startActivity(auto.overlaySettings(context)) } }) {
+            Text("فعّل الإذن")
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("افتح يوتيوب على طول لما أفتح التطبيق", fontWeight = FontWeight.Medium)
+            Text("بدون ما تروح لتبويب يوتيوب، والرجوع يوديك للتطبيق", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(checked = launch, onCheckedChange = { launch = it; auto.setOnLaunch(context, it) }, modifier = Modifier.focusFrame())
     }
 }
 

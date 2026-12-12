@@ -431,11 +431,25 @@ private fun SwitchRow(title: String, sub: String, on: Boolean, modifier: Modifie
 /**
  * Installed in the page: when a video starts on a watch page and `window.__whAuto` is on, its
  * player goes full screen once per video (leaving full screen keeps it out for that video).
+ * YouTube allows full screen only right after a tap, so the app taps the page once (`WHFull.tap`)
+ * and the tap, held back from YouTube, asks for full screen.
  */
 internal val AutoFullScript = """
     (function(){
       if (window.__whFs) return; window.__whFs = 1;
-      var done = '';
+      var done = '', want = null;
+      function full(){
+        var p = want; want = null;
+        if (!p || document.fullscreenElement || document.webkitFullscreenElement) return;
+        try {
+          var r = p.requestFullscreen ? p.requestFullscreen() : (p.webkitRequestFullscreen && p.webkitRequestFullscreen());
+          if (r && r.catch) r.catch(function(){});
+        } catch (x) {}
+      }
+      function hold(e){ if (want) { e.preventDefault(); e.stopImmediatePropagation(); } }
+      document.addEventListener('touchstart', hold, {capture: true, passive: false});
+      document.addEventListener('touchend', function(e){ if (want) { hold(e); full(); } }, {capture: true, passive: false});
+      document.addEventListener('click', function(e){ if (want) { hold(e); full(); } }, true);
       document.addEventListener('playing', function(e){
         try {
           var v = e.target;
@@ -445,11 +459,9 @@ internal val AutoFullScript = """
           var id = location.search;
           if (id === done) return;
           done = id;
-          var p = v.closest('.html5-video-player') || v.closest('#player-container-id') || v.parentElement || v;
-          var r = p.requestFullscreen ? p.requestFullscreen() : (p.webkitRequestFullscreen && p.webkitRequestFullscreen());
-          if (r && r.catch) r.catch(function(){
-            try { var b = document.querySelector('.fullscreen-icon, .ytp-fullscreen-button'); if (b) b.click(); } catch (x) {}
-          });
+          want = v.closest('.html5-video-player') || v.closest('#player-container-id') || v.parentElement || v;
+          setTimeout(function(){ want = null; }, 3000);
+          if (window.WHFull) WHFull.tap(); else full();
         } catch (x) {}
       }, true);
     })();
