@@ -1222,10 +1222,6 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                                 view.evaluateJavascript(CarTypeJs, null)
                             }
                             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { view.evaluateJavascript(CarTypeJs, null) }
-                            override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
-                                if (request.isForMainFrame && request.url.host == "accounts.google.com" && !tv) { signIn = true; return true }
-                                return false
-                            }
                         }
                         // The car screen has no keyboard of its own for a web page: a tapped text box opens the car's / phone's.
                         var lastAsk = 0L
