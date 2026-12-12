@@ -69,8 +69,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.alyoushw.watchhub.ui.Gold
+import com.alyoushw.watchhub.ui.focusFrame
 import com.alyoushw.watchhub.ui.WatchHubTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -86,6 +88,8 @@ class YouTubeTvActivity : ComponentActivity() {
     private var fullscreenDone: WebChromeClient.CustomViewCallback? = null
     private val ui: MutableIntState = mutableIntStateOf(0)
     private val signInBlocked = mutableStateOf(false)
+    /** Google's sign-in page is open: a spare «سجّل بالرمز» shows under it, in case Google refuses the app. */
+    private val onGooglePage = mutableStateOf(false)
     private lateinit var prefs: android.content.SharedPreferences
     private var railToggle: (() -> Unit)? = null
     private var railOpen: () -> Boolean = { false }
@@ -103,7 +107,10 @@ class YouTubeTvActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+        if (savedInstanceState == null && intent?.getBooleanExtra(YouTubeAutoStart.EXTRA_AUTO, false) == true) YouTubeAutoStart.note(this, "open")
         prefs = getSharedPreferences("youtube", Context.MODE_PRIVATE)
+        sharedUrl = intent?.getStringExtra(EXTRA_URL)
+        offeredVideo = sharedUrl?.let { youTubeVideo(it)?.first }
         // Phones open YouTube's own mobile look (like the app); TVs its TV look. Still switchable.
         val tv = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) ||
             !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
@@ -140,24 +147,33 @@ class YouTubeTvActivity : ComponentActivity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     view.evaluateJavascript(PictureScript, null)
+                    autoFull(view)
+                    onGooglePage.value = url?.let { android.net.Uri.parse(it).host } == "accounts.google.com"
+                }
+                override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    onGooglePage.value = url?.let { android.net.Uri.parse(it).host } == "accounts.google.com"
                 }
 
-                // Google does not allow signing in inside apps on YouTube's site: offer the TV
-                // interface instead, which signs in by scanning a code with the phone.
-                override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
-                    if (request.isForMainFrame && request.url.host == "accounts.google.com" && !tvInterface) {
-                        signInBlocked.value = true
-                        return true
-                    }
-                    return false
+                // YouTube moves between videos without loading a page: each new video can go to the screen.
+                override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                    offerScreen(url)
+                    autoFull(view)
                 }
+
+                // Google's own sign-in page opens here (e-mail and password), as in the car version.
             }
+            addJavascriptInterface(FullTap(), "WHFull")
+            addJavascriptInterface(VoiceBridge(), "WHVoice")
+            addJavascriptInterface(TapBridge(), "WHTap")
             isFocusable = true
             isFocusableInTouchMode = true
+            // The TV interface follows only a remote: on a touch screen, swipes move like the arrows.
+            setOnTouchListener(TvSwipe(resources.displayMetrics.density * 70f, { tvInterface }) { sendKey(it) })
         }
         web = view
         frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         load(view)
+        startWheelKeys()
 
         setContent {
             WatchHubTheme(forceDark = true) {
@@ -167,6 +183,8 @@ class YouTubeTvActivity : ComponentActivity() {
                     tvInterface = tvInterface,
                     interfaceName = Interfaces[ui.intValue].name,
                     signInBlocked = signInBlocked.value,
+                    googlePage = onGooglePage.value && !tvInterface,
+                    onCodeSignIn = { signInBlocked.value = true },
                     onUseTv = {
                         signInBlocked.value = false
                         switchTo(1)
@@ -186,6 +204,19 @@ class YouTubeTvActivity : ComponentActivity() {
                         switchTo((ui.intValue + 1) % Interfaces.size)
                         Interfaces[ui.intValue].name
                     },
+                    tools = tools,
+                    touches = touches,
+                    onAutoFull = { web?.let { autoFull(it) } },
+                    onVoice = ::startVoice,
+                    controlsAt = controlsAt.longValue,
+                    videoPaused = videoPaused.value,
+                    onPrevious = { videoStep(false) },
+                    onNext = { videoStep(true) },
+                    onPlayPause = {
+                        playPause(null)
+                        videoPaused.value = !videoPaused.value
+                    },
+                    onControlsUsed = { controlsAt.longValue = System.currentTimeMillis() },
                     bind = { toggle, isOpen, close ->
                         railToggle = toggle
                         railOpen = isOpen
@@ -196,6 +227,85 @@ class YouTubeTvActivity : ComponentActivity() {
         }
         view.requestFocus()
     }
+
+    /** The floating tools' settings, and the last touch on the page (it brings hidden tools back). */
+    private val tools by lazy { ToolPrefs(prefs) }
+    private val touches = androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis())
+
+    /** Full screen on play (phone and regular looks), when chosen in the tools' settings. */
+    private fun autoFull(view: WebView) {
+        view.evaluateJavascript(AutoFullScript, null)
+        view.evaluateJavascript("window.__whAuto=${tools.autoFull.value && !tvInterface}", null)
+        if (!tvInterface) {
+            view.evaluateJavascript(VoiceScript, null)
+            view.evaluateJavascript(SeekScript, null)
+            view.evaluateJavascript(tools.seekJs(), null)
+        }
+    }
+
+    /** Voice search: Android's voice typing (YouTube's own microphone cannot listen in the app). */
+    private val voiceAsk = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
+        val text = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+        if (r.resultCode == RESULT_OK && !text.isNullOrEmpty()) searchFor(text)
+    }
+
+    fun startVoice() {
+        val ask = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "قل اللي تبي تدوّر عليه في يوتيوب")
+        val ok = runCatching { voiceAsk.launch(ask) }.isSuccess
+        if (!ok) {
+            android.widget.Toast.makeText(
+                this, "ما فيه خدمة تحويل الصوت لكتابة في هذا الجهاز: ثبّت تطبيق Google أو «الكتابة بالصوت من Google».",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    /** Opens YouTube's results for [text] in the current look. */
+    private fun searchFor(text: String) {
+        val w = web ?: return
+        val q = android.net.Uri.encode(text)
+        if (tvInterface) {
+            w.loadUrl("https://www.youtube.com/tv#/search?q=$q")
+            return
+        }
+        val host = w.url?.let { android.net.Uri.parse(it).host }?.takeIf { it.endsWith("youtube.com") }
+            ?: android.net.Uri.parse(Interfaces[ui.intValue].url).host ?: "m.youtube.com"
+        w.loadUrl("https://$host/results?search_query=$q")
+    }
+
+    /** One tap on the video in full screen: the app's own play / pause, next and previous show. */
+    private val controlsAt = androidx.compose.runtime.mutableLongStateOf(0L)
+    private val videoPaused = androidx.compose.runtime.mutableStateOf(false)
+
+    private inner class TapBridge {
+        @android.webkit.JavascriptInterface
+        fun tap(paused: Boolean) {
+            runOnUiThread {
+                videoPaused.value = paused
+                controlsAt.longValue = System.currentTimeMillis()
+            }
+        }
+    }
+
+    private inner class VoiceBridge {
+        private var last = 0L
+
+        @android.webkit.JavascriptInterface
+        fun listen() {
+            runOnUiThread {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - last < 1_500) return@runOnUiThread
+                last = now
+                startVoice()
+            }
+        }
+    }
+
+    /** A YouTube link shared to the app, opened once the page is ready. */
+    private var sharedUrl: String? = null
 
     /** Page size for the regular and phone interfaces (1 = Android's normal size). */
     private val pageFactor = androidx.compose.runtime.mutableFloatStateOf(0.75f)
@@ -220,7 +330,11 @@ class YouTubeTvActivity : ComponentActivity() {
             view.setInitialScale(Math.round(resources.displayMetrics.density * 100 * pageFactor.value))
         }
         val here = view.url
-        if (keepPage && here != null && here.startsWith("http")) view.loadUrl(here) else view.loadUrl(i.url)
+        // A video shared to the app («افتح في Watch Hub») opens first, in the current look.
+        val shared = sharedUrl?.let { youTubeWatchUrl(it, ui.intValue) }
+        sharedUrl = null
+        if (shared != null) view.loadUrl(shared)
+        else if (keepPage && here != null && here.startsWith("http")) view.loadUrl(here) else view.loadUrl(i.url)
     }
 
     private fun leaveFullscreen() {
@@ -256,6 +370,12 @@ class YouTubeTvActivity : ComponentActivity() {
         }
     }
 
+    /** Any touch anywhere (page, YouTube's full screen, the tools) brings hidden tools back. */
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) touches.longValue = System.currentTimeMillis()
+        return super.dispatchTouchEvent(ev)
+    }
+
     // This Activity override must delegate unhandled keys to its superclass. AndroidX core
     // marks that implementation restricted, although delegating from an override is required.
     @SuppressLint("RestrictedApi")
@@ -263,6 +383,20 @@ class YouTubeTvActivity : ComponentActivity() {
         if (web == null) return super.dispatchKeyEvent(event)
         when (event.keyCode) {
             // Picture tools: Menu (or the info / settings / red button) opens the rail.
+            // The steering wheel's (or a keyboard's) next / previous / play-pause.
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_MEDIA_NEXT -> videoStep(true)
+                        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> videoStep(false)
+                        KeyEvent.KEYCODE_MEDIA_PLAY -> playPause(true)
+                        KeyEvent.KEYCODE_MEDIA_PAUSE -> playPause(false)
+                        else -> playPause(null)
+                    }
+                }
+                return true
+            }
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_PROG_RED, KeyEvent.KEYCODE_GUIDE -> {
                 if (event.action == KeyEvent.ACTION_DOWN) railToggle?.invoke()
                 return true
@@ -297,9 +431,107 @@ class YouTubeTvActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         web?.onResume()
+        // The video went to the screen: it does not play here too.
+        if (ScreenShareActivity.sent) {
+            ScreenShareActivity.sent = false
+            web?.evaluateJavascript("document.querySelectorAll('video').forEach(function(v){v.pause()})", null)
+        }
+    }
+
+    private var offeredVideo: String? = null
+
+    /** While the phone is shown on a Watch Hub screen, a video opened here asks once whether to play it there. */
+    private fun offerScreen(url: String?) {
+        if (url == null || isFinishing) return
+        if (com.alyoushw.watchhub.mirror.ScreenTarget.watchHub() == null || com.alyoushw.watchhub.mirror.MirrorPrefs.isTvDevice(this)) return
+        if (com.alyoushw.watchhub.mirror.MirrorPrefs.playChoice(this) == "phone") return
+        val id = youTubeVideo(url)?.first ?: return
+        if (id == offeredVideo) return
+        offeredVideo = id
+        runCatching { startActivity(Intent(this, ScreenShareActivity::class.java).putExtra(EXTRA_URL, url).putExtra("in_app", true)) }
+    }
+
+    /**
+     * The car's steering wheel sends next / previous to the app that holds a media session, not
+     * always to the screen in front: this page holds one while it is open.
+     */
+    private var wheel: android.media.session.MediaSession? = null
+
+    private fun startWheelKeys() {
+        runCatching {
+            val s = android.media.session.MediaSession(this, "WatchHubYouTube")
+            s.setCallback(object : android.media.session.MediaSession.Callback() {
+                override fun onSkipToNext() = videoStep(true)
+                override fun onSkipToPrevious() = videoStep(false)
+                override fun onPlay() = playPause(true)
+                override fun onPause() = playPause(false)
+                override fun onStop() = playPause(false)
+            })
+            val p = android.media.session.PlaybackState.ACTION_PLAY or android.media.session.PlaybackState.ACTION_PAUSE or
+                android.media.session.PlaybackState.ACTION_PLAY_PAUSE or android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT or
+                android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS or android.media.session.PlaybackState.ACTION_STOP
+            s.setPlaybackState(
+                android.media.session.PlaybackState.Builder().setActions(p)
+                    .setState(android.media.session.PlaybackState.STATE_PLAYING, 0L, 1f).build(),
+            )
+            s.isActive = true
+            wheel = s
+        }
+    }
+
+    /** Next / previous video: YouTube's own buttons, else the first suggested video / going back. */
+    private fun videoStep(next: Boolean) {
+        val w = web ?: return
+        if (tvInterface) {
+            val code = if (next) KeyEvent.KEYCODE_MEDIA_NEXT else KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            return
+        }
+        w.evaluateJavascript("($StepScript)($next)", null)
+    }
+
+    /** The page asks for one tap (YouTube goes full screen only after a tap): tapped here, held back from YouTube. */
+    private inner class FullTap {
+        private var last = 0L
+
+        @android.webkit.JavascriptInterface
+        fun tap() {
+            runOnUiThread {
+                val w = web ?: return@runOnUiThread
+                val now = android.os.SystemClock.uptimeMillis()
+                if (!tools.autoFull.value || tvInterface || now - last < 3_000 || w.width == 0) return@runOnUiThread
+                last = now
+                val x = w.width / 2f
+                val y = w.height / 3f
+                val down = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
+                w.dispatchTouchEvent(down)
+                down.recycle()
+                w.postDelayed({
+                    val up = android.view.MotionEvent.obtain(now, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_UP, x, y, 0)
+                    w.dispatchTouchEvent(up)
+                    up.recycle()
+                }, 40)
+            }
+        }
+    }
+
+    /** Play / pause the video on the page (null = switch). */
+    private fun playPause(play: Boolean?) {
+        val w = web ?: return
+        if (tvInterface) {
+            val code = when (play) { true -> KeyEvent.KEYCODE_MEDIA_PLAY; false -> KeyEvent.KEYCODE_MEDIA_PAUSE; null -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE }
+            w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            return
+        }
+        val js = when (play) { true -> "v.play()"; false -> "v.pause()"; null -> "v.paused ? v.play() : v.pause()" }
+        w.evaluateJavascript("(function(){var v=document.querySelector('video');if(v){$js}})()", null)
     }
 
     override fun onDestroy() {
+        runCatching { wheel?.release() }
+        wheel = null
         web?.apply {
             loadUrl("about:blank")
             destroy()
@@ -312,6 +544,48 @@ class YouTubeTvActivity : ComponentActivity() {
 
     companion object {
         fun start(context: Context) = context.startActivity(Intent(context, YouTubeTvActivity::class.java))
+
+        private const val EXTRA_URL = "url"
+
+        /**
+         * Opens a YouTube video (any YouTube link) in the app's YouTube page. While the phone is shown on a Watch Hub
+         * screen, it asks first whether to play it there (see [ScreenShareActivity]).
+         */
+        fun open(context: Context, url: String) {
+            if (com.alyoushw.watchhub.mirror.ScreenTarget.watchHub() != null && youTubeVideo(url) != null &&
+                !com.alyoushw.watchhub.mirror.MirrorPrefs.isTvDevice(context) &&
+                com.alyoushw.watchhub.mirror.MirrorPrefs.playChoice(context) != "phone") {
+                context.startActivity(Intent(context, ScreenShareActivity::class.java).putExtra(EXTRA_URL, url).putExtra("local", true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            }
+            openHere(context, url)
+        }
+
+        /** Opens it here, never asking. */
+        fun openHere(context: Context, url: String) = context.startActivity(
+            Intent(context, YouTubeTvActivity::class.java).putExtra(EXTRA_URL, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+
+        /** `(next) => …`: the next / previous video on YouTube's regular and phone pages. */
+        internal val StepScript = """
+            function(next){
+              function tap(sel){ var b = document.querySelector(sel); if (b && b.getClientRects().length) { b.click(); return true; } return false; }
+              var v = document.querySelector('video');
+              if (next) {
+                if (tap('.ytp-next-button:not([aria-disabled="true"])')) return;
+                if (tap('button[aria-label*="Next" i], button[aria-label*="التالي"]')) return;
+                if (location.pathname.indexOf('/watch') !== 0) return;
+                var a = document.querySelector('ytm-video-with-context-renderer a[href*="/watch"], ytm-compact-video-renderer a[href*="/watch"], ytd-compact-video-renderer a[href*="/watch"], #related a[href*="/watch"]');
+                if (a) a.click();
+              } else {
+                if (v && v.currentTime > 5) { v.currentTime = 0; return; }
+                if (tap('.ytp-prev-button:not([aria-disabled="true"])')) return;
+                if (tap('button[aria-label*="Previous" i], button[aria-label*="السابق"]')) return;
+                history.back();
+              }
+            }
+        """.trimIndent()
 
         /** YouTube's interfaces, as (name, browser id, address): the regular site first. */
         private val Interfaces = listOf(
@@ -341,26 +615,49 @@ class YouTubeTvActivity : ComponentActivity() {
             (function(){
               if (window.__wh) { window.__wh.apply(); return; }
               var s = {mode:'orig', ratio:0, zoom:1, widen:1};
+              // One style sheet rule (!important), not the video's own style: YouTube's phone page keeps
+              // resetting that, and the picture jumped between its size and ours. The video is sized and
+              // placed inside the player (as YouTube does itself), not scaled over it: a scaled video
+              // stopped YouTube's swipe up for suggested videos.
               function apply(){
-                var vs = document.querySelectorAll('video');
+                var vs = document.querySelectorAll('video'), v = null, best = 0;
                 for (var i = 0; i < vs.length; i++) {
-                  var v = vs[i], cw = v.clientWidth, ch = v.clientHeight;
-                  if (!cw || !ch) continue;
+                  var a = vs[i].clientWidth * vs[i].clientHeight;
+                  if (a > best) { best = a; v = vs[i]; }
+                }
+                for (var j = 0; j < vs.length; j++) if (vs[j] !== v && vs[j].hasAttribute('data-whfit')) vs[j].removeAttribute('data-whfit');
+                var css = '';
+                if (v && v.videoWidth && v.videoHeight) {
                   var box = v.closest('.html5-video-player') || v.parentElement || document.body;
                   var W = box.clientWidth || innerWidth, H = box.clientHeight || innerHeight;
-                  var vw = v.videoWidth || cw, vh = v.videoHeight || ch;
-                  // What YouTube shows now: the video fitted inside its element.
-                  var f = Math.min(cw / vw, ch / vh), pw = vw * f, ph = vh * f, sx = 1, sy = 1;
+                  var vw = v.videoWidth, vh = v.videoHeight;
+                  // YouTube's own picture: the video fitted inside the player.
+                  var f = Math.min(W / vw, H / vh), pw = vw * f, ph = vh * f, sx = 1, sy = 1;
                   if (s.mode === 'cover') { sx = sy = Math.max(W / pw, H / ph); }
                   else if (s.mode === 'stretch') { sx = W / pw; sy = H / ph; }
                   else if (s.mode === 'ratio' && s.ratio > 0) { var h = Math.min(H, W / s.ratio); sx = h * s.ratio / pw; sy = h / ph; }
                   sx *= s.zoom * s.widen; sy *= s.zoom;
-                  var t = (Math.abs(sx - 1) < 0.001 && Math.abs(sy - 1) < 0.001) ? '' : 'scale(' + sx + ',' + sy + ')';
-                  if (v.style.transform !== t) { v.style.transformOrigin = 'center center'; v.style.transform = t; }
+                  if (isFinite(sx) && isFinite(sy) && (Math.abs(sx - 1) > 0.002 || Math.abs(sy - 1) > 0.002)) {
+                    var tw = pw * sx, th = ph * sy;
+                    var par = v.offsetParent || box, br = box.getBoundingClientRect(), pr = par.getBoundingClientRect();
+                    var r1 = function(x){ return Math.round(x * 10) / 10; };
+                    var left = r1(br.left - pr.left + (W - tw) / 2), top = r1(br.top - pr.top + (H - th) / 2);
+                    if (!v.hasAttribute('data-whfit')) v.setAttribute('data-whfit', '');
+                    css = 'video[data-whfit]{position:absolute !important;object-fit:fill !important;transform:none !important;' +
+                      'width:' + r1(tw) + 'px !important;height:' + r1(th) + 'px !important;left:' + left + 'px !important;top:' + top + 'px !important}';
+                  }
                 }
+                var st = document.getElementById('__whfit');
+                if (!st) {
+                  if (!css) return;
+                  st = document.createElement('style');
+                  st.id = '__whfit';
+                  (document.head || document.documentElement).appendChild(st);
+                }
+                if (st.textContent !== css) st.textContent = css;
               }
               window.__wh = { set: function(o){ for (var k in o) s[k] = o[k]; apply(); }, apply: apply };
-              setInterval(apply, 700);
+              setInterval(apply, 1500);
             })();
         """.trimIndent()
     }
@@ -370,12 +667,12 @@ class YouTubeTvActivity : ComponentActivity() {
 private data class Fit(val label: String, val mode: String, val ratio: Float = 0f)
 
 private val Fits = listOf(
-    Fit("الأصل", "orig"),
+    Fit("ملائمة", "orig"),
     Fit("ملء الشاشة", "cover"),
     Fit("تمديد", "stretch"),
-    Fit("21:9", "ratio", 21f / 9f),
     Fit("16:9", "ratio", 16f / 9f),
     Fit("4:3", "ratio", 4f / 3f),
+    Fit("21:9", "ratio", 21f / 9f),
 )
 
 @Composable
@@ -385,6 +682,8 @@ private fun YouTubeScreen(
     tvInterface: Boolean,
     interfaceName: String,
     signInBlocked: Boolean,
+    googlePage: Boolean,
+    onCodeSignIn: () -> Unit,
     onUseTv: () -> Unit,
     onDismissSignIn: () -> Unit,
     pageSize: Float,
@@ -393,20 +692,48 @@ private fun YouTubeScreen(
     onKey: (Int) -> Unit,
     onHome: () -> Unit,
     onInterface: () -> String,
+    tools: ToolPrefs,
+    touches: androidx.compose.runtime.MutableLongState,
+    onAutoFull: (Boolean) -> Unit,
+    onVoice: () -> Unit,
+    controlsAt: Long,
+    videoPaused: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onPlayPause: () -> Unit,
+    onControlsUsed: () -> Unit,
     bind: (toggle: () -> Unit, isOpen: () -> Boolean, close: () -> Unit) -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
-    var fit by remember { mutableStateOf(Fits.first()) }
-    var zoom by remember { mutableFloatStateOf(1f) }
+    // 0 nothing open, 1 «أبعاد الصورة», 2 the tools' settings.
+    var panel by remember { mutableIntStateOf(0) }
+    val backFocus = remember { FocusRequester() }
+    // The last picture choice stays for every video and every visit.
+    var fit by remember { mutableStateOf(Fits.getOrElse(tools.fit.intValue) { Fits.first() }) }
+    var zoom by remember { mutableFloatStateOf(tools.zoom.floatValue) }
+    LaunchedEffect(fit, zoom) {
+        tools.fit.intValue = Fits.indexOf(fit).coerceAtLeast(0)
+        tools.zoom.floatValue = zoom
+        tools.save()
+    }
     var widen by remember { mutableFloatStateOf(1f) }
-    var touchedAt by remember { mutableLongStateOf(0L) }
     var note by remember { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var screen by remember { mutableStateOf(IntSize.Zero) }
-    val firstFocus = remember { FocusRequester() }
     // The on-screen remote for the TV interface: shown on touch screens (cars, phones), not on TVs.
     val context = androidx.compose.ui.platform.LocalContext.current
     var remote by remember { mutableStateOf(!context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)) }
-    bind({ open = !open; touchedAt = System.currentTimeMillis() }, { open }, { open = false })
+    // The remote's Menu key: hidden tools come back first (with the focus on «رجوع»), then the picture panel.
+    bind({
+        val hidden = tools.show.intValue == 2 && System.currentTimeMillis() - touches.longValue > 4_000
+        when {
+            panel != 0 -> panel = 0
+            hidden -> {
+                touches.longValue = System.currentTimeMillis()
+                scope.launch { delay(150); runCatching { backFocus.requestFocus() } }
+            }
+            else -> panel = 1
+        }
+    }, { panel != 0 }, { panel = 0 })
 
     // TV interface: a 16:9 frame (it is drawn for 16:9), scaled by the tools. Other interfaces:
     // the whole screen, and the tools scale only the video inside YouTube's player.
@@ -453,15 +780,6 @@ private fun YouTubeScreen(
         }
     }
 
-    // The rail hides by itself after a few seconds untouched.
-    LaunchedEffect(open, touchedAt) {
-        if (open) {
-            runCatching { firstFocus.requestFocus() }
-            delay(6_000)
-            open = false
-            web.requestFocus()
-        }
-    }
     LaunchedEffect(note) {
         if (note != null) {
             delay(2_500)
@@ -469,81 +787,79 @@ private fun YouTubeScreen(
         }
     }
     val changed = fit != Fits.first() || zoom != 1f || widen != 1f
-    fun touched() {
-        touchedAt = System.currentTimeMillis()
-    }
 
     // Laid out left to right: the tools sit on the left whatever the language.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(factory = { frame }, modifier = Modifier.fillMaxSize().onSizeChanged { screen = it })
 
-            // Always on the left edge: back, home and the picture tools (screens without buttons).
-            if (!open) {
-                Column(
-                    Modifier.align(Alignment.CenterStart).padding(start = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    EdgeButton("→", "رجوع", onClick = onBack)
-                    EdgeButton("⌂", "الرئيسية", onClick = onHome)
-                    EdgeButton("⛶", "حجم الصورة", highlight = changed) {
-                        open = true
-                        touched()
-                    }
-                    if (tvInterface) EdgeButton("✥", "ريموت على الشاشة", highlight = remote) { remote = !remote }
-                }
+            if (tvInterface && remote && panel == 0) {
+                val p = tools.place.intValue
+                ScreenRemote(
+                    onKey,
+                    Modifier.align(if (p == 3) Alignment.BottomEnd else Alignment.BottomStart)
+                        .padding(start = if (p == 0) 72.dp else 12.dp, end = 12.dp, bottom = 12.dp),
+                )
             }
 
-            if (tvInterface && remote && !open) {
-                ScreenRemote(onKey, Modifier.align(Alignment.BottomStart).padding(start = 56.dp, bottom = 12.dp))
+            if (panel == 0 && !tvInterface) {
+                CenterControls(controlsAt, videoPaused, onPrevious, onPlayPause, onNext, onControlsUsed)
             }
 
-            AnimatedVisibility(
-                open,
-                enter = slideInHorizontally { -it } + fadeIn(),
-                exit = slideOutHorizontally { -it } + fadeOut(),
-                modifier = Modifier.align(Alignment.CenterStart),
-            ) {
-                Column(
-                    Modifier
-                        .fillMaxHeight()
-                        .width(136.dp)
-                        .background(Color(0xE6141210))
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        listOf(fit.label, if (zoom != 1f) "${Math.round(zoom * 100)}%" else null, if (widen != 1f) "عرض ${Math.round(widen * 100)}%" else null)
-                            .filterNotNull().joinToString(" · "),
-                        color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    RailButton("↺ الأصل", selected = !changed, modifier = Modifier.focusRequester(firstFocus)) {
+            // The floating tools (placed, shown and sized as chosen in their settings).
+            if (panel == 0) {
+                ToolBar(
+                    tools = tools, touches = touches, screen = screen, tvInterface = tvInterface,
+                    sizeChanged = changed, remoteOn = remote, backFocus = backFocus,
+                    onBack = onBack, onHome = onHome,
+                    onSize = { panel = 1 },
+                    onRemote = { remote = !remote },
+                    onSettings = { panel = 2 },
+                    onVoice = onVoice,
+                )
+            }
+
+            if (panel == 1) {
+                FitPanel(
+                    fits = Fits.mapIndexed { i, f -> f.label to i },
+                    selected = Fits.indexOf(fit).coerceAtLeast(0),
+                    zoom = zoom,
+                    onPick = { fit = Fits[it] },
+                    onZoom = { zoom = it.round() },
+                    onReset = {
                         fit = Fits.first()
                         zoom = 1f
                         widen = 1f
-                        touched()
-                    }
-                    Fits.drop(1).forEach { f ->
-                        RailButton(f.label, selected = fit == f) {
-                            fit = f
-                            touched()
-                        }
-                    }
-                    RailButton("تكبير +") { zoom = (zoom + 0.05f).coerceAtMost(3f).round(); touched() }
-                    RailButton("تصغير −") { zoom = (zoom - 0.05f).coerceAtLeast(0.5f).round(); touched() }
-                    RailButton("أعرض ↔") { widen = (widen + 0.05f).coerceAtMost(2f).round(); touched() }
-                    RailButton("أضيق →←") { widen = (widen - 0.05f).coerceAtLeast(0.5f).round(); touched() }
-                    if (!tvInterface) {
-                        Text("حجم الصفحة ${Math.round(pageSize * 100)}%", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                        RailButton("الصفحة أصغر") { onPageSize(-0.05f); touched() }
-                        RailButton("الصفحة أكبر") { onPageSize(0.05f); touched() }
-                    }
-                    Text("الواجهة: $interfaceName", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                    RailButton("واجهة ثانية") { note = "فتحنا ${onInterface()}" }
-                    RailButton("إغلاق الأدوات") { open = false }
-                }
+                    },
+                    onClose = {
+                        panel = 0
+                        web.requestFocus()
+                    },
+                )
+            }
+
+            if (panel == 2) {
+                ToolSettings(
+                    tools = tools, tvInterface = tvInterface, pageSize = pageSize, interfaceName = interfaceName,
+                    onPageSize = onPageSize, onAutoFull = onAutoFull,
+                    onSeek = { onAutoFull(tools.autoFull.value) },
+                    onInterface = { note = "فتحنا ${onInterface()}" },
+                    onClose = {
+                        panel = 0
+                        web.requestFocus()
+                    },
+                )
+            }
+
+            // Spare way in, under Google's own page: the TV look's sign-in with a code.
+            if (googlePage && !signInBlocked) {
+                Text(
+                    "ما ضبط؟ سجّل بالرمز (واجهة التلفاز)",
+                    color = Color.Black, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp).focusFrame()
+                        .clip(RoundedCornerShape(50)).background(Gold).clickable(onClick = onCodeSignIn)
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                )
             }
 
             if (signInBlocked) {
@@ -552,7 +868,7 @@ private fun YouTubeScreen(
                     title = { Text("تسجيل الدخول") },
                     text = {
                         Text(
-                            "قوقل ما تسمح بتسجيل الدخول داخل التطبيقات في هذي الواجهة. " +
+                            "إذا قوقل رفضت الدخول بالإيميل هنا، " +
                                 "سجّل دخولك من «واجهة التلفاز»: يطلع لك باركود، تصوّره بجوالك وتوافق، ويصير يوتيوب بحسابك (واشتراك بريميوم يشتغل).",
                         )
                     },
@@ -608,45 +924,4 @@ private fun ScreenRemote(onKey: (Int) -> Unit, modifier: Modifier) {
             key("⏯", KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
         }
     }
-}
-
-/** A small see-through button on the left edge. */
-@Composable
-private fun EdgeButton(symbol: String, description: String, highlight: Boolean = false, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    Box(
-        Modifier
-            .size(width = 40.dp, height = 46.dp)
-            .onFocusChanged { focused = it.isFocused }
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (focused) Gold else Color.Black.copy(alpha = if (highlight) 0.65f else 0.45f))
-            .border(1.dp, if (highlight) Gold else Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-            .clickable(onClickLabel = description, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(symbol, color = if (focused) Color.Black else if (highlight) Gold else Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun RailButton(text: String, selected: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    Text(
-        text,
-        color = when {
-            focused -> Color.Black
-            selected -> Gold
-            else -> Color.White
-        },
-        fontSize = 14.sp,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        textAlign = TextAlign.Center,
-        modifier = modifier
-            .fillMaxWidth()
-            .onFocusChanged { focused = it.isFocused }
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (focused) Gold else if (selected) Gold.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f))
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-    )
 }

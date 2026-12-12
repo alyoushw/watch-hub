@@ -19,6 +19,7 @@ object Net {
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .dns(SafeDns)
         .build()
 
     private val _changes = MutableStateFlow(0)
@@ -45,6 +46,13 @@ object Net {
         }
     }
 
+    /** Disk copy of the lists the app showed (films, series, anime, matches), set once at start. */
+    @Volatile var offlineCache: okhttp3.Cache? = null
+
+    fun initOfflineCache(context: Context) {
+        if (offlineCache == null) offlineCache = runCatching { okhttp3.Cache(java.io.File(context.cacheDir, "offline_http"), 150L * 1024 * 1024) }.getOrNull()
+    }
+
     private fun changed() {
         streams.connectionPool.evictAll()
         _changes.value++
@@ -67,4 +75,31 @@ fun playerRenderers(context: android.content.Context): androidx.media3.exoplayer
         )
         .setEnableDecoderFallback(true)
     return factory
+}
+
+/**
+ * Without internet the screens show the last copy they loaded instead of an error: every answer is kept on disk,
+ * online it is always asked again (never shown stale), and only when the network fails is the kept copy used.
+ */
+fun OkHttpClient.Builder.offlineFallback(freshFor: (okhttp3.HttpUrl) -> Int = { 0 }): OkHttpClient.Builder {
+    val cache = Net.offlineCache ?: return this
+    return cache(cache)
+        .addNetworkInterceptor { chain ->
+            val r = chain.proceed(chain.request())
+            // [freshFor] seconds: a page opened again within that time comes straight from the phone, no waiting.
+            val fresh = freshFor(chain.request().url)
+            if (r.isSuccessful) r.newBuilder().header("Cache-Control", if (fresh > 0) "max-age=$fresh" else "no-cache")
+                .removeHeader("Pragma").removeHeader("Expires").build() else r
+        }
+        .addInterceptor { chain ->
+            val req = chain.request()
+            try {
+                chain.proceed(req)
+            } catch (e: java.io.IOException) {
+                if (req.method != "GET") throw e
+                val kept = chain.proceed(req.newBuilder().cacheControl(okhttp3.CacheControl.FORCE_CACHE).build())
+                if (kept.code == 504) { kept.close(); throw e }
+                kept
+            }
+        }
 }

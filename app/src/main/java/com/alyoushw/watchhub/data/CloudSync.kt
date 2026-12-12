@@ -96,6 +96,13 @@ class CloudSync(
     }
 
     private val prefs = context.getSharedPreferences("cloud", Context.MODE_PRIVATE)
+
+    /** «ملخص المشاهدات»: this device's counters go to the account, and the other devices' come back. */
+    var stats: WatchStats? = null
+        set(value) {
+            field = value
+            value?.onChange = { scheduleStatsPush() }
+        }
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; encodeDefaults = true }
     private val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -114,7 +121,8 @@ class CloudSync(
     private var db: FirebaseFirestore? = null
     private var uid: String? = null
     private val listeners = mutableListOf<ListenerRegistration>()
-    private val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+    private val defaultDeviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+    private val deviceName get() = prefs.getString(KEY_DEVICE_NAME, null)?.takeIf { it.isNotBlank() } ?: defaultDeviceName
 
     // ---------- start-up and configuration ----------
 
@@ -125,7 +133,9 @@ class CloudSync(
         store.onWatchChanged = { item, key, removedAt -> pushWatch(item, key, removedAt) }
         settings.onXtreamAccountsChanged = { list, at -> pushXtream(list, at) }
         settings.onKoraChanged = { pushKora() }
+        settings.onMatchPrefsChanged = { pushMatchPrefs() }
         config?.let { connect(it) }
+        startReloginWatch()
         // Refresh the settings in the background (they rarely change; the cached copy works offline).
         scope.launch { refreshConfig() }
     }
@@ -169,7 +179,15 @@ class CloudSync(
                 ?: FirebaseApp.initializeApp(context, options, APP_NAME)
             val a = FirebaseAuth.getInstance(app)
             auth = a
-            db = FirebaseFirestore.getInstance(app)
+            db = FirebaseFirestore.getInstance(app).also { fs ->
+                // Once: drop the queue of saves piled up while the daily write limit was used up
+                // (old positions every 10 s). Must run before anything else uses Firestore.
+                if (!prefs.getBoolean("pending_cleared_1", false)) {
+                    fs.clearPersistence()
+                        .addOnSuccessListener { prefs.edit().putBoolean("pending_cleared_1", true).apply() }
+                        .addOnFailureListener { Log.w(TAG, "clear pending failed", it) }
+                }
+            }
             _state.value = State.SignedOut
             a.addAuthStateListener { onUser(it.currentUser) }
         } catch (e: Exception) {
@@ -196,9 +214,16 @@ class CloudSync(
         if (from == to) return
         onProfileChange?.invoke()
         history.switchProfile(from, to, discardCurrent)
+        stats?.switchProfile(from, to)
+        stats?.clearRemote()
         store.switchWatchProfile(from, to, discardCurrent)
         settings.switchProfile(from, to, discardCurrent)
-        prefs.edit().putString(KEY_PROFILE, to).commit()
+        // The device's copy of an account is dropped when leaving it, so the next visit must fetch its whole history
+        // again (not only what changed since the last sync, which left the history and home page empty after a switch).
+        prefs.edit().putString(KEY_PROFILE, to).apply {
+            if (discardCurrent && from.startsWith("u:")) remove("hist_since_" + from.removePrefix("u:"))
+            if (to.startsWith("u:")) remove("hist_since_" + to.removePrefix("u:"))
+        }.commit()
     }
 
     /** True when this device shows the guest's data (nobody signed in). */
@@ -221,17 +246,27 @@ class CloudSync(
         if (user == null) {
             stopListening()
             uid = null
+            _pinHash.value = null
+            _verified.value = false
+            prefs.edit().remove("pin_ok").apply()
             _state.value = if (auth != null) State.SignedOut else State.NotConfigured
             if (!isGuest) scope.launch { switchProfile(GUEST, discardCurrent = true) }
             return
         }
         _state.value = State.SignedIn(user.displayName, user.email, user.photoUrl?.toString())
+        rememberAccount(user)
+        ensureSwitchKey(user)
         if (uid == user.uid) return
         uid = user.uid
+        _verified.value = prefs.getString("pin_ok", null) == user.uid
+        _pinHash.value = prefs.getString("pin_${user.uid}", null)
         val mine = "u:${user.uid}"
         scope.launch {
             // Another account's copy (signed in without signing out) is not kept either.
-            if (profile != mine) switchProfile(mine, discardCurrent = !isGuest)
+            if (profile != mine) {
+                switchProfile(mine, discardCurrent = !isGuest)
+                prefs.edit().putLong(KEY_SIGNIN_AT, System.currentTimeMillis()).apply()
+            }
             if (uid == user.uid) startSyncing(user.uid)
         }
     }
@@ -240,6 +275,7 @@ class CloudSync(
 
     /** Phone: the usual "Sign in with Google" sheet (Credential Manager). */
     suspend fun signInWithGoogle(activity: Activity) {
+        beginSwitch()
         val cfg = config ?: throw CloudException("إعدادات الحساب ما وصلت من موقعك بعد")
         if (cfg.googleWebClientId.isBlank()) throw CloudException("GOOGLE_WEB_CLIENT_ID ناقص في إعدادات موقعك على Render")
         val request = GetCredentialRequest.Builder()
@@ -257,6 +293,67 @@ class CloudSync(
             throw CloudException("رد غير متوقع من Google")
         }
         signInWithIdToken(GoogleIdTokenCredential.createFrom(credential.data).idToken)
+    }
+
+    // ---------- email + password ----------
+
+    /** Firebase's error for an email / password step, in plain Arabic. */
+    private fun emailMessage(e: Exception): String {
+        if (e is com.google.firebase.FirebaseNetworkException) return "تأكد من الإنترنت وجرّب"
+        return when ((e as? com.google.firebase.auth.FirebaseAuthException)?.errorCode) {
+            "ERROR_INVALID_EMAIL" -> "الإيميل مكتوب غلط"
+            "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL", "ERROR_USER_NOT_FOUND" ->
+                "الإيميل أو كلمة المرور غلط. لو سجّلت بـ Google قبل، اضغط «نسيت كلمة المرور» عشان تفعّل الدخول بكلمة مرور."
+            "ERROR_EMAIL_ALREADY_IN_USE" -> "هذا الإيميل مسجّل من قبل. اضغط «دخول»، أو «نسيت كلمة المرور» لو سجّلت بـ Google."
+            "ERROR_WEAK_PASSWORD" -> "كلمة المرور ضعيفة، اكتب ٦ أحرف على الأقل"
+            "ERROR_OPERATION_NOT_ALLOWED" -> "الدخول بالإيميل مو مفعّل في Firebase (Authentication ← Sign-in method ← Email/Password)"
+            "ERROR_TOO_MANY_REQUESTS" -> "محاولات كثيرة، انتظر شوي وجرّب"
+            "ERROR_USER_DISABLED" -> "هذا الحساب موقوف"
+            else -> "ما ضبط الدخول: ${e.message ?: "خطأ"}"
+        }
+    }
+
+    private fun emailAuth(): com.google.firebase.auth.FirebaseAuth =
+        auth ?: throw CloudException("إعدادات الحساب ما وصلت من موقعك بعد")
+
+    /** Email + password. Same account as Google when the email is the same, so the data follows you. */
+    suspend fun signInWithEmail(email: String, password: String) {
+        val mail = email.trim()
+        if (mail.isEmpty()) throw CloudException("اكتب الإيميل")
+        if (password.isEmpty()) throw CloudException("اكتب كلمة المرور")
+        try {
+            emailAuth().signInWithEmailAndPassword(mail, password).await()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "email sign-in failed", e)
+            throw CloudException(emailMessage(e))
+        }
+    }
+
+    suspend fun signUpWithEmail(email: String, password: String) {
+        val mail = email.trim()
+        if (mail.isEmpty()) throw CloudException("اكتب الإيميل")
+        if (password.isEmpty()) throw CloudException("اكتب كلمة المرور")
+        try {
+            emailAuth().createUserWithEmailAndPassword(mail, password).await()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "email sign-up failed", e)
+            throw CloudException(emailMessage(e))
+        }
+    }
+
+    /** Mails a link to set a new password (this also switches password sign-in on for an account that only used Google). */
+    suspend fun sendPasswordReset(email: String) {
+        val mail = email.trim()
+        if (mail.isEmpty()) throw CloudException("اكتب إيميلك أول")
+        try {
+            emailAuth().sendPasswordResetEmail(mail).await()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "password reset failed", e)
+            throw CloudException(emailMessage(e))
+        }
     }
 
     /** TV (or any device): asks the web app for a code to enter at google.com/device. */
@@ -341,6 +438,7 @@ class CloudSync(
                 "approved" -> {
                     val token = (o["token"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return false
                     val a = auth ?: return false
+                    beginSwitch()
                     try {
                         a.signInWithCustomToken(token).await()
                     } catch (e: Exception) {
@@ -391,26 +489,326 @@ class CloudSync(
             historyJobs.remove(key)?.cancel()
             sendHistory(key)
         }
+        // This device stays in «أجهزتي» as a past device (marked signed-out), so it can be seen and removed later.
+        userDoc()?.collection("devices")?.document(myDeviceId)?.update(mapOf("signedOut" to true, "lastSeen" to System.currentTimeMillis()))
         auth?.signOut()
         scope.launch {
             runCatching { androidx.credentials.CredentialManager.create(context).clearCredentialState(androidx.credentials.ClearCredentialStateRequest()) }
         }
     }
 
+    // ---------- watch statistics ----------
+
+    private var statsJob: Job? = null
+
+    /** The counters change every few seconds while playing: upload at most once in a while. */
+    private fun scheduleStatsPush() {
+        if (userDoc() == null || statsJob?.isActive == true) return
+        statsJob = scope.launch {
+            delay(STATS_EVERY_MS)
+            pushStats()
+        }
+    }
+
+    private fun pushStats() {
+        val s = stats ?: return
+        val ref = userDoc()?.collection("stats")?.document(s.deviceId) ?: return
+        ref.set(mapOf("json" to s.exportMine(), "updatedAt" to System.currentTimeMillis(), "device" to deviceName))
+            .addOnFailureListener { Log.w(TAG, "stats push failed", it) }
+    }
+
+    // ---------- my devices ----------
+
+    /** A device signed in to this account (it reports itself each time the app starts). */
+    data class Device(val id: String, val name: String, val tv: Boolean, val lastSeen: Long, val since: Long, val mine: Boolean, val version: String?, val signedOut: Boolean = false)
+
+    private val _devices = MutableStateFlow<List<Device>>(emptyList())
+    /** «أجهزتي»: every device still signed in to this account, this one first. */
+    val devices: StateFlow<List<Device>> = _devices.asStateFlow()
+
+    private val myDeviceId: String by lazy {
+        prefs.getString(KEY_DEVICE_ID, null) ?: java.util.UUID.randomUUID().toString().also { prefs.edit().putString(KEY_DEVICE_ID, it).apply() }
+    }
+
+    /** When this device signed in (its own clock): a sign-out sent from another device names this value, so it never hits a later sign-in. */
+    private fun mySince(): Long = prefs.getLong(KEY_SIGNIN_AT, 0L).takeIf { it > 0 }
+        ?: System.currentTimeMillis().also { prefs.edit().putLong(KEY_SIGNIN_AT, it).apply() }
+
+    private fun pushDevice(base: com.google.firebase.firestore.DocumentReference) {
+        val pm = context.packageManager
+        val tv = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) || !pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
+        base.collection("devices").document(myDeviceId).set(
+            mapOf("name" to deviceName, "tv" to tv, "lastSeen" to System.currentTimeMillis(), "since" to mySince(),
+                "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME, "signedOut" to false),
+            SetOptions.merge(),
+        ).addOnFailureListener { Log.w(TAG, "device push failed", it) }
+        // Once this device has signed in, it may be signed back in remotely from «أجهزتي».
+        prefs.edit().putBoolean(KEY_RELOGIN, true).apply()
+    }
+
+    /** Phone: signs a past (signed-out) device back into this account remotely — no QR on it. */
+    suspend fun reloginDevice(d: Device) {
+        val user = auth?.currentUser ?: throw CloudException("سجّل دخولك في هذا الجوال أول")
+        val idToken = user.getIdToken(false).await().token ?: throw CloudException("ما قدرنا نتأكد من حسابك")
+        // The account name travels with the grant so the target device can show it on its accept/reject prompt.
+        val nameJson = kotlinx.serialization.json.JsonPrimitive((user.displayName ?: user.email ?: "").take(80))
+        val body = postJson("/relogin/grant", """{"idToken":"$idToken","deviceId":"${d.id}","name":$nameJson}""")
+        val status = (parseObject(body)?.get("status") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        if (status != "ok") throw CloudException(
+            if (status == "not_configured") "الدخول عن بُعد غير مفعّل في موقعك (FIREBASE_SERVICE_ACCOUNT)"
+            else "ما قدرنا نرسل الطلب، جرّب مرة ثانية",
+        )
+    }
+
+    /** A re-login request waiting for «قبول/رفض» on this (target) device: the account name to show and the token. */
+    data class PendingRelogin(val accountName: String, val token: String)
+    private val _pendingRelogin = MutableStateFlow<PendingRelogin?>(null)
+    val pendingRelogin: StateFlow<PendingRelogin?> = _pendingRelogin.asStateFlow()
+
+    /** This device keeps asking whether the owner pressed «تسجيل دخول» for it; when they did, it shows a «قبول/رفض» prompt. */
+    private var reloginJob: Job? = null
+    private fun startReloginWatch() {
+        if (reloginJob?.isActive == true) return
+        reloginJob = scope.launch {
+            while (true) {
+                delay(15_000)
+                val a = auth ?: continue
+                if (a.currentUser != null || !prefs.getBoolean(KEY_RELOGIN, false) || config?.usable != true) continue
+                if (_pendingRelogin.value != null) continue // a prompt is already showing; wait for the person
+                val body = runCatching { postJson("/relogin/poll", """{"deviceId":"$myDeviceId"}""") }.getOrNull() ?: continue
+                val obj = parseObject(body) ?: continue
+                val token = (obj["token"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: continue
+                val name = (obj["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                _pendingRelogin.value = PendingRelogin(name, token)
+            }
+        }
+    }
+
+    /** «قبول» on this device: sign in with the granted token. */
+    fun acceptRelogin() {
+        val p = _pendingRelogin.value ?: return
+        _pendingRelogin.value = null
+        scope.launch { runCatching { auth?.signInWithCustomToken(p.token)?.await() }.onFailure { Log.w(TAG, "remote re-login failed", it) } }
+    }
+
+    /** «رفض» on this device: drop the request (the token was single-use and is already spent). */
+    fun rejectRelogin() { _pendingRelogin.value = null }
+
+    /** Ends [d]'s session: it signs out by itself as soon as it is online (this device: right now). */
+    suspend fun signOutDevice(d: Device) {
+        if (d.id == myDeviceId) { signOut(); return }
+        userDoc()?.collection("devices")?.document(d.id)?.update("signOutFor", d.since)?.await()
+            ?: throw CloudException("سجّل دخول أول")
+    }
+
+    /** Removes a device from «أجهزتي» entirely (a past, signed-out device). */
+    suspend fun removeDevice(d: Device) {
+        userDoc()?.collection("devices")?.document(d.id)?.delete()?.await() ?: throw CloudException("سجّل دخول أول")
+    }
+
+    /** Renames this device as it shows in «أجهزتي» (kept on this device and pushed to the account). */
+    fun renameThisDevice(name: String) {
+        val clean = name.trim().take(40)
+        prefs.edit().putString(KEY_DEVICE_NAME, clean.ifBlank { null }).apply()
+        userDoc()?.collection("devices")?.document(myDeviceId)?.update("name", deviceName)
+    }
+
+    /**
+     * Renames ANY device on the account from any signed-in device. The name is stored in a separate
+     * [displayName] field, so when that device next pushes its own name it does not overwrite this.
+     */
+    suspend fun renameDevice(d: Device, name: String) {
+        val clean = name.trim().take(40)
+        val ref = userDoc()?.collection("devices")?.document(d.id) ?: throw CloudException("سجّل دخول أول")
+        if (d.id == myDeviceId) prefs.edit().putString(KEY_DEVICE_NAME, clean.ifBlank { null }).apply()
+        if (clean.isBlank()) ref.update("displayName", com.google.firebase.firestore.FieldValue.delete()).await()
+        else ref.update("displayName", clean).await()
+    }
+
     // ---------- syncing ----------
 
     private fun userDoc() = uid?.let { db?.collection("users")?.document(it) }
 
+    // ---------- admin (the owner's account only; Firestore rules enforce it too) ----------
+
+    private val _openReports = MutableStateFlow(0)
+    /** Problem reports nobody marked «تم» yet (the owner's account only). */
+    val openReports: StateFlow<Int> = _openReports.asStateFlow()
+
+    data class AdminUser(val uid: String, val email: String?, val name: String?, val lastSeen: Long, val device: String?, val photo: String? = null, val build: Int = 0, val version: String? = null)
+
+    /** True for the owner's account. The real lock is in firestore.rules; this only shows the page. */
+    val isAdmin: Boolean
+        get() = (state.value as? State.SignedIn)?.email.equals(ADMIN_EMAIL, ignoreCase = true)
+
+    /** Every person who opened the app since profiles were added, newest first. */
+    suspend fun adminUsers(): List<AdminUser> {
+        val docs = db?.collection("users")?.get()?.await()?.documents.orEmpty()
+        return docs.mapNotNull { d ->
+            if (d.getString("email") == null && d.getLong("lastSeen") == null) return@mapNotNull null
+            val (b, v) = newestBuild(d)
+            AdminUser(d.id, d.getString("email"), d.getString("name"), d.getLong("lastSeen") ?: 0, d.getString("device"), d.getString("photo"), b, v)
+        }.sortedByDescending { it.lastSeen }
+    }
+
+    /** The newest build among a person's devices (and its version name), not just the device that wrote last. */
+    private fun newestBuild(d: com.google.firebase.firestore.DocumentSnapshot): Pair<Int, String?> {
+        val builds = (d.get("builds") as? Map<*, *>).orEmpty()
+        val versions = (d.get("versions") as? Map<*, *>).orEmpty()
+        val top = builds.entries.maxByOrNull { (it.value as? Number)?.toInt() ?: 0 }
+        val own = d.getLong("build")?.toInt() ?: 0
+        val topBuild = (top?.value as? Number)?.toInt() ?: 0
+        return if (topBuild > own) topBuild to (versions[top?.key] as? String) else own to d.getString("version")
+    }
+
+    /** One person's history as they see it (newest first, removed entries left out). */
+    suspend fun adminHistory(uid: String): List<WatchEntry> {
+        val docs = db?.collection("users")?.document(uid)?.collection("history")?.get()?.await()?.documents.orEmpty()
+        return docs.filter { it.getBoolean("deleted") != true }.mapNotNull { it.toEntry() }.sortedByDescending { it.updatedAt }
+    }
+
+    /** Everything in one person's account except the history, as it is stored. */
+    data class AdminProfile(
+        val list: List<WatchItem>,
+        val accounts: List<XtreamAccount>,
+        val koraUrl: String?,
+        val vipUser: String?,
+        val vipPass: String?,
+        val devices: List<String>,
+        val byKind: Map<String, Long>,
+        val topTitles: List<Pair<String, Long>>,
+        val finished: Int,
+    )
+
+    suspend fun adminProfile(uid: String): AdminProfile {
+        val base = db?.collection("users")?.document(uid) ?: error("no db")
+        val list = base.collection("watchlist").get().await().documents
+            .filter { it.getBoolean("deleted") != true }.mapNotNull { it.toWatchItem() }
+            .sortedByDescending { it.updatedAt }
+        val accounts = runCatching { base.collection("meta").document("xtream").get().await().toAccounts() }.getOrDefault(emptyList())
+        val kora = runCatching { base.collection("meta").document("kora").get().await() }.getOrNull()
+        val m = java.time.YearMonth.now().toString()
+        val kinds = mutableMapOf<String, Long>()
+        val titles = mutableMapOf<String, Long>()
+        val done = mutableSetOf<String>()
+        val devices = mutableListOf<String>()
+        base.collection("stats").get().await().documents.forEach { d ->
+            d.getString("device")?.let { devices += it }
+            val month = runCatching { org.json.JSONObject(d.getString("json").orEmpty()).optJSONObject(m) }.getOrNull() ?: return@forEach
+            month.optJSONObject("kind")?.let { o -> o.keys().forEach { k -> kinds.merge(k, o.optLong(k), Long::plus) } }
+            month.optJSONObject("title")?.let { o -> o.keys().forEach { k -> titles.merge(k, o.optLong(k), Long::plus) } }
+            month.optJSONArray("done")?.let { arr -> for (i in 0 until arr.length()) done += arr.optString(i) }
+        }
+        return AdminProfile(
+            list, accounts, kora?.getString("url"), kora?.getString("vipUser"), kora?.getString("vipPass"), devices.distinct(),
+            kinds, titles.entries.sortedByDescending { it.value }.take(5).map { it.key to it.value }, done.size,
+        )
+    }
+
+    /** Replaces that person's IPTV accounts (their devices take the new list on the next sync). */
+    suspend fun adminSetAccounts(uid: String, accounts: List<XtreamAccount>) {
+        val ref = db?.collection("users")?.document(uid)?.collection("meta")?.document("xtream") ?: error("no db")
+        val clean = accounts.map { a ->
+            val host = XtreamApi.normalizeHost(a.host.trim()); val user = a.username.trim()
+            a.copy(host = host, username = user, password = a.password.trim(), name = a.name.trim(), id = XtreamAccount.stableId(host, user))
+        }.distinctBy { it.id }
+        ref.set(mapOf("accounts" to clean.map { it.toMap() }, "updatedAt" to System.currentTimeMillis())).await()
+    }
+
+    /** Removes entries from that person's account (their devices drop them on the next sync). */
+    suspend fun adminRemove(uid: String, keys: List<String>) {
+        val col = db?.collection("users")?.document(uid)?.collection("history") ?: return
+        val at = System.currentTimeMillis()
+        keys.forEach { col.document(docId(it)).set(mapOf("key" to it, "deleted" to true, "updatedAt" to at)).await() }
+    }
+
+    // ---- problem reports (anyone signed in sends; only the owner reads)
+
+    data class Report(val id: String, val uid: String, val email: String?, val name: String?, val text: String,
+        val problem: String?, val device: String?, val version: String?, val at: Long, val done: Boolean,
+        val place: String? = null, val targetType: String? = null, val targetId: Int? = null)
+
+    /** The last playback failure on this device, attached to the next report so nobody has to describe it. */
+    fun noteProblem(text: String) {
+        prefs.edit().putString("last_problem", text).putLong("last_problem_at", System.currentTimeMillis()).apply()
+    }
+
+    fun lastProblem(): String? {
+        val at = prefs.getLong("last_problem_at", 0)
+        return prefs.getString("last_problem", null)?.takeIf { System.currentTimeMillis() - at < 24 * 3600_000 }
+    }
+
+    suspend fun sendReport(text: String, withProblem: Boolean, place: String? = null, targetType: String? = null, targetId: Int? = null) {
+        val u = auth?.currentUser ?: throw CloudException("سجّل دخولك أول عشان توصل رسالتك")
+        val col = db?.collection("reports") ?: throw CloudException("الخدمة مب جاهزة")
+        col.add(mapOf(
+            "uid" to u.uid, "email" to u.email, "name" to u.displayName, "text" to text.trim(),
+            "problem" to if (withProblem) lastProblem() else null,
+            "device" to deviceName, "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME,
+            "at" to System.currentTimeMillis(), "done" to false,
+            "place" to place, "targetType" to targetType, "targetId" to targetId,
+        )).await()
+    }
+
+    suspend fun adminReports(): List<Report> =
+        db?.collection("reports")?.get()?.await()?.documents.orEmpty().map { d ->
+            Report(d.id, d.getString("uid").orEmpty(), d.getString("email"), d.getString("name"), d.getString("text").orEmpty(),
+                d.getString("problem"), d.getString("device"), d.getString("version"), d.getLong("at") ?: 0, d.getBoolean("done") == true,
+                d.getString("place"), d.getString("targetType"), d.getLong("targetId")?.toInt())
+        }.sortedByDescending { it.at }
+
+    suspend fun adminReportDone(id: String, done: Boolean) { db?.collection("reports")?.document(id)?.update("done", done)?.await() }
+    suspend fun adminReportDelete(id: String) { db?.collection("reports")?.document(id)?.delete()?.await() }
+
+    private fun pushProfile(base: com.google.firebase.firestore.DocumentReference) {
+        val u = auth?.currentUser ?: return
+        base.set(
+            mapOf("email" to u.email, "name" to u.displayName, "lastSeen" to System.currentTimeMillis(), "device" to deviceName, "photo" to u.photoUrl?.toString(),
+                "build" to com.alyoushw.watchhub.BuildConfig.VERSION_CODE, "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME,
+                // Each device's own build too: a person's old TV no longer hides the phone they already updated.
+                "builds" to mapOf(myDeviceId to com.alyoushw.watchhub.BuildConfig.VERSION_CODE),
+                "versions" to mapOf(myDeviceId to com.alyoushw.watchhub.BuildConfig.VERSION_NAME)),
+            SetOptions.merge(),
+        ).addOnFailureListener { Log.w(TAG, "profile push failed", it) }
+    }
+
     private fun startSyncing(uid: String) {
         stopListening()
         val base = db?.collection("users")?.document(uid) ?: return
+        pushProfile(base)
+        pushDevice(base)
         scope.launch {
+            // The account PIN comes first, before the long first sync, so a protected account is locked at once.
+            runCatching {
+                val h = base.collection("meta").document("pin").get().await().getString("hash")?.takeIf { it.isNotBlank() }
+                if (this@CloudSync.uid == uid) {
+                    prefs.edit().apply { if (h == null) remove("pin_$uid") else putString("pin_$uid", h) }.apply()
+                    _pinHash.value = h
+                }
+            }
+            // The first meeting gets at most 20 seconds: after that the live link starts anyway, so a slow
+            // or stuck first sync never leaves this device without instant updates from the others.
+            // Once per account on this device: the whole history again (account switches before this fix left it empty here).
+            if (!prefs.getBoolean("hist_refetch_1_$uid", false)) prefs.edit().remove("hist_since_$uid").putBoolean("hist_refetch_1_$uid", true).commit()
+            if (withTimeoutOrNull(20_000) { firstSync(base) } == null) Log.w(TAG, "first sync slow: live link started anyway")
+            if (this@CloudSync.uid != uid) return@launch
+            // 2) From now on, every change from another device arrives within a second or so.
+            startLive(base, uid)
+        }
+    }
+
+    private suspend fun firstSync(base: com.google.firebase.firestore.DocumentReference) {
             try {
                 // 1) First meeting: send what only this device has (or has newer), take the rest.
-                mergeHistory(base.collection("history").get().await().documents)
+                // Only what changed since this device last synced (the whole history every start used up the
+                // free daily Firestore reads, and then nothing synced until the next day).
+                val since = histSince(base.id)
+                val q = if (since > 0) base.collection("history").whereGreaterThan("updatedAt", since - HIST_MARGIN_MS) else base.collection("history")
+                mergeHistory(q.get().await().documents, since)
                 mergeWatchlist(base.collection("watchlist").get().await().documents)
                 mergeXtream(base.collection("meta").document("xtream").get().await())
                 mergeKora(base.collection("meta").document("kora").get().await())
+                mergeMatchPrefs(base.collection("meta").document("matches").get().await())
                 applyMarks(base.collection("meta").document("seriesMarks").get().await())
                 marks?.seriesKeys()?.takeIf { it.isNotEmpty() }?.let(::pushMarks)
                 history.mergeHidden(hiddenOf(base.collection("meta").document("continueHidden").get().await()))
@@ -423,9 +821,75 @@ class CloudSync(
             } catch (e: Exception) {
                 Log.w(TAG, "first sync failed", e)
             }
-            if (this@CloudSync.uid != uid) return@launch
-            // 2) From now on, every change from another device arrives within a second or so.
-            listeners += base.collection("history").addSnapshotListener { snap, e ->
+    }
+
+    private fun startLive(base: com.google.firebase.firestore.DocumentReference, uid: String) {
+            pushStats()
+            // Every two minutes (a read each time counts against the free daily quota) the account list is also read from the server: it catches anything the live link missed,
+            // and the «last update» time of the sync stays the real, current time.
+            heartbeatJob?.cancel()
+            heartbeatJob = scope.launch {
+                while (true) {
+                    delay(HEARTBEAT_MS)
+                    if (this@CloudSync.uid != uid) break
+                    try {
+                        applyXtreamDoc(base.collection("meta").document("xtream").get(com.google.firebase.firestore.Source.SERVER).await())
+                        _lastSync.value = System.currentTimeMillis()
+                    } catch (_: Exception) { /* offline: try again next time */ }
+                }
+            }
+            if (isAdmin) {
+                // The owner is told inside the app when someone sends a problem report.
+                val startedAt = System.currentTimeMillis()
+                listeners += db?.collection("reports")?.whereEqualTo("done", false)?.addSnapshotListener { snap, e ->
+                    if (e != null || snap == null) return@addSnapshotListener
+                    _openReports.value = snap.size()
+                    val fresh = snap.documentChanges.count {
+                        it.type == com.google.firebase.firestore.DocumentChange.Type.ADDED && (it.document.getLong("at") ?: 0) > startedAt - 5_000
+                    }
+                    if (fresh > 0) android.widget.Toast.makeText(context, "📨 وصلك بلاغ جديد من مستخدم (لوحة المدير)", android.widget.Toast.LENGTH_LONG).show()
+                }.let { listOfNotNull(it) }.orEmpty()
+                // The owner hears when someone opens a newer build (each person's profile carries its build number).
+                val builds = mutableMapOf<String, Int>()
+                listeners += db?.collection("users")?.addSnapshotListener { snap, e ->
+                    if (e != null || snap == null) return@addSnapshotListener
+                    snap.documentChanges.forEach { c ->
+                        val d = c.document
+                        val (b, v) = newestBuild(d)
+                        val before = builds[d.id]
+                        if (before == null || b > before) builds[d.id] = b
+                        if (before != null && b > before && d.id != uid) {
+                            val who = d.getString("name")?.takeIf { it.isNotBlank() } ?: d.getString("email") ?: "مستخدم"
+                            android.widget.Toast.makeText(context, "📲 $who حدّث التطبيق (نسخة ${v ?: b})", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.let { listOfNotNull(it) }.orEmpty()
+            }
+            listeners += base.collection("devices").addSnapshotListener { snap, e ->
+                if (e != null || snap == null) return@addSnapshotListener
+                val since = mySince()
+                // Signed out from another device: this one ends its session too.
+                snap.documents.firstOrNull { it.id == myDeviceId }?.let { d ->
+                    if (d.getLong("signOutFor") == since) { scope.launch(Dispatchers.Main) { signOut() }; return@addSnapshotListener }
+                }
+                _devices.value = snap.documents.map { d ->
+                        val out = d.getBoolean("signedOut") == true || (d.id != myDeviceId && d.getLong("signOutFor") != null && d.getLong("signOutFor") == d.getLong("since"))
+                        // A name set from «أجهزتي» (any device) is kept in displayName, so the device's own push never overwrites it.
+                        val shown = (d.getString("displayName")?.takeIf { it.isNotBlank() } ?: d.getString("name")).orEmpty().ifBlank { "جهاز" }
+                        Device(d.id, shown, d.getBoolean("tv") == true, d.getLong("lastSeen") ?: 0,
+                            d.getLong("since") ?: 0, d.id == myDeviceId, d.getString("version"), out)
+                    }.sortedWith(compareByDescending<Device> { it.mine }.thenBy { it.signedOut }.thenByDescending { it.lastSeen })
+            }
+            listeners += base.collection("stats").addSnapshotListener { snap, e ->
+                if (e != null || snap == null) return@addSnapshotListener
+                snap.documentChanges.forEach { change ->
+                    val id = change.document.id
+                    if (change.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) stats?.setRemote(id, null)
+                    else stats?.setRemote(id, change.document.getString("json"))
+                }
+            }
+            val liveFrom = histSince(uid).let { if (it > 0) it - HIST_MARGIN_MS else System.currentTimeMillis() - HIST_MARGIN_MS }
+            listeners += base.collection("history").whereGreaterThan("updatedAt", liveFrom).addSnapshotListener { snap, e ->
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
                 var any = false
                 snap.documentChanges.forEach { any = applyHistoryDoc(it.document) || any }
@@ -440,6 +904,12 @@ class CloudSync(
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
                 applyXtreamDoc(snap)
             }
+            listeners += base.collection("meta").document("pin").addSnapshotListener { snap, e ->
+                if (e != null || snap == null) return@addSnapshotListener
+                val h = snap.getString("hash")?.takeIf { it.isNotBlank() }
+                prefs.edit().apply { if (h == null) remove("pin_$uid") else putString("pin_$uid", h) }.apply()
+                _pinHash.value = h
+            }
             listeners += base.collection("meta").document("continueHidden").addSnapshotListener { snap, e ->
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
                 history.mergeHidden(hiddenOf(snap))
@@ -452,14 +922,121 @@ class CloudSync(
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
                 applyKora(snap)
             }
+            listeners += base.collection("meta").document("matches").addSnapshotListener { snap, e ->
+                if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
+                applyMatchPrefs(snap)
+            }
             listeners += base.collection("meta").document("seriesMarks").addSnapshotListener { snap, e ->
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
                 applyMarks(snap)
             }
+    }
+
+    // Optional PIN of the signed-in account: its hash lives in users/<uid>/meta/pin, so it follows the account on every device.
+    private val _pinHash = MutableStateFlow<String?>(null)
+    val pinHash: StateFlow<String?> = _pinHash.asStateFlow()
+    /** Accounts that signed in on this device before (kept after sign-out) for the «تبديل الحساب» list. */
+    data class KnownAccount(val uid: String, val name: String?, val email: String?, val photo: String?)
+    fun knownAccounts(): List<KnownAccount> = runCatching {
+        val a = org.json.JSONArray(prefs.getString("known_accounts", "[]"))
+        (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+            KnownAccount(o.getString("uid"), o.optString("name").ifBlank { null }, o.optString("email").ifBlank { null }, o.optString("photo").ifBlank { null })
+        }
+    }.getOrDefault(emptyList())
+    private fun rememberAccount(user: FirebaseUser) {
+        runCatching {
+            val rest = knownAccounts().filter { it.uid != user.uid }
+            val arr = org.json.JSONArray()
+            (listOf(KnownAccount(user.uid, user.displayName, user.email, user.photoUrl?.toString())) + rest).take(8).forEach {
+                arr.put(org.json.JSONObject().put("uid", it.uid).put("name", it.name ?: "").put("email", it.email ?: "").put("photo", it.photo ?: ""))
+            }
+            prefs.edit().putString("known_accounts", arr.toString()).apply()
         }
     }
 
+    // Silent switching: each account gets a key from the server (once, while signed in); later the key brings it back without Google.
+    private fun switchKeys(): org.json.JSONObject = runCatching { org.json.JSONObject(prefs.getString("switch_keys", "{}")) }.getOrDefault(org.json.JSONObject())
+    fun hasSwitchKey(uid: String): Boolean = switchKeys().has(uid)
+    private fun ensureSwitchKey(user: FirebaseUser) {
+        if (hasSwitchKey(user.uid)) return
+        scope.launch {
+            runCatching {
+                val idToken = user.getIdToken(false).await().token ?: return@runCatching
+                val body = postJson("/switch/issue", """{"idToken":${kotlinx.serialization.json.JsonPrimitive(idToken)}}""")
+                val o = parseObject(body) ?: return@runCatching
+                val key = (o["key"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@runCatching
+                prefs.edit().putString("switch_keys", switchKeys().put(user.uid, key).toString()).apply()
+            }
+        }
+    }
+    /** The account we were in before switching, so a cancelled PIN can go back to it. */
+    private var prevUid: String? = null
+    /** Any sign-in from inside an account: remember where we came from, and ask the PIN of the account we land on. */
+    private fun beginSwitch() {
+        prevUid = uid
+        prefs.edit().remove("pin_ok").apply()
+    }
+    /** Signs in to a known account without Google. False when this account has no key yet (or the server is older). */
+    suspend fun switchToKnown(uid: String): Boolean {
+        prevUid = this.uid
+        return signInKnown(uid, null)
+    }
+    private suspend fun signInKnown(uid: String, verifiedUid: String?): Boolean {
+        val key = switchKeys().optString(uid).ifBlank { return false }
+        val a = auth ?: return false
+        val body = runCatching { postJson("/switch/redeem", """{"uid":${kotlinx.serialization.json.JsonPrimitive(uid)},"key":${kotlinx.serialization.json.JsonPrimitive(key)}}""") }.getOrNull() ?: return false
+        val token = (parseObject(body)?.get("token") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return false
+        // Positions still waiting for their 10-second turn go out first; the PIN of the account we land on is asked unless we are going back.
+        pendingHistory.keys.toList().forEach { k -> historyJobs.remove(k)?.cancel(); sendHistory(k) }
+        prefs.edit().apply { if (verifiedUid == null) remove("pin_ok") else putString("pin_ok", verifiedUid) }.apply()
+        return runCatching { a.signInWithCustomToken(token).await() }.isSuccess
+    }
+    /** The PIN of the account we just entered was cancelled or wrong: back to the account we came from (guest when there is none). */
+    suspend fun cancelPinEntry() {
+        val back = prevUid
+        prevUid = null
+        if (back != null && hasSwitchKey(back) && signInKnown(back, back)) return
+        signOut()
+    }
+
+    private val _verified = MutableStateFlow(false)
+    /** True once the PIN was typed on this device for the signed-in account (kept across restarts until sign-out). */
+    val pinVerified: StateFlow<Boolean> = _verified.asStateFlow()
+    fun markPinVerified() { prevUid = null; prefs.edit().putString("pin_ok", uid).apply(); _verified.value = true }
+    private fun hashPin(pin: String) = java.security.MessageDigest.getInstance("SHA-256").digest("wh|$uid|$pin".toByteArray()).joinToString("") { "%02x".format(it) }
+    /** True when the account has a PIN (also from the saved copy while offline). */
+    fun hasPin(): Boolean = (_pinHash.value ?: uid?.let { prefs.getString("pin_$it", null) }) != null
+    fun checkPin(pin: String): Boolean {
+        val h = _pinHash.value ?: uid?.let { prefs.getString("pin_$it", null) } ?: return true
+        return h == hashPin(pin)
+    }
+    /** Set (or with null remove) the account PIN for every device. */
+    fun setPin(pin: String?) {
+        val ref = userDoc()?.collection("meta")?.document("pin") ?: return
+        val h = pin?.takeIf { it.isNotEmpty() }?.let { hashPin(it) }
+        prefs.edit().apply { if (h == null) remove("pin_$uid") else putString("pin_$uid", h) }.apply()
+        _pinHash.value = h
+        if (h != null) markPinVerified()
+        if (h == null) ref.delete() else ref.set(mapOf("hash" to h, "pin" to pin))
+    }
+
+    /** Admin: the account's PIN as typed by its owner (null = none). */
+    suspend fun adminGetPin(uid: String): String? =
+        db?.collection("users")?.document(uid)?.collection("meta")?.document("pin")?.get()?.await()?.getString("pin")
+    /** Admin: change (or with null/blank remove) that account's PIN; its devices follow on their own. */
+    suspend fun adminSetPin(uid: String, pin: String?) {
+        val ref = db?.collection("users")?.document(uid)?.collection("meta")?.document("pin") ?: error("no db")
+        val clean = pin?.filter { it.isDigit() }?.takeIf { it.length == 4 }
+        if (clean == null) ref.delete().await()
+        else ref.set(mapOf("hash" to java.security.MessageDigest.getInstance("SHA-256").digest("wh|$uid|$clean".toByteArray()).joinToString("") { "%02x".format(it) }, "pin" to clean)).await()
+    }
+    /** The owner forgot the PIN: a report reaches the admin page, who can see or reset it. */
+    suspend fun forgotPin() = sendReport("نسيت الرقم السري لحسابي — أبغى أعرفه أو يتلغى", withProblem = false, place = "pin")
+
+    private var heartbeatJob: Job? = null
+
     private fun stopListening() {
+        heartbeatJob?.cancel()
         listeners.forEach { it.remove() }
         listeners.clear()
         pendingHistory.clear()
@@ -511,6 +1088,8 @@ class CloudSync(
     private fun applyKora(doc: DocumentSnapshot) {
         if (!doc.exists()) return
         doc.getString("url")?.let { settings.setKoraUrlFromCloud(it, doc.getLong("urlAt") ?: 0) }
+        val vipUser = doc.getString("vipUser")
+        if (vipUser != null) settings.setKoraVipFromCloud(vipUser, doc.getString("vipPass").orEmpty(), doc.getLong("vipAt") ?: 0)
     }
 
     private suspend fun mergeKora(doc: DocumentSnapshot) {
@@ -518,13 +1097,41 @@ class CloudSync(
         // Send what this device has that the cloud is missing or older than.
         val urlNewer = settings.koraUrl.value.isNotBlank() && settings.koraUrlUpdatedAt > (doc.getLong("urlAt") ?: 0)
         val urlMissing = settings.koraUrl.value.isNotBlank() && doc.getString("url").isNullOrBlank()
-        if (urlNewer || urlMissing) pushKora()
+        val vipNewer = settings.koraVipUser.value.isNotBlank() && settings.koraVipUpdatedAt > (doc.getLong("vipAt") ?: 0)
+        val vipMissing = settings.koraVipUser.value.isNotBlank() && doc.getString("vipUser").isNullOrBlank()
+        if (urlNewer || urlMissing || vipNewer || vipMissing) pushKora()
+    }
+
+    private fun applyMatchPrefs(doc: DocumentSnapshot) {
+        if (!doc.exists()) return
+        val at = doc.getLong("at") ?: return
+        fun set(k: String) = doc.getString(k).orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+        settings.setMatchPrefsFromCloud(set("leagues"), set("teams"), at)
+    }
+
+    private fun mergeMatchPrefs(doc: DocumentSnapshot) {
+        applyMatchPrefs(doc)
+        val newer = settings.matchPrefsUpdatedAt > (doc.getLong("at") ?: 0)
+        if (newer) pushMatchPrefs()
+    }
+
+    private fun pushMatchPrefs() {
+        val ref = userDoc()?.collection("meta")?.document("matches") ?: return
+        val data = mapOf(
+            "leagues" to settings.matchLeagues.value.joinToString(","),
+            "teams" to settings.matchTeams.value.joinToString(","),
+            "at" to settings.matchPrefsUpdatedAt,
+        )
+        scope.launch { runCatching { ref.set(data).await() }.onFailure { Log.w(TAG, "match prefs sync failed", it) } }
     }
 
     private fun pushKora() {
         val ref = userDoc()?.collection("meta")?.document("kora") ?: return
         val data = buildMap<String, Any> {
             settings.koraUrl.value.takeIf { it.isNotBlank() }?.let { put("url", it); put("urlAt", settings.koraUrlUpdatedAt) }
+            settings.koraVipUser.value.takeIf { it.isNotBlank() }?.let {
+                put("vipUser", it); put("vipPass", settings.koraVipPass.value); put("vipAt", settings.koraVipUpdatedAt)
+            }
         }
         if (data.isEmpty()) return
         scope.launch { runCatching { ref.set(data, SetOptions.merge()).await() }.onFailure { Log.w(TAG, "kora sync failed", it) } }
@@ -596,24 +1203,42 @@ class CloudSync(
     private fun applyHistoryDoc(doc: DocumentSnapshot): Boolean {
         val key = doc.getString("key") ?: return false
         val at = doc.getLong("updatedAt") ?: return false
+        noteHistStamp(at)
         return if (doc.getBoolean("deleted") == true) history.applyRemote(key, null, at)
         else history.applyRemote(key, doc.toEntry() ?: return false, at)
     }
 
-    private suspend fun mergeHistory(remote: List<DocumentSnapshot>) {
+    /** Newest history time this device has seen for the account; the next start asks only for what is newer. */
+    private fun histSince(uid: String) = prefs.getLong("hist_since_$uid", 0L)
+    private fun noteHistStamp(at: Long) {
+        val u = uid ?: return
+        if (at > histSince(u)) prefs.edit().putLong("hist_since_$u", minOf(at, System.currentTimeMillis() + HIST_MARGIN_MS)).apply()
+    }
+
+    private suspend fun mergeHistory(remote: List<DocumentSnapshot>, since: Long = 0L) {
         val byKey = remote.associateBy { it.getString("key") }
-        remote.forEach { applyHistoryDoc(it) }
+        remote.forEach { d -> d.getLong("updatedAt")?.let(::noteHistStamp) }
+        // All the account's entries at once (one disk write, not one per entry).
+        history.applyRemoteBatch(remote.mapNotNull { doc ->
+            val key = doc.getString("key") ?: return@mapNotNull null
+            val at = doc.getLong("updatedAt") ?: return@mapNotNull null
+            if (doc.getBoolean("deleted") == true) Triple(key, null, at)
+            else doc.toEntry()?.let { Triple(key, it, at) }
+        })
         val base = userDoc() ?: return
+        // With only the recent part of the account at hand, just what changed here since then goes up.
         history.entries.value.forEach { e ->
             val r = byKey[e.key]
+            if (since > 0 && r == null && e.updatedAt <= since) return@forEach
             if (r == null || (r.getLong("updatedAt") ?: 0) < e.updatedAt) {
-                base.collection("history").document(docId(e.key)).set(e.toMap()).await()
+                base.collection("history").document(docId(e.key)).set(e.toMap())
             }
         }
         history.removedKeys().forEach { (key, at) ->
             val r = byKey[key]
-            if (r != null && r.getBoolean("deleted") != true && (r.getLong("updatedAt") ?: 0) < at) {
-                base.collection("history").document(docId(key)).set(mapOf("key" to key, "deleted" to true, "updatedAt" to at)).await()
+            val push = if (r != null) r.getBoolean("deleted") != true && (r.getLong("updatedAt") ?: 0) < at else since > 0 && at > since
+            if (push) {
+                base.collection("history").document(docId(key)).set(mapOf("key" to key, "deleted" to true, "updatedAt" to at))
             }
         }
     }
@@ -731,13 +1356,13 @@ class CloudSync(
             // Items from before syncing existed carry no time: use when they were added.
             val stamped = if (item.updatedAt == 0L) item.copy(updatedAt = item.addedAt) else item
             if (r == null || (r.getLong("updatedAt") ?: 0) < stamped.updatedAt) {
-                base.collection("watchlist").document(docId(item.key)).set(stamped.toMap()).await()
+                base.collection("watchlist").document(docId(item.key)).set(stamped.toMap())
             }
         }
         data.removedWatch.forEach { (key, at) ->
             val r = byKey[key]
             if (r != null && r.getBoolean("deleted") != true && (r.getLong("updatedAt") ?: 0) < at) {
-                base.collection("watchlist").document(docId(key)).set(mapOf("key" to key, "deleted" to true, "updatedAt" to at)).await()
+                base.collection("watchlist").document(docId(key)).set(mapOf("key" to key, "deleted" to true, "updatedAt" to at))
             }
         }
     }
@@ -752,14 +1377,14 @@ class CloudSync(
     // ---- Xtream accounts
 
     private fun XtreamAccount.toMap(): Map<String, Any?> =
-        mapOf("id" to id, "name" to name, "host" to host, "user" to username, "pass" to password)
+        mapOf("id" to id, "name" to name, "host" to host, "user" to username, "pass" to password, "off" to off)
 
     @Suppress("UNCHECKED_CAST")
     private fun DocumentSnapshot.toAccounts(): List<XtreamAccount> =
         (get("accounts") as? List<Map<String, Any?>>).orEmpty().mapNotNull { m ->
             val host = m["host"] as? String ?: return@mapNotNull null
             val user = m["user"] as? String ?: return@mapNotNull null
-            XtreamAccount(host, user, m["pass"] as? String ?: "", XtreamAccount.stableId(host, user), m["name"] as? String ?: "")
+            XtreamAccount(host, user, m["pass"] as? String ?: "", XtreamAccount.stableId(host, user), m["name"] as? String ?: "", m["off"] as? Boolean ?: false)
         }
 
     private fun applyXtreamDoc(doc: DocumentSnapshot) {
@@ -792,10 +1417,18 @@ class CloudSync(
 
     private companion object {
         const val TAG = "CloudSync"
+        const val ADMIN_EMAIL = "alyoushw@gmail.com"
         const val APP_NAME = "watchhub"
         const val KEY_CONFIG = "config"
         const val KEY_PROFILE = "profile"
+        const val STATS_EVERY_MS = 5 * 60_000L
+        const val HEARTBEAT_MS = 2 * 60_000L
+        const val HIST_MARGIN_MS = 60 * 60_000L
+        const val KEY_DEVICE_ID = "deviceId"
+        const val KEY_DEVICE_NAME = "deviceName"
+        const val KEY_SIGNIN_AT = "signedInAt"
+        const val KEY_RELOGIN = "reloginArmed"
         const val GUEST = "guest"
-        const val PROGRESS_EVERY_MS = 10_000L
+        const val PROGRESS_EVERY_MS = 60_000L
     }
 }

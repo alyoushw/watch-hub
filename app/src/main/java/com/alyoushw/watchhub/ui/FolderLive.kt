@@ -26,6 +26,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +59,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 // Structure: section (رياضة/أخبار/أفلام…) ▸ brand (beIN Sport, ألوان, الثمانية…) ▸ channel number ▸
@@ -64,9 +67,13 @@ import kotlinx.coroutines.withContext
 // category and channel name together; the number and resolution come from the name. English/French
 // feeds are filtered out.
 
+@kotlinx.serialization.Serializable
 private data class Quality(val label: String, val hits: List<LiveHit>)
+@kotlinx.serialization.Serializable
 private data class ChannelNode(val key: String, val title: String, val number: Int?, val qualities: List<Quality>)
+@kotlinx.serialization.Serializable
 private data class Brand(val label: String, val channels: List<ChannelNode>)
+@kotlinx.serialization.Serializable
 private data class Section(val label: String, val brands: List<Brand>)
 
 // A favourite can be a whole brand, a channel, or one quality — starred from wherever you are.
@@ -96,25 +103,26 @@ private val SUPER = mapOf(
 
 internal fun deSuper(s: String): String = if (s.none { it in SUPER }) s else buildString { for (c in s) append(SUPER[c] ?: c) }
 
-private fun natKey(s: String): String = Regex("\\d+").replace(s) { it.value.padStart(6, '0') }
+private fun natKey(s: String): String = FlDigits.replace(s) { it.value.padStart(6, '0') }
 
 /** Feeds the owner does not want listed: foreign languages, France (FR), Turkey (TK/TR), Extra. */
 private fun isUnwanted(name: String): Boolean {
     val n = normKey(name)
     if (listOf("english", "anglais", "french", "francais", "franc", "espanol", "deutsch", "italiano", "portugu", "turkish", "turkey", "extra", "xtra").any { it in n }) return true
-    return Regex("\\b(fr|tk|tr)\\b").containsMatchIn(n)
+    return FlUnwanted.containsMatchIn(n)
 }
 
 /** Drops a leading feed prefix like "UHD:", "F:", "NM:", "VIP:", "AR:" so it does not pollute the
  *  quality or the brand (the resolution lives at the end of the name). */
 private fun stripFeedPrefix(name: String): String =
-    name.replaceFirst(Regex("^\\s*[\\p{L}0-9]{1,6}\\s*:\\s*"), "")
+    name.replaceFirst(FlFeedPrefix, "")
 
 /** The top section of a channel from its category and name. */
 private fun sectionOf(text: String): String {
     val t = normKey(text)
     fun has(vararg k: String) = k.any { it in t }
     return when {
+        has("شاهد", "shahid") && has("sport", "سبورت", "رياض") -> "رياضة"
         has("news", "اخبار", "jazeera", "الجزير", "alarabiya", "العربيه", "الحدث", "sky news", "cnn", "bbc", "euronews") -> "أخبار"
         has("kids", "cartoon", "atfal", "اطفال", "spacetoon", "سبيستون", "baraem", "براعم", "jeem", "جيم", "majid", "ماجد", "disney", "nick") -> "أطفال"
         has("aflam", "افلam", "افلام", "movie", "cinema", "سينما", "film", "box office", "mbc2", "mbc max", "rotana cinema", "osn movies", "action") -> "أفلام"
@@ -143,10 +151,11 @@ private fun canonicalBrand(categoryAndName: String): String {
     fun has(vararg k: String) = k.any { it in n }
     return when {
         has("bein", "بين") && has("sport", "سبورت", "رياض") -> "beIN Sport"
-        has("bein", "بين") && Regex("\\bbe?in\\b\\s*\\d").containsMatchIn(n) -> "beIN Sport"
+        has("bein", "بين") && FlBeinNum.containsMatchIn(n) -> "beIN Sport"
         has("bein", "بين") && has("news", "اخبار") -> "beIN News"
         has("bein", "بين") -> "beIN"
         has("الوان", "alwan") -> "ألوان"
+        has("شاهد", "shahid") && has("sport", "سبورت", "رياض") -> "شاهد سبورت"
         has("ثماني", "ثمانيه", "thmany", "thamany", "thamanya") -> "الثمانية"
         has("سولو", "solo") -> "سولو"
         has("ssc") -> "SSC"
@@ -157,8 +166,8 @@ private fun canonicalBrand(categoryAndName: String): String {
 }
 
 private fun cleanBrand(text: String): String {
-    val base = text.replace(Regex("[(\\[{][^)\\]}]*[)\\]}]"), " ").replace("|", " ")
-    val tokens = base.split(Regex("[^\\p{L}\\p{Nd}]+")).filter { it.isNotBlank() }
+    val base = text.replace(FlBrackets, " ").replace("|", " ")
+    val tokens = base.split(FlNonWord).filter { it.isNotBlank() }
     var sawLetter = false
     val kept = tokens.filter { t ->
         val keep = normKey(t) !in BRAND_DECORATORS && !(t.length == 1 && t[0].isLetter()) && !(t.all { it.isDigit() } && sawLetter)
@@ -169,10 +178,10 @@ private fun cleanBrand(text: String): String {
 }
 
 private fun numberOf(name: String): Int? {
-    val cleaned = name.replace(Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr|50fps|60fps)\\b"), " ")
+    val cleaned = name.replace(FlQualNum, " ")
     var seenLetter = false
     var last: Int? = null
-    for (tok in cleaned.split(Regex("[^\\p{L}\\p{Nd}]+")).filter { it.isNotBlank() }) {
+    for (tok in cleaned.split(FlNonWord).filter { it.isNotBlank() }) {
         if (tok.all { it.isDigit() }) { if (seenLetter) last = tok.toIntOrNull() ?: last }
         else if (tok.any { it.isLetter() }) seenLetter = true
     }
@@ -180,14 +189,15 @@ private fun numberOf(name: String): Int? {
 }
 
 private fun cleanTitle(name: String): String = name
-    .replace(Regex("[(\\[{][^)\\]}]*[)\\]}]"), " ")
-    .replace(Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr)\\b"), " ")
-    .replace(Regex("\\s+"), " ").trim().ifBlank { name.trim() }
+    .replace(FlBrackets, " ")
+    .replace(FlQual, " ")
+    .replace(FlSpaces, " ").trim().ifBlank { name.trim() }
 
 private fun brandPriority(label: String): Int = when (label) {
     "beIN Sport" -> 0
     "الثمانية" -> 10
     "ألوان" -> 20
+    "شاهد سبورت" -> 22
     "سولو" -> 30
     "SSC" -> 40
     "الكأس" -> 50
@@ -206,10 +216,111 @@ private suspend fun <T> twice(block: suspend () -> List<T>): List<T>? {
 
 private class FolderCache(val key: String, val at: Long, val sections: List<Section>, val all: Map<String, ChannelNode>)
 private var folderCache: FolderCache? = null
+// The built tree is served at once and only rebuilt in the background once older than this.
+private const val FOLDER_FRESH_MS = 10 * 60_000L
+private val folderWarming = java.util.concurrent.atomic.AtomicBoolean(false)
+private val folderJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+@kotlinx.serialization.Serializable
+private class FolderDisk(val key: String, val at: Long, val sections: List<Section>)
+
+private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v2|$it" }
+
+/** The lookup map is derived from the tree, so only the tree itself is stored on disk. */
+private fun rebuildAll(sections: List<Section>): Map<String, ChannelNode> {
+    val all = LinkedHashMap<String, ChannelNode>()
+    for (s in sections) for (b in s.brands) for (c in b.channels) all[c.key] = c
+    return all
+}
+
+/** Load the saved tree from disk into memory (whatever its age) when memory has none for these
+ *  accounts, so «المباشر» opens instantly after the app was fully closed. */
+private fun loadFolderDisk(file: java.io.File?, key: String): FolderCache? {
+    if (file == null || key.isBlank() || !file.exists()) return null
+    val hit = folderCache
+    if (hit != null && hit.key == key) return hit
+    return runCatching {
+        val disk = folderJson.decodeFromString(FolderDisk.serializer(), file.readBytes().let { b ->
+            if (b.size > 2 && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte()) java.util.zip.GZIPInputStream(b.inputStream()).use { it.readBytes() }.decodeToString() else b.decodeToString()
+        })
+        if (disk.key != key || disk.sections.isEmpty()) return null
+        FolderCache(disk.key, disk.at, disk.sections, rebuildAll(disk.sections)).also { folderCache = it }
+    }.getOrNull()
+}
+
+private fun writeFolderDisk(file: java.io.File?, cache: FolderCache) {
+    if (file == null) return
+    runCatching {
+        val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+        java.util.zip.GZIPOutputStream(tmp.outputStream().buffered(64 * 1024)).use { it.write(folderJson.encodeToString(FolderDisk.serializer(), FolderDisk(cache.key, cache.at, cache.sections)).encodeToByteArray()) }
+        if (!tmp.renameTo(file)) tmp.delete()
+    }
+}
+
+/** Fetch the live channels for every account and build the folder tree; caches a complete result
+ *  both in memory and on disk so a later cold start opens instantly. */
+private val folderBuildLock = kotlinx.coroutines.sync.Mutex()
+
+/** Only one tree is built at a time (two builds together doubled the memory on a TV); a caller that waited reuses the fresh result. */
+private suspend fun loadFolderTree(api: XtreamApi, accounts: List<XtreamAccount>, cacheFile: java.io.File?): Pair<List<Section>, Map<String, ChannelNode>>? =
+    folderBuildLock.withLock {
+        val ready = folderCache?.takeIf { it.key == accountsKey(accounts) && System.currentTimeMillis() - it.at < 60_000L }
+        if (ready != null) ready.sections to ready.all else buildAndCacheFolderTree(api, accounts, cacheFile)
+    }
+
+private suspend fun buildAndCacheFolderTree(api: XtreamApi, accounts: List<XtreamAccount>, cacheFile: java.io.File?): Pair<List<Section>, Map<String, ChannelNode>>? {
+    val usable = accounts.filter { it.isComplete }
+    if (usable.isEmpty()) return null
+    // Accounts side by side; within one account the two calls go one after the other, since many
+    // IPTV servers refuse a second connection at the same moment.
+    val loaded = coroutineScope {
+        usable.map { acc ->
+            async {
+                val cats = twice { api.categories(XtreamKind.LIVE, acc) }.orEmpty().associate { it.id to it.name }
+                val chans = twice { api.all(XtreamKind.LIVE, acc) }.orEmpty()
+                Triple(acc, cats, chans)
+            }
+        }.awaitAll()
+    }
+    val whole = loaded.all { (_, cats, chans) -> cats.isNotEmpty() && chans.isNotEmpty() }
+    val built = withContext(Dispatchers.Default) { buildFolderTree(loaded) }
+    if (built.first.isNotEmpty()) {
+        // Keep any non-empty tree in memory AND on disk so the next cold start opens instantly. A
+        // partial result (an account was down) is stamped stale so it refreshes next time instead
+        // of being served for the whole freshness window.
+        val at = if (whole) System.currentTimeMillis() else 0L
+        val cache = FolderCache(accountsKey(usable), at, built.first, built.second)
+        folderCache = cache
+        withContext(Dispatchers.IO) { writeFolderDisk(cacheFile, cache) }
+    }
+    return built
+}
+
+/**
+ * Build (or quietly refresh) the folder tree in the background so «المباشر» opens instantly later,
+ * even though the owner rarely opens it. Loads the tree saved on disk first (so it survives a full
+ * app close), then refreshes once it is stale; any failure leaves the previous tree in place.
+ */
+fun warmFolderCache(api: XtreamApi, accounts: List<XtreamAccount>, scope: kotlinx.coroutines.CoroutineScope, cacheFile: java.io.File?) {
+    val key = accountsKey(accounts)
+    if (key.isBlank()) return
+    // A TV does not rebuild tens of thousands of channels at every start: the saved tree is used, and it is rebuilt when you open the folders.
+    if (api.lowRam) return
+    if (!folderWarming.compareAndSet(false, true)) return
+    scope.launch {
+        try {
+            val disk = withContext(Dispatchers.IO) { loadFolderDisk(cacheFile, key) }
+            val fresh = disk != null && System.currentTimeMillis() - disk.at < FOLDER_FRESH_MS
+            if (!fresh) loadFolderTree(api, accounts, cacheFile)
+        } catch (_: Exception) { /* keep the old tree */ }
+        finally { folderWarming.set(false) }
+    }
+}
 
 private class FolderLiveViewModel(
     private val api: XtreamApi,
     private val accounts: List<XtreamAccount>,
+    private val cacheFile: java.io.File?,
 ) : ViewModel() {
     var loading by mutableStateOf(true)
         private set
@@ -221,11 +332,22 @@ private class FolderLiveViewModel(
         private set
 
     init {
-        val key = accounts.filter { it.isComplete }.joinToString { it.id }
-        val hit = folderCache
-        if (hit != null && hit.key == key && System.currentTimeMillis() - hit.at < 10 * 60_000L) {
-            sections = hit.sections; allChannels = hit.all; loading = false
-        } else load()
+        val key = accountsKey(accounts)
+        val mem = folderCache?.takeIf { it.key == key }
+        if (mem != null) {
+            // Already in memory: show at once; refresh quietly if stale.
+            sections = mem.sections; allChannels = mem.all; loading = false
+            if (System.currentTimeMillis() - mem.at >= FOLDER_FRESH_MS) refresh()
+        } else {
+            // Read the copy saved on disk off the main thread (it can be a few MB), else download.
+            viewModelScope.launch {
+                val disk = withContext(Dispatchers.IO) { loadFolderDisk(cacheFile, key) }
+                if (disk != null) {
+                    sections = disk.sections; allChannels = disk.all; loading = false
+                    if (System.currentTimeMillis() - disk.at >= FOLDER_FRESH_MS) refresh()
+                } else load()
+            }
+        }
     }
 
     fun load() {
@@ -233,24 +355,10 @@ private class FolderLiveViewModel(
             loading = true
             error = null
             try {
-                val usable = accounts.filter { it.isComplete }
-                if (usable.isEmpty()) { sections = emptyList(); loading = false; return@launch }
-                // Accounts side by side; within one account the two calls go one after the other,
-                // since many IPTV servers refuse a second connection at the same moment.
-                val loaded = coroutineScope {
-                    usable.map { acc ->
-                        async {
-                            val cats = twice { api.categories(XtreamKind.LIVE, acc) }.orEmpty().associate { it.id to it.name }
-                            val chans = twice { api.all(XtreamKind.LIVE, acc) }.orEmpty()
-                            Triple(acc, cats, chans)
-                        }
-                    }.awaitAll()
-                }
-                val whole = loaded.all { (_, cats, chans) -> cats.isNotEmpty() && chans.isNotEmpty() }
-                val built = withContext(Dispatchers.Default) { build(loaded) }
-                sections = built.first
-                allChannels = built.second
-                if (whole) folderCache = FolderCache(usable.joinToString { it.id }, System.currentTimeMillis(), built.first, built.second)
+                if (accountsKey(accounts).isBlank()) { sections = emptyList(); loading = false; return@launch }
+                val built = loadFolderTree(api, accounts, cacheFile)
+                sections = built?.first.orEmpty()
+                allChannels = built?.second.orEmpty()
                 if (sections.isEmpty()) error = "ما وصلت قنوات من الحسابات، تأكد من الاشتراك والإنترنت"
             } catch (e: Exception) {
                 error = e.message ?: "تعذّر تحميل القنوات"
@@ -259,7 +367,19 @@ private class FolderLiveViewModel(
         }
     }
 
-    private fun build(loaded: List<Triple<XtreamAccount, Map<String, String>, List<XtreamItem>>>): Pair<List<Section>, Map<String, ChannelNode>> {
+    /** Rebuild in the background without a spinner, keeping the shown tree if it fails. */
+    private fun refresh() {
+        viewModelScope.launch {
+            try {
+                loadFolderTree(api, accounts, cacheFile)?.takeIf { it.first.isNotEmpty() }?.let {
+                    sections = it.first; allChannels = it.second
+                }
+            } catch (_: Exception) { /* keep what is shown */ }
+        }
+    }
+}
+
+private fun buildFolderTree(loaded: List<Triple<XtreamAccount, Map<String, String>, List<XtreamItem>>>): Pair<List<Section>, Map<String, ChannelNode>> {
         class QAcc(val label: String, val hits: MutableList<LiveHit> = mutableListOf())
         class CAcc(val title: String, val num: Int?, val qualities: LinkedHashMap<String, QAcc> = linkedMapOf())
         class BAcc(val label: String, val channels: LinkedHashMap<String, CAcc> = linkedMapOf())
@@ -307,13 +427,15 @@ private class FolderLiveViewModel(
             }
         return sections to all
     }
-}
 
 /** A colour per server so every quality shows which server it is at a glance. */
 private val SERVER_COLORS = listOf(
     Color(0xFF4BB3D4), Color(0xFF57C98A), Color(0xFFB38BF0),
     Color(0xFFE0863C), Color(0xFFE5894D), Color(0xFF8AA4FF), Color(0xFFD98AC0),
 )
+
+/** The open folders, remembered across leaving the screen (player, other tabs). */
+private object FolderNav { var stack: List<Level> = listOf(Level.Root) }
 
 private sealed interface Level {
     data object Root : Level
@@ -331,13 +453,16 @@ fun FolderLiveScreen() {
     val context = LocalContext.current
     val savedAccounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     val favorites by container.settings.folderFavorites.collectAsStateWithLifecycle()
-    val accounts = remember(savedAccounts) { savedAccounts.filter { it.isComplete } + FourU.account }
+    val accounts = remember(savedAccounts) { savedAccounts.filter { it.isComplete } + (if (FourU.HIDDEN) emptyList() else listOf(FourU.account)) }
     val colorOf = remember(accounts) { accounts.mapIndexed { i, a -> a.id to SERVER_COLORS[i % SERVER_COLORS.size] }.toMap() }
     val vm: FolderLiveViewModel = viewModel(key = "folderlive:${accounts.joinToString { it.id }}") {
-        FolderLiveViewModel(container.xtream, accounts)
+        FolderLiveViewModel(container.xtream, accounts, container.liveFolderCache)
     }
 
-    var stack by remember { mutableStateOf<List<Level>>(listOf(Level.Root)) }
+    // Where you were (section ▸ channel ▸ quality) is kept for as long as the app runs: coming back from the player or
+    // from another tab opens the same folder, and Back goes up one folder at a time.
+    var stack by remember { mutableStateOf(FolderNav.stack) }
+    LaunchedEffect(stack) { FolderNav.stack = stack }
     BackHandler(enabled = stack.size > 1) { stack = stack.dropLast(1) }
 
     if (vm.loading && vm.sections.isEmpty()) { CenteredLoading(); return }
@@ -546,3 +671,75 @@ private fun ServerRow(hit: LiveHit, color: Color, accent: Color, onClick: () -> 
         Text("▶", color = accent)
     }
 }
+
+/**
+ * The channel that carries a match (e.g. «ثمانية 2», «beIN SPORTS 5»), opened exactly like the live folders:
+ * its qualities (4K, FHD, HD, SD) first, then the servers/feeds of the quality you pick. When the channel is not in your
+ * accounts' folders, [fallback] shows the plain search instead.
+ */
+@Composable
+internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Composable () -> Unit) {
+    val container = appContainer()
+    val context = LocalContext.current
+    val saved by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
+    val accounts = remember(saved) { saved.filter { it.isComplete } + (if (FourU.HIDDEN) emptyList() else listOf(FourU.account)) }
+    val colorOf = remember(accounts) { accounts.mapIndexed { i, a -> a.id to SERVER_COLORS[i % SERVER_COLORS.size] }.toMap() }
+    var loaded by remember(carrier, accounts) { mutableStateOf(false) }
+    var node by remember(carrier, accounts) { mutableStateOf<ChannelNode?>(null) }
+    var picked by remember(carrier, accounts) { mutableStateOf<Quality?>(null) }
+
+    LaunchedEffect(carrier, accounts) {
+        val key = accountsKey(accounts)
+        val tree = folderCache?.takeIf { it.key == key }?.all
+            ?: withContext(Dispatchers.IO) { loadFolderDisk(container.liveFolderCache, key) }?.all
+            ?: runCatching { loadFolderTree(container.xtream, accounts, container.liveFolderCache)?.second }.getOrNull()
+        val num = numberOf(stripFeedPrefix(deSuper(carrier)))
+        val brand = canonicalBrand(carrier)
+        val same = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == brand }.orEmpty()
+        node = (same.filter { it.key.startsWith("رياضة\u0001") }.ifEmpty { same })
+            .maxByOrNull { n -> n.qualities.sumOf { it.hits.size } }
+        loaded = true
+    }
+
+    val accent = MaterialTheme.colorScheme.primary
+    fun play(hit: LiveHit, siblings: List<LiveHit>) {
+        container.settings.addXtreamRecent(hit.channel.id)
+        val items = siblings.map { h ->
+            QueueItem(
+                container.xtream.playUrls(h.channel, h.account), WatchEntry.live(h.channel, h.account), h.channel.num ?: 1, h.channel,
+                httpHeaders = if (h.account.id == FourU.account.id) FourU.channelHeaders(h.channel.id) else emptyMap(),
+            )
+        }
+        onPlayed()
+        PlayerActivity.start(context, items, siblings.indexOf(hit).coerceAtLeast(0))
+    }
+
+    val n = node
+    when {
+        !loaded -> Text("نجمع قنواتك…")
+        n == null -> fallback()
+        else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(n.title + (picked?.let { "  ‹  ${it.label}" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            val q = picked
+            LazyColumn(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.45f).coerceIn(150f, 360f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (q == null) {
+                    items(n.qualities) { ql -> QualityRow(ql, colorOf, accent) { if (ql.hits.size <= 1) play(ql.hits.first(), ql.hits) else picked = ql } }
+                } else {
+                    item { TextButton(onClick = { picked = null }, modifier = Modifier.focusFrame()) { Text("‹ الجودات", color = accent) } }
+                    items(q.hits) { hit -> ServerRow(hit, colorOf[hit.account.id] ?: accent, accent) { play(hit, q.hits) } }
+                }
+            }
+        }
+    }
+}
+
+// Compiled once (used for every channel of every account).
+private val FlDigits = Regex("\\d+")
+private val FlUnwanted = Regex("\\b(fr|tk|tr)\\b")
+private val FlFeedPrefix = Regex("^\\s*[\\p{L}0-9]{1,6}\\s*:\\s*")
+private val FlBeinNum = Regex("\\bbe?in\\b\\s*\\d")
+private val FlQualNum = Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr|50fps|60fps)\\b")
+private val FlNonWord = Regex("[^\\p{L}\\p{Nd}]+")
+private val FlBrackets = Regex("[(\\[{][^)\\]}]*[)\\]}]")
+private val FlQual = Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr)\\b")
+private val FlSpaces = Regex("\\s+")

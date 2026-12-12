@@ -103,6 +103,14 @@ async function proxy(req: Request, self: URL, session?: MediaSession): Promise<R
     const named = VIDEO_TYPES[ext];
     if (named) out.set("content-type", named);
   }
+  // Video never goes through this server (the free plan's 5 GB a month lasts a couple of hours of viewing):
+  // streams play in VLC or the Android app straight from their provider. Only small things pass (catalogues, JSON).
+  const length = Number(upstream.headers.get("content-length") ?? 0);
+  if (/^(video|audio)\//i.test(type) || /mpegurl|mp2t/i.test(type) || /octet-stream/i.test(type) && !/\.(php|json|xml|txt)$/i.test(new URL(finalUrl).pathname) ||
+    /\.(m3u8?|ts|mp4|mkv|avi|mov|webm|m4s|aac|mp3)$/i.test(new URL(finalUrl).pathname) || length > 25 * 1024 * 1024) {
+    await upstream.body?.cancel().catch(() => {});
+    return fail(403, "الفيديو ما يمر على السيرفر. افتحه في VLC أو من تطبيق أندرويد.");
+  }
   if (req.method === "HEAD") return new Response(null, { status: upstream.status, headers: out });
   if (/mpegurl/i.test(type) || /\.m3u8?(\?|$)/i.test(new URL(finalUrl).pathname) || session && /\.txt$/i.test(new URL(finalUrl).pathname)) {
     if (!upstream.ok) return new Response(upstream.body, { status: upstream.status, headers: out });
@@ -117,6 +125,572 @@ async function proxy(req: Request, self: URL, session?: MediaSession): Promise<R
     return new Response(rewritePlaylist(text, finalUrl, self, session), { status: upstream.status, headers: out });
   }
   return new Response(upstream.body, { status: upstream.status, headers: out });
+}
+
+// ---------- API-Football behind the server (the key lives only in the FOOTBALL_API_KEY environment variable) ----------
+// The app asks this server, never API-Football itself, so the key is not in the app or the repository. Answers are kept
+// (a shared cache), identical requests in flight are joined, and a daily budget stops it before the plan's limit.
+const FOOTBALL_KEY = Deno.env.get("FOOTBALL_API_KEY") ?? "";
+const FOOTBALL_DAILY = Number(Deno.env.get("FOOTBALL_DAILY_LIMIT") ?? "90");
+const FOOTBALL_PATHS: Record<string, number> = {   // allowed path → minutes kept
+  "fixtures": 5, "fixtures/lineups": 3, "fixtures/events": 1, "fixtures/statistics": 1, "fixtures/players": 2, "fixtures/headtohead": 1440,
+  "standings": 30, "injuries": 30, "predictions": 360, "players/topscorers": 60, "players/topassists": 60, "players/squads": 360,
+  "teams": 720, "coachs": 720, "leagues": 720,
+};
+const FOOTBALL_PARAMS = new Set(["id", "date", "league", "season", "team", "live", "fixture", "h2h", "last", "next", "timezone", "from", "to", "status"]);
+let footballDay = "";
+let footballUsed = 0;
+const footballCache = new Map<string, { at: number; ttl: number; status: number; body: string }>();
+const footballFlight = new Map<string, Promise<{ status: number; body: string }>>();
+
+function footballBudgetLeft(): number {
+  const today = new Date().toISOString().slice(0, 10);
+  if (today !== footballDay) { footballDay = today; footballUsed = 0; }
+  return Math.max(0, FOOTBALL_DAILY - footballUsed);
+}
+
+
+// ---- TV channels per match (Yallakora's public match centre), shared cache, refreshed at most every 15 minutes ----
+type TvRow = { id: string; home: string; away: string; kickoff: number; channels: string[] };
+const tvCache = new Map<string, { at: number; rows: TvRow[] }>();
+function cairoToUtc(day: string, hm: string): number {
+  const [y, mo, d] = day.split("-").map(Number); const [h, mi] = hm.split(":").map(Number);
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Africa/Cairo", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(guess));
+  const g = (t: string) => Number(parts.find((x) => x.type === t)!.value);
+  return guess - (Date.UTC(g("year"), g("month") - 1, g("day"), g("hour"), g("minute")) - guess);
+}
+
+// ---- Kooora's daily "match schedule + channels + commentators" article (also covers Thmanyah matches) ----
+type KoRow = { home: string; away: string; kickoff: number; items: { channel: string; commentator: string }[] };
+let koCache: { at: number; byDate: Record<string, KoRow[]> } | null = null;
+const AR_MONTHS: Record<string, number> = { "يناير": 1, "فبراير": 2, "مارس": 3, "أبريل": 4, "إبريل": 4, "ابريل": 4, "مايو": 5, "يونيو": 6, "يوليو": 7, "أغسطس": 8, "اغسطس": 8, "سبتمبر": 9, "أكتوبر": 10, "اكتوبر": 10, "نوفمبر": 11, "ديسمبر": 12 };
+const KO_HEADERS = { "user-agent": "WatchHub/1.0 (personal app; cached 15 min)", "accept-language": "ar" };
+function koText(html: string): string[] {
+  return html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "").replace(/<[^>]+>/g, "\n")
+    .replace(/&amp;/g, "&").replace(/&nbsp;/g, " ").split("\n").map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+function parseKooora(lines: string[], date: string): KoRow[] {
+  const rows: KoRow[] = [];
+  const timeRe = /^(\d{1,2}):(\d{2}) السعودية/;
+  const [y, mo, d] = date.split("-").map(Number);
+  const stop = (l: string) => /الجولة|^المباراة$|^الموعد$|^القنوات الناقلة$|^التعليق$|^المعلق$|^المعلقون$|إعلان|قد يعجبك|كووورة|KOOORA/.test(l);
+  for (let i = 0; i < lines.length - 1; i++) {
+    const m = timeRe.exec(lines[i + 1] || "");
+    if (!m || !lines[i].includes(" - ") || stop(lines[i])) continue;
+    const [home, away] = lines[i].split(" - ").map((x) => x.trim());
+    const items: { channel: string; commentator: string }[] = [];
+    let j = i + 2;
+    while (j + 1 < lines.length && !timeRe.test(lines[j + 1] || "") && !stop(lines[j]) && !(lines[j].includes(" - ") && timeRe.test(lines[j + 1] || ""))) {
+      if (items.length >= 4 || stop(lines[j + 1]) || (lines[j + 1].includes(" - ") && timeRe.test(lines[j + 2] || ""))) break;
+      items.push({ channel: lines[j], commentator: lines[j + 1] }); j += 2;
+    }
+    // kick-off is printed in Saudi time (UTC+3)
+    rows.push({ home, away, kickoff: Date.UTC(y, mo - 1, d, Number(m[1]) - 3, Number(m[2])), items });
+  }
+  return rows;
+}
+async function koooraAll(): Promise<Record<string, KoRow[]>> {
+  if (koCache && Date.now() - koCache.at < 15 * 60_000) return koCache.byDate;
+  try {
+    const home = await (await fetch("https://www.kooora.com/", { headers: KO_HEADERS })).text();
+    const links = new Set<string>();
+    for (const m of home.matchAll(/<a class="fco-card" href="([^"]+)"[\s\S]{0,3000}?fco-card__headline-text">([^<]+)</g)) {
+      if (m[2].includes("جدول مباريات اليوم")) links.add(m[1]);
+    }
+    const byDate: Record<string, KoRow[]> = {};
+    for (const l of links) {
+      const html = await (await fetch(new URL(l, "https://www.kooora.com").toString(), { headers: KO_HEADERS })).text();
+      const lines = koText(html);
+      const head = lines.find((x) => x.startsWith("جدول مباريات اليوم") && /\d{4}/.test(x)) || "";
+      const dm = head.match(/(\d{1,2}) (\S+) (\d{4})/);
+      if (!dm || !AR_MONTHS[dm[2]]) continue;
+      const date = `${dm[3]}-${String(AR_MONTHS[dm[2]]).padStart(2, "0")}-${dm[1].padStart(2, "0")}`;
+      byDate[date] = parseKooora(lines, date);
+    }
+    if (!Object.keys(byDate).length) throw new Error("no kooora article");
+    koCache = { at: Date.now(), byDate };
+    return byDate;
+  } catch (_e) {
+    return koCache?.byDate ?? {};
+  }
+}
+
+async function tvDay(url: URL): Promise<Response> {
+  const day = url.searchParams.get("date") || "";
+  const hdr = { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Math.abs(Date.parse(day) - Date.now()) > 8 * 86400_000) return new Response(JSON.stringify({ error: "bad date" }), { status: 400, headers: hdr });
+  const hit = tvCache.get(day);
+  const kooora = [...(await koooraAll())[day] ?? [], ...(await koooraAll())[new Date(Date.parse(day) + 86400_000).toISOString().slice(0, 10)] ?? []];
+  if (hit && Date.now() - hit.at < 15 * 60_000) return new Response(JSON.stringify({ source: "yallakora.com + kooora.com", updated: hit.at, rows: hit.rows, kooora }), { headers: hdr });
+  try {
+    const [y, m, d] = day.split("-");
+    const r = await fetch(`https://www.yallakora.com/matches-center?date=${m}/${d}/${y}`, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 15 min)", "accept-language": "ar" } });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const html = await r.text();
+    const rows: TvRow[] = [];
+    for (const it of html.split("<div liveScoreMatchId=").slice(1)) {
+      const id = (it.match(/^"(\d+)"/) || [])[1];
+      const names = [...it.matchAll(/<p>([^<]+)<\/p>/g)].map((x) => x[1].replace(/\s+/g, " ").trim()).filter(Boolean);
+      const time = (it.match(/class="time"[^>]*>\s*(\d{1,2}:\d{2})/) || [])[1];
+      const channels = [...it.matchAll(/class="channel icon-channel">([^<]*)</g)].map((x) => x[1].trim()).filter(Boolean);
+      if (id && names.length >= 2 && time) rows.push({ id, home: names[0], away: names[1], kickoff: cairoToUtc(day, time), channels });
+    }
+    if (!rows.length) throw new Error("no matches parsed");
+    tvCache.set(day, { at: Date.now(), rows });
+    return new Response(JSON.stringify({ source: "yallakora.com + kooora.com", updated: Date.now(), rows, kooora }), { headers: hdr });
+  } catch (e) {
+    if (hit) return new Response(JSON.stringify({ source: "yallakora.com + kooora.com", updated: hit.at, stale: true, rows: hit.rows, kooora }), { headers: hdr });
+    if (kooora.length) return new Response(JSON.stringify({ source: "kooora.com", updated: Date.now(), rows: [], kooora }), { headers: hdr });
+    return new Response(JSON.stringify({ error: String(e) }), { status: 502, headers: hdr });
+  }
+}
+
+
+// ---- Goal clips and match summaries (korascore.net's video list: beIN's own clips on X, official YouTube summaries) ----
+import { ClipItem, loadDoc, loadFile, loadRemote, mergeClips, note as storeNote, prune, remoteEnabled, saveDoc, saveFile, saveRemote, storeLog } from "./lib/clipstore.ts";
+import { allStats, disabledNames, sfetch, xTimeline, fixtures, goalise, highlightly, hot, probe, runSource, scorebat, setEnabled, stat, tieClips, youtubeChannel, YT_CHANNELS } from "./lib/clipsources.ts";
+import type { Fixture } from "./lib/goals.ts";
+// The keyed sources: off until their key is set on the server (Render → Environment).
+stat("btolat:mbc", "MBC Action (X)"); stat("btolat:adsports", "AD Sports (X)"); stat("highlightly", "Highlightly", "HIGHLIGHTLY_KEY"); stat("goalise", "GOALISE", "GOALISE_TOKEN"); stat("scorebat", "ScoreBat", "SCOREBAT_TOKEN");
+// Everything found so far, kept as last-known-good (see lib/clipstore.ts): a source that answers empty or fails removes nothing.
+const clipStore = new Map<string, ClipItem>();
+const clipSources: Record<string, { ok: boolean; at: number; count: number; error?: string; lastGood?: number }> = {};
+function sourceStatus(name: string, ok: boolean, count: number, error?: string) {
+  const prev = clipSources[name];
+  clipSources[name] = { ok, at: Date.now(), count, ...(error ? { error } : {}), lastGood: ok ? Date.now() : prev?.lastGood };
+  const st = stat(name); st.status = ok ? "ok" : "error"; if (ok) { st.lastOk = Date.now(); st.lastError = null; } else st.lastError = error ?? "no data";
+  if (!ok) storeNote(`source ${name} unavailable (${error ?? "no data"}); stored items kept`);
+}
+let storeReady: Promise<void> | null = null;
+let remoteTimer: number | undefined;
+function ensureStore(): Promise<void> {
+  return storeReady ??= (async () => {
+    const f = await loadFile(clipStore);
+    const r = await loadRemote(clipStore);
+    storeNote(`store loaded: ${f} from file, ${r} from firestore (${remoteEnabled ? "on" : "off"}); ${clipStore.size} total`);
+    const off = await loadDoc("clipSwitches").catch(() => null) as string[] | null;
+    for (const n of off ?? (Deno.env.get("CLIPS_DISABLED") ?? "").split(",").filter(Boolean)) setEnabled(n, false);
+  })();
+}
+function saveStore() {
+  prune(clipStore);
+  saveFile(clipStore);
+  if (remoteEnabled && remoteTimer === undefined) remoteTimer = setTimeout(() => { remoteTimer = undefined; saveRemote(clipStore); }, 20_000);
+}
+let clipsCache: { at: number; items: ClipItem[] } | null = null;
+let clipsBusy: Promise<void> | null = null;
+// The older pages (about two weeks back) change slowly: read them every 30 minutes.
+let clipsOld: { at: number; pages: string[] } | null = null;
+let koraPages: { at: number; pages: string[] } | null = null;
+
+// ---- Thmanyah's own goal clips (its official X posts, found through btolat's Saudi league video list) and its YouTube summaries.
+// Only official posts are used, shown in X's / YouTube's own player (sharing an official post is what Thmanyah's content guide
+// allows); nothing is downloaded.
+const thmPage = new Map<string, { tweet: string | null; yt: string | null }>();   // btolat video id -> what it embeds
+const thmTweet = new Map<string, { user: string; text: string; at: number; video: string[] } | null>();
+/** The playable files X's own embed uses for a post's video (its CDN, video.twimg.com): a 720p MP4, then the adaptive HLS list. */
+function xVideo(j: any): string[] {
+  const v = (j?.mediaDetails || []).find((m: any) => m?.type === "video")?.video_info?.variants || [];
+  const mp4 = v.filter((x: any) => x.content_type === "video/mp4" && x.bitrate).sort((a: any, b: any) => b.bitrate - a.bitrate);
+  const best = mp4.find((x: any) => x.bitrate <= 2_500_000) || mp4[mp4.length - 1];
+  const hls = v.find((x: any) => x.content_type === "application/x-mpegURL");
+  return [best?.url, hls?.url].filter((u: unknown): u is string => typeof u === "string" && u.startsWith("https://video.twimg.com/"));
+}
+async function xPost(id: string): Promise<{ user: string; text: string; at: number; video: string[] } | null> {
+  if (thmTweet.has(id)) return thmTweet.get(id)!;
+  // X's public embed data for one post (what the official embed reads): who posted it, its words, when, its video files.
+  const j = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&lang=ar&token=4`, { headers: UA_HDR }).then((r) => r.ok ? r.json() : null).catch(() => null);
+  const v = j ? { user: String(j.user?.screen_name || ""), text: String(j.text || ""), at: Date.parse(j.created_at), video: xVideo(j) } : null;
+  if (v || thmTweet.size > 3000) thmTweet.set(id, v);
+  return v;
+}
+/** «ثالث أهداف الهلال» / «الهدف الثاني للأهلي» / «هدف التعاون الأول»: which of the club's goals this is (0 when not said). */
+function goalNumber(plain: string): number {
+  if (!/هدف|اهداف/.test(plain)) return 0;
+  const w = ["اول", "ثاني", "ثالث", "رابع", "خامس", "سادس", "سابع"];
+  // Only an ordinal tied to the word goal: «ثالث اهداف», «الهدف الثالث», «هدف التعاون الاول» (not «الشوط الاول»).
+  const o = "(اول|ثاني|ثالث|رابع|خامس|سادس|سابع)";
+  const m = plain.match(new RegExp(`(?:^|\\s)(?:ال)?${o}\\s+(?:ال)?اهداف`)) || plain.match(new RegExp(`(?:^|\\s)الهدف\\s+ال${o}(?:ه)?(?=\\s|$)`))
+    || plain.match(new RegExp(`(?:^|\\s)هدف\\s+\\S+\\s+ال${o}(?:ه)?(?=\\s|$)`));
+  return m ? w.indexOf(m[1]) + 1 : 0;
+}
+let thmCache: { at: number; items: ClipItem[] } | null = null;
+const UA_HDR = { "user-agent": "WatchHub/1.0 (personal app; cached 75 s)", "accept-language": "ar" };
+function arn(s: string) { return s.replace(/ـ/g, "").replace(/[\u064B-\u0652]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه"); }
+function clubKey(s: string) { return arn(s).trim().replace(/^ال/, ""); }
+/** Which club scored, from the post's words: the conceding club follows «شباك» / «مرمى»; the first other club named scored. */
+function scorerSide(text: string, home: string, away: string): string {
+  const t = arn(text.replace(/#\S+/g, " ")).replace(/(شباك|مرمى|مرمي)\s+\S+/g, " ");
+  const h = clubKey(home), a = clubKey(away);
+  const ih = h.length > 2 ? t.indexOf(h) : -1, ia = a.length > 2 ? t.indexOf(a) : -1;
+  if (ih < 0 && ia < 0) return "";
+  if (ia < 0 || (ih >= 0 && ih < ia)) return "home";
+  return "away";
+}
+async function thmanyahItems(): Promise<ClipItem[]> {
+  if (thmCache && Date.now() - thmCache.at < 75_000) return thmCache.items;
+  const items: ClipItem[] = [];
+  try {
+    const list = await fetch("https://www.btolat.com/league/videos/1368/saudi-professional-league", { headers: UA_HDR }).then((r) => r.ok ? r.text() : "");
+    if (!list) throw new Error("btolat gave no answer");
+    const cards = [...list.matchAll(/<a href='\/video\/(\d+)'>[\s\S]*?<h3>([^<]*)<\/h3>/g)].map((m) => ({ id: m[1], title: m[2].trim() }));
+    let fetched = 0;
+    for (const c of cards) {
+      if (!thmPage.has(c.id) && fetched < 12) {
+        fetched++;
+        const page = await fetch("https://www.btolat.com/video/" + c.id, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+        thmPage.set(c.id, { tweet: (page.match(/Tweet\.html\?id=(\d+)/) || [])[1] || null, yt: (page.match(/youtube\.com\/embed\/([A-Za-z0-9_-]{11})/) || [])[1] || null });
+      }
+      const e = thmPage.get(c.id); if (!e?.tweet) continue;
+      await xPost(e.tweet);
+    }
+    const seen = new Set<string>();
+    for (const [, e] of thmPage) {
+      if (!e.tweet || seen.has(e.tweet)) continue; seen.add(e.tweet);
+      const tw = thmTweet.get(e.tweet); if (!tw || tw.user.toLowerCase() !== "thmanyahsports") continue;
+      const tag = (tw.text.match(/#([^\s#_]+)_([^\s#]+)/) || []);
+      const home = tag[1] || "", away = (tag[2] || "").replace(/[\u2066-\u2069]/g, "");
+      const plain = arn(tw.text);
+      const cancelled = /الغاء|ملغي|يلغي|الفار|VAR/i.test(plain) && !/يحتسب|احتسب/.test(plain);
+      // A goal post says it scored; a near miss (the bar, the post) without a goal is not one; a goal ruled out by VAR is not one.
+      const scored = /هدف|اهداف|يسجل|سجل|يمنح|يعدل|يعزز/.test(plain);
+      const nearMiss = /العارضه|القائم/.test(plain) && !/يسجل|سجل|هدف/.test(plain);
+      const kind = !cancelled && scored && !nearMiss ? "goal" : "other";
+      const com = (tw.text.match(/بصوت\s+معلّ?ق\s*«?ثمانية»?\s+([^@\n\u2066]+)/) || [])[1]?.trim() || null;
+      items.push({ id: e.tweet, platform: "x", kind, title: tw.text.split("\n")[0].trim(), thumb: null, slug: "", home, away, at: tw.at,
+        date: new Date(tw.at + 3 * 3600_000).toISOString().slice(0, 10), source: "thmanyah", team: kind === "goal" ? scorerSide(tw.text, home, away) : "", commentator: com,
+        video: tw.video, nth: kind === "goal" ? goalNumber(plain) : 0 });
+    }
+    // Thmanyah's YouTube: «أهداف المباراة: الأهلي ضد التعاون 3-1» / «ملخص المباراة: …» shortly after the match.
+    const feed = await fetch("https://www.youtube.com/feeds/videos.xml?channel_id=UCj-2hfXdYPPNcLqcBeW3y8g", { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    for (const m of feed.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
+      const title = ((m[1].match(/<title>([^<]*)<\/title>/) || [])[1] || "").replace(/&amp;/g, "&");
+      const t = title.match(/^(أهداف|ملخص) المباراة:\s*(.+?)\s+ضد\s+(.+?)\s+\d+\s*-\s*\d+/);
+      if (!t) continue;
+      const vid = (m[1].match(/<yt:videoId>([^<]+)</) || [])[1]; const pub = Date.parse((m[1].match(/<published>([^<]+)</) || [])[1] || "");
+      if (!vid) continue;
+      items.push({ id: vid, platform: "yt", kind: t[1] === "أهداف" ? "summary" : "summary2", title, thumb: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`, slug: "", home: t[2], away: t[3], at: null,
+        date: isNaN(pub) ? null : new Date(pub + 3 * 3600_000).toISOString().slice(0, 10), source: "thmanyah" });
+    }
+    thmCache = { at: Date.now(), items };
+  } catch (_e) { return thmCache?.items ?? []; }
+  return items;
+}
+
+// ---- Match summaries, found on their own (not tied to the goal clips): beIN SPORTS' YouTube channel posts «ملخص مباراة A وB | league».
+const YT_SUMMARY_CHANNELS = [{ id: "UCJUCcJUeh0Cz2xyKwkw5Q1w", name: "beIN SPORTS" }];
+async function ytSummaryItems(): Promise<ClipItem[]> {
+  const out: ClipItem[] = [];
+  for (const ch of YT_SUMMARY_CHANNELS) {
+    const feed = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${ch.id}`, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    if (!feed) { sourceStatus("youtube:" + ch.name, false, 0, "no answer"); continue; }
+    let n = 0;
+    for (const m of feed.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
+      const title = ((m[1].match(/<title>([^<]*)<\/title>/) || [])[1] || "").replace(/&amp;/g, "&").trim();
+      const t = title.match(/^ملخص(?:\s+و?أهداف)?\s+مباراة\s+(.+?)\s*\|\s*(.+)$/);
+      if (!t) continue;
+      const vid = (m[1].match(/<yt:videoId>([^<]+)</) || [])[1]; const pub = Date.parse((m[1].match(/<published>([^<]+)</) || [])[1] || "");
+      if (!vid || isNaN(pub)) continue;
+      // «آرسنال ومانشستر سيتي»: the second club's name starts with «و» right after the space.
+      const names = t[1].trim().split(/\s+و(?=\S)/);
+      out.push({ id: vid, platform: "yt", kind: "summary", title, thumb: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`, slug: "", home: names[0]?.trim() ?? "", away: names.slice(1).join(" و").trim(),
+        at: pub, date: new Date(pub + 3 * 3600_000).toISOString().slice(0, 10), source: "youtube:" + ch.name });
+      n++;
+    }
+    sourceStatus("youtube:" + ch.name, true, n);
+  }
+  return out;
+}
+
+// ---- beIN's own goal posts on X for the big European leagues, found through btolat's league video lists within minutes of
+// the goal (korascore lists only some of them). Only official beIN / Thmanyah posts are used; nothing is re-hosted.
+const BT_LEAGUES: { list: string; espn: string }[] = [
+  { list: "1204/premier-league", espn: "eng.1" }, { list: "1399/primera", espn: "esp.1" }, { list: "1269/serie-a", espn: "ita.1" },
+  { list: "1005/champleague", espn: "uefa.champions" }, { list: "1007/europaleague", espn: "uefa.europa" },
+  { list: "1229/playoffs12", espn: "ger.1" }, { list: "1221/ligue-1", espn: "fra.1" }, { list: "1198/fa-cup", espn: "eng.fa" },
+  { list: "1199/carling-cup", espn: "eng.league_cup" }, { list: "1397/cup", espn: "esp.copa_del_rey" }, { list: "1264/cup", espn: "ita.coppa_italia" },
+  { list: "1226/cup", espn: "ger.dfb_pokal" }, { list: "1218/cup", espn: "fra.coupe_de_france" }, { list: "1022/afc-champions-league", espn: "afc.champions" },
+];
+const btPage = new Map<string, { tweet: string | null; teams: { en: string; ar: string }[]; thumb: string | null } | null>();
+const espnDay = new Map<string, { at: number; games: { id: string; home: string; away: string }[] }>();
+const enKey = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
+async function espnGames(league: string, day: string): Promise<{ id: string; home: string; away: string }[]> {
+  const k = league + day; const c = espnDay.get(k);
+  if (c && Date.now() - c.at < 10 * 60_000) return c.games;
+  const j = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${league}/scoreboard?dates=${day.replace(/-/g, "")}`, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 10 min)" } }).then((r) => r.ok ? r.json() : null).catch(() => null);
+  const games = (j?.events || []).map((e: any) => {
+    const cs = e?.competitions?.[0]?.competitors || [];
+    const n = (side: string) => enKey(cs.find((x: any) => x.homeAway === side)?.team?.displayName || "");
+    return { id: String(e.id), home: n("home"), away: n("away") };
+  });
+  if (j) espnDay.set(k, { at: Date.now(), games });
+  return games;
+}
+const sameEn = (a: string, b: string) => a.length >= 3 && b.length >= 3 && (a === b || a.includes(b) || b.includes(a));
+let btCache: { at: number; items: ClipItem[] } | null = null;
+const BT_PAGES = Math.max(1, Math.min(8, Number(Deno.env.get("BTOLAT_PAGES") ?? "1")));
+const btLast = new Map<string, { at: number; items: ClipItem[] }>();
+/** A league's list is read every minute while one of its matches is on or just over, else every 30 minutes (to save data). */
+async function btolatBeinItems(hotLeagues: Set<string>): Promise<ClipItem[]> {
+  if (btCache && Date.now() - btCache.at < 60_000) return btCache.items;
+  const all: ClipItem[] = [];
+  for (const lg of BT_LEAGUES) {
+    const last = btLast.get(lg.list);
+    if (last && !hotLeagues.has(lg.espn) && Date.now() - last.at < 30 * 60_000) { all.push(...last.items); continue; }
+    const items: ClipItem[] = [];
+    // The first page (15 newest) every time; older pages only when asked (BTOLAT_PAGES, for a catch-up).
+    let list = "";
+    for (let pg = 1; pg <= BT_PAGES; pg++) list += await sfetch("btolat:bein", "https://www.btolat.com/league/videos/" + lg.list + (pg > 1 ? `?p=${pg}` : ""), { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    const cards = [...list.matchAll(/<a href='\/video\/(\d+)'>[\s\S]*?data-original="([^"]*)"[\s\S]*?<h3>([^<]*)<\/h3>/g)].map((m) => ({ id: m[1], thumb: m[2], title: m[3].trim() }));
+    let fetched = 0;
+    for (const c of cards) {
+      if (!btPage.has(c.id) && fetched < 10 * BT_PAGES) {
+        fetched++;
+        const page = await sfetch("btolat:bein", "https://www.btolat.com/video/" + c.id, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+        if (!page) continue;
+        const teams = [...page.matchAll(/<a href="\/team\/\d+\/([a-z0-9-]+)" itemprop="item"><span itemprop="name">([^<]*)<\/span>/g)].map((t) => ({ en: enKey(t[1]), ar: t[2].trim() }));
+        btPage.set(c.id, { tweet: (page.match(/Tweet\.html\?id=(\d+)/) || [])[1] || null, teams, thumb: c.thumb || null });
+      }
+      const p = btPage.get(c.id); if (!p?.tweet || p.teams.length < 2) continue;
+      const tw = await xPost(p.tweet);
+      // Only the rights holders' own accounts in the region: beIN, Thmanyah (Saudi league), MBC Action (Bundesliga), AD Sports (Serie A).
+      if (!tw || !/^(beinsports|thmanyahsports|mbcaction|adsportstv)$/i.test(tw.user) || !tw.video.length) continue;
+      // Home first, as ESPN has the fixture (the page lists the two clubs in no fixed order).
+      const day = new Date(tw.at + 3 * 3600_000).toISOString().slice(0, 10);
+      const prev = new Date(tw.at + 3 * 3600_000 - 86400_000).toISOString().slice(0, 10);
+      const games = [...await espnGames(lg.espn, day), ...await espnGames(lg.espn, prev)];
+      let [h, a] = [p.teams[0], p.teams[1]];
+      const g = games.find((x) => (sameEn(x.home, h.en) && sameEn(x.away, a.en)) || (sameEn(x.home, a.en) && sameEn(x.away, h.en)));
+      if (!g) continue;
+      if (sameEn(g.home, a.en) && !sameEn(g.home, h.en)) [h, a] = [a, h];
+      const plain = arn(c.title + " " + tw.text);
+      const kind = /^(اهداف|ملخص)/.test(arn(c.title)) ? "summary" : /^هدف/.test(arn(c.title)) && !/يحرم|ينقذ|يتصدي|يهدر|الغاء|ملغي/.test(plain) ? "goal" : "other";
+      // The club that conceded follows «مرمي» / «شباك»: the other one scored.
+      const conc = (arn(c.title).match(/(?:مرمي|شباك)\s+(.+?)(?:\s+ب|\s+في|\s*\(|$)/) || [])[1] || "";
+      const team = kind !== "goal" ? "" : conc && clubKey(h.ar).startsWith(clubKey(conc).split(" ")[0]) ? "away" : conc && clubKey(a.ar).startsWith(clubKey(conc).split(" ")[0]) ? "home" : scorerSide(tw.text, h.ar, a.ar);
+      items.push({ id: p.tweet, platform: "x", kind, title: tw.text.split("\n")[0].replace(/https:\/\/t\.co\/\S+/g, "").trim() || c.title, thumb: p.thumb, slug: `${h.en}-vs-${a.en}`,
+        home: h.ar, away: a.ar, at: tw.at, date: day, source: tw.user.toLowerCase() === "thmanyahsports" ? "thmanyah" : tw.user.toLowerCase() === "mbcaction" ? "btolat:mbc" : tw.user.toLowerCase() === "adsportstv" ? "btolat:adsports" : "btolat:bein", team, video: tw.video, nth: kind === "goal" ? goalNumber(plain) : 0,
+        matchId: g.id, league: lg.espn });
+    }
+    btLast.set(lg.list, { at: Date.now(), items }); all.push(...items);
+  }
+  btCache = { at: Date.now(), items: all };
+  return all;
+}
+
+/** Checks a few direct video links per refresh (newest first): a dead X link is renewed from its post; else marked bad (kept). */
+async function checkLinks(recent: ClipItem[]): Promise<number> {
+  let n = 0, budget = 8;
+  for (const c of recent.filter((c) => c.video?.length && (!c.checkedAt || Date.now() - c.checkedAt > 6 * 3600_000)).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))) {
+    if (budget-- <= 0) break;
+    const ok = await probe(c.source || "korascore", c.video![0]);
+    c.checkedAt = Date.now();
+    if (ok) { c.linkState = "ok"; continue; }
+    if (c.platform === "x") {
+      thmTweet.delete(c.id);
+      const p = await xPost(c.id);
+      if (p?.video.length && p.video[0] !== c.video![0] && await probe(c.source || "korascore", p.video[0])) { c.video = p.video; c.linkState = "renewed"; n++; continue; }
+    }
+    c.linkState = "bad"; n++;
+  }
+  return n;
+}
+
+// ---- Source panel (owner only: needs CLIPS_ADMIN_KEY; not linked from the app) ----
+function adminOk(url: URL) { const k = Deno.env.get("CLIPS_ADMIN_KEY") ?? ""; return k.length >= 8 && url.searchParams.get("key") === k; }
+async function clipsAdmin(req: Request, url: URL): Promise<Response> {
+  if (!adminOk(url)) return new Response("not found", { status: 404 });
+  await ensureStore();
+  if (req.method === "POST") {
+    const name = url.searchParams.get("src") ?? ""; const on = url.searchParams.get("on") === "1";
+    if (name) { setEnabled(name, on); await saveDoc("clipSwitches", disabledNames()); storeNote(`source ${name} ${on ? "on" : "off"}`); }
+    return Response.redirect(`${url.origin}/clips/admin?key=${encodeURIComponent(url.searchParams.get("key")!)}`, 303);
+  }
+  // What each source has in the store (all it ever found, kept), not just its last answer.
+  const have: Record<string, { g: number; s: number; tied: number }> = {};
+  for (const c of clipStore.values()) {
+    const h = have[c.source || "korascore"] ??= { g: 0, s: 0, tied: 0 };
+    if (c.kind === "goal") h.g++; else if (c.kind.startsWith("summary")) h.s++;
+    if (c.goalIdx != null) h.tied++;
+  }
+  const rows = allStats().filter((s) => s.name !== "check").map((s) => {
+    const h = have[s.name] ?? { g: 0, s: 0, tied: 0 };
+    const avg = s.delayN ? Math.round(s.delaySum / s.delayN / 60_000) + " د" : "—";
+    const play = s.probed ? Math.round(100 * s.probeOk / s.probed) + "% (" + s.probed + ")" : "—";
+    const status = !s.enabled ? "معطّل" : s.status === "no-key" ? "يحتاج مفتاح " + s.needsKey : s.status === "ok" ? "يعمل" : s.status === "backoff" ? "متوقف مؤقتاً" : s.status === "error" ? "خطأ" : s.status;
+    const t = (ms: number | null) => ms ? new Date(ms + 3 * 3600_000).toISOString().slice(5, 16).replace("T", " ") : "—";
+    const k = encodeURIComponent(url.searchParams.get("key")!);
+    return `<tr><td>${s.label}</td><td>${status}</td><td>${h.g}</td><td>${h.s}</td><td>${h.tied}</td><td>${play}</td><td>${avg}</td><td>${s.badLinks}</td><td>${s.requests}</td><td>${s.skippedRegion}</td><td>${t(s.lastOk)}</td><td title="${(s.lastError ?? "").replace(/"/g, "'")}">${s.lastError ? "⚠" : ""}</td>
+      <td><form method="post" action="/clips/admin?key=${k}&src=${encodeURIComponent(s.name)}&on=${s.enabled ? 0 : 1}"><button>${s.enabled ? "تعطيل" : "تفعيل"}</button></form></td></tr>`;
+  }).join("");
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>مصادر الأهداف</title>
+<style>body{font-family:system-ui;background:#111;color:#eee;margin:16px}table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid #333;padding:6px;text-align:center}th{background:#222}button{padding:4px 10px}</style>
+<h2 dir="rtl">مصادر الأهداف والملخصات</h2><p dir="rtl">المخزّن: ${clipStore.size} · الحفظ الدائم: ${remoteEnabled ? "Firestore" : "ملف فقط"}</p>
+<div style="overflow-x:auto"><table dir="rtl"><tr><th>المصدر</th><th>الحالة</th><th>أهداف</th><th>ملخصات</th><th>أهداف مربوطة بهدفها</th><th>روابط تعمل</th><th>متوسط التأخر</th><th>روابط معطلة</th><th>طلبات</th><th>محجوب في السعودية</th><th>آخر نجاح</th><th></th><th></th></tr>${rows}</table></div>
+<pre dir="ltr" style="font-size:11px;color:#999">${storeLog.slice(0, 40).join("\n")}</pre>`;
+  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+}
+
+/** Per-match view: every goal of the match (from ESPN) with the clips tied to it, and the summaries, with a state each. */
+async function clipsForMatch(url: URL): Promise<Response> {
+  await ensureStore();
+  const id = url.searchParams.get("id") ?? "";
+  const list = [...clipStore.values()].filter((c) => c.matchId === id);
+  const goals = new Map<number, ClipItem[]>();
+  for (const c of list) if (c.kind === "goal" && c.goalIdx != null) (goals.get(c.goalIdx) ?? goals.set(c.goalIdx, []).get(c.goalIdx)!).push(c);
+  return new Response(JSON.stringify({ id, goals: Object.fromEntries(goals), summaries: list.filter((c) => c.kind.startsWith("summary")), untied: list.filter((c) => c.kind === "goal" && c.goalIdx == null) }),
+    { headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" } });
+}
+
+// Background search: every minute while a followed match is on or just over (so a goal's clip is found without anyone
+// asking), every 10 minutes otherwise. One search on the server for every device.
+let lastBg = 0;
+setInterval(async () => {
+  try {
+    const fx = await fixtures(0).catch(() => [] as Fixture[]);
+    const every = hot(fx).length ? 60_000 : 10 * 60_000;
+    if (Date.now() - lastBg < every - 5_000) return;
+    lastBg = Date.now(); clipsCache = null;
+    await clipsList();
+  } catch (_e) { /* the next tick tries again */ }
+}, 60_000);
+
+async function clipsList(): Promise<Response> {
+  const hdr = { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" };
+  await ensureStore();
+  if (clipsCache && Date.now() - clipsCache.at < 75_000) return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, sources: clipSources, items: clipsCache.items }), { headers: hdr });
+  // One refresh at a time: two requests never race on the store.
+  if (clipsBusy) return clipsBusy.then(() => clipsList());
+  let release!: () => void; clipsBusy = new Promise<void>((r) => release = r);
+  try {
+    const get = (p: string) => sfetch("korascore", "https://korascore.net/videos/" + p, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 90 s)", "accept-language": "ar" } }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    // Fixtures first: what is on now decides how often each list is read (data is limited on the free plan).
+    const fx = await fixtures(2).catch(() => [] as Fixture[]);
+    const hotFx = hot(fx);
+    const busy = hotFx.length > 0;
+    const hotLeagues = new Set(hotFx.map((f) => f.league));
+    const koraOn = stat("korascore").enabled && (busy || !koraPages || Date.now() - koraPages.at > 10 * 60_000);
+    const fresh = koraOn ? await Promise.all(["", "page/2/", "page/3/"].map(get)) : (koraPages?.pages ?? []);
+    if (koraOn && fresh.some((h) => h)) koraPages = { at: Date.now(), pages: fresh };
+    if (koraOn) sourceStatus("korascore", fresh.some((h) => h), 0, fresh.some((h) => h) ? undefined : "no page answered");
+    if (koraOn && (!clipsOld || Date.now() - clipsOld.at > 2 * 3600_000)) {
+      const old = await Promise.all([4, 5, 6, 7, 8, 9].map((n) => get(`page/${n}/`)));
+      if (old.some((h) => h)) clipsOld = { at: Date.now(), pages: old };
+    }
+    const pages = stat("korascore").enabled ? [...fresh, ...(clipsOld?.pages ?? [])] : [];
+    const seen = new Set<string>(); const items: ClipItem[] = [];
+    for (const html of pages) {
+      for (const m of html.matchAll(/<a class="ksl-vc" href="https:\/\/korascore\.net\/video\/([^"\/]+)\/">([\s\S]*?)<\/a>/g)) {
+        const key = m[1]; if (seen.has(key)) continue; seen.add(key);
+        const body = m[2];
+        const x = key.match(/^x(\d+)(?:-(.*))?$/);
+        const yt = x ? null : key.match(/^([A-Za-z0-9_-]{11})(?:-(.*))?$/);
+        if (!x && !yt) continue;
+        const id = x ? x[1] : yt![1]; const slug = (x ? x[2] : yt![2]) || "";
+        const alts = [...body.matchAll(/<img class="[^"]*" src="[^"]*ksl-logos[^"]*" alt="([^"]*)"/g)].map((a) => a[1]);
+        const kindAr = (body.match(/class="ksl-vc-b[^"]*">([^<]*)</) || [])[1] || "";
+        // «… يهدر فرصة» / a save / the bar, with no goal in it, is not a goal clip even when the list files it as one.
+        const missOnly = /يهدر|اهدار|إهدار|العارضة|القائم|يتصدى|تصدي|ينقذ/.test(m[2]) && !/يسجل|سجّل|سجل|هدف|يضاعف|يدرك|يمنح|يفتتح|يقلص|يعادل|يتقدم/.test((m[2].match(/class="ksl-vc-t">([^<]*)</) || [])[1] || "");
+        const kind = missOnly ? "other" : /هدف/.test(kindAr) || slug.endsWith("-goal") ? "goal" : /ملخص/.test(kindAr) || slug.endsWith("-highlights") ? "summary" : /كاملة/.test(kindAr) || slug.endsWith("-full-match") ? "full" : "other";
+        const title = ((body.match(/class="ksl-vc-t">([^<]*)</) || [])[1] || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").trim();
+        const thumb = (body.match(/<img src="([^"]+)"/) || [])[1] || null;
+        // An X post id holds its own time (when beIN posted the clip).
+        const at = x ? Number((BigInt(id) >> 22n) + 1288834974657n) : null;
+        // The listing's own date ("24 نوفمبر 2026"), so a summary is tied to the right meeting of the two clubs.
+        const dm = (body.match(/class="ksl-vc-d">(\d{1,2}) (\S+) (\d{4})</) || []);
+        let date = dm[1] && AR_MONTHS[dm[2]] ? `${dm[3]}-${String(AR_MONTHS[dm[2]]).padStart(2, "0")}-${dm[1].padStart(2, "0")}` : null;
+        if (!date) {
+          // Recent ones say «منذ 10 ساعات» / «منذ 5 دقائق» / «منذ يوم»: turn that into a date (Saudi time).
+          const rel = (body.match(/class="ksl-vc-d">منذ\s*(\d+)?\s*([^<]*)</) || []);
+          if (rel[2] !== undefined) {
+            const n = Number(rel[1] || 1); const unit = rel[2];
+            const ms = /دقيق|دقائق/.test(unit) ? n * 60_000 : /ساع/.test(unit) ? n * 3600_000 : /يوم|أيام/.test(unit) ? n * 86400_000 : 0;
+            date = new Date(Date.now() - ms + 3 * 3600_000).toISOString().slice(0, 10);
+          }
+        }
+        items.push({ id, platform: x ? "x" : "yt", kind, title, thumb, slug: slug.replace(/-(goal|highlights|full-match)$/, ""), home: alts[0] || "", away: alts[1] || "", at, date, source: "korascore" });
+      }
+    }
+    // beIN's goal posts: the same official video files, read a few posts at a time (kept once read).
+    const need = items.filter((c) => c.platform === "x" && c.kind === "goal" && !thmTweet.has(c.id)).slice(0, 24);
+    for (let i = 0; i < need.length; i += 6) await Promise.all(need.slice(i, i + 6).map((c) => xPost(c.id)));
+    for (const c of items) if (c.platform === "x") { const p = thmTweet.get(c.id); if (p?.video.length) c.video = p.video; }
+    if (clipSources.korascore) clipSources.korascore.count = items.length;
+    const thm = !stat("thmanyah").enabled ? [] : await thmanyahItems().then((x) => { sourceStatus("thmanyah", true, x.length); return x; }).catch((e) => { sourceStatus("thmanyah", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    const yts = !stat("youtube:beIN SPORTS").enabled ? [] : await ytSummaryItems().catch((e) => { sourceStatus("youtube", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    const bts = !stat("btolat:bein").enabled ? [] : await btolatBeinItems(hotLeagues).then((x) => { sourceStatus("btolat:bein", true, x.length); return x; }).catch((e) => { sourceStatus("btolat:bein", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    // The new sources: official YouTube channels and the keyed APIs, more often while a match is on or just over.
+    const extra: ClipItem[] = [];
+    for (const ch of YT_CHANNELS) extra.push(...await runSource("yt:" + ch.name, busy ? 2 * 60_000 : 20 * 60_000, () => youtubeChannel(ch, fx)));
+    extra.push(...await runSource("x:beINSPORTS", busy ? 2 * 60_000 : 15 * 60_000, () => xTimeline("x:beINSPORTS", "beINSPORTS", xPost), "beIN SPORTS (X)"));
+    extra.push(...await runSource("highlightly", busy ? 15 * 60_000 : 60 * 60_000, () => highlightly(fx)));
+    extra.push(...await runSource("goalise", busy ? 5 * 60_000 : 30 * 60_000, () => goalise(fx)));
+    extra.push(...await runSource("scorebat", busy ? 10 * 60_000 : 30 * 60_000, () => scorebat(fx)));
+    const r = mergeClips(clipStore, [...items, ...thm, ...yts, ...bts, ...extra]);
+    // Every recent clip tied to its ESPN match and, for a goal clip, to its very goal (never re-tied once tied).
+    const recent = [...clipStore.values()].filter((c) => (c.at ?? (c.date ? Date.parse(c.date) : 0)) > Date.now() - 3 * 86400_000);
+    const tied = fx.length ? await tieClips(recent, fx).catch((e) => { storeNote("tie failed: " + String(e).slice(0, 60)); return 0; }) : 0;
+    // Direct links checked (a real video answer); a dead one is renewed from its official post, else marked, never dropped.
+    const relinked = await checkLinks(recent);
+    if (r.added || r.updated || tied || relinked) { storeNote(`merged: +${r.added} new, ${r.updated} updated, ${tied} tied, ${relinked} relinked, ${clipStore.size} stored`); saveStore(); }
+  } catch (e) {
+    // Whatever went wrong, the stored clips are still answered.
+    storeNote("refresh failed: " + String(e).slice(0, 80));
+  } finally { release(); clipsBusy = null; }
+  const all = [...clipStore.values()];
+  if (!all.length) return new Response(JSON.stringify({ error: "no clips yet", sources: clipSources }), { status: 502, headers: hdr });
+  clipsCache = { at: Date.now(), items: all };
+  return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, sources: clipSources, items: all }), { headers: hdr });
+}
+
+/** Diagnostics: the state of every source and the latest store log (no keys, no secrets). */
+async function clipsDiag(): Promise<Response> {
+  await ensureStore();
+  const byKind: Record<string, number> = {};
+  for (const c of clipStore.values()) byKind[c.kind + (c.source ? "/" + c.source : "")] = (byKind[c.kind + (c.source ? "/" + c.source : "")] ?? 0) + 1;
+  return new Response(JSON.stringify({ stored: clipStore.size, byKind, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, stats: allStats().map((x) => ({ name: x.name, status: x.status, requests: x.requests, lastOk: x.lastOk, lastError: x.lastError, probed: x.probed, probeOk: x.probeOk })), log: storeLog.slice(0, 60) }, null, 1), {
+    headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" },
+  });
+}
+
+async function footballProxy(url: URL): Promise<Response> {
+  const json = (status: number, obj: unknown, extra: Record<string, string> = {}) =>
+    new Response(JSON.stringify(obj), { status, headers: { ...CORS, "content-type": "application/json; charset=utf-8", ...extra } });
+  const path = url.pathname.replace(/^\/football\//, "").replace(/\/+$/, "");
+  if (path === "status") return json(200, { configured: !!FOOTBALL_KEY, dailyLimit: FOOTBALL_DAILY, left: footballBudgetLeft(), cached: footballCache.size });
+  if (!FOOTBALL_KEY) return json(503, { error: "FOOTBALL_API_KEY is not set on the server" });
+  const minutes = FOOTBALL_PATHS[path];
+  if (minutes === undefined) return json(404, { error: "path not allowed" });
+  const q = new URLSearchParams();
+  [...url.searchParams.entries()].filter(([k]) => FOOTBALL_PARAMS.has(k)).sort(([a], [b]) => a.localeCompare(b)).forEach(([k, v]) => q.set(k, v.slice(0, 40)));
+  const key = `${path}?${q}`;
+  const live = q.get("live") !== null;
+  const ttl = (live ? 1 : minutes) * 60_000;
+  const hit = footballCache.get(key);
+  const age = hit ? Date.now() - hit.at : Infinity;
+  const left = () => ({ "x-football-budget-left": String(footballBudgetLeft()), "cache-control": "public, max-age=30" });
+  if (hit && age < ttl) return new Response(hit.body, { status: hit.status, headers: { ...CORS, "content-type": "application/json; charset=utf-8", ...left() } });
+  if (footballBudgetLeft() <= 0) {
+    // Over the day's budget: an old answer is better than none.
+    if (hit) return new Response(hit.body, { status: hit.status, headers: { ...CORS, "content-type": "application/json; charset=utf-8", "x-football-stale": "1", ...left() } });
+    return json(429, { error: "daily API-Football budget reached" }, left());
+  }
+  let pending = footballFlight.get(key);
+  if (!pending) {
+    footballUsed++;
+    pending = fetch(`https://v3.football.api-sports.io/${path}?${q}`, { headers: { "x-apisports-key": FOOTBALL_KEY }, signal: AbortSignal.timeout(20000) })
+      .then(async (r) => ({ status: r.status, body: await r.text() }))
+      .catch(() => ({ status: 502, body: JSON.stringify({ error: "could not reach API-Football" }) }))
+      .finally(() => footballFlight.delete(key));
+    footballFlight.set(key, pending);
+  }
+  const res = await pending;
+  // Only good answers are kept (an error body, or one with API-Football's own "errors", is not cached).
+  let ok = res.status === 200;
+  try { const j = JSON.parse(res.body); if (j.errors && (Array.isArray(j.errors) ? j.errors.length : Object.keys(j.errors).length)) ok = false; } catch { ok = false; }
+  if (ok) footballCache.set(key, { at: Date.now(), ttl, status: res.status, body: res.body });
+  return new Response(res.body, { status: res.status, headers: { ...CORS, "content-type": "application/json; charset=utf-8", ...left() } });
 }
 
 // 4U TV 1.1.0 uses a public Xtream catalogue and public Supabase live-channel reads.
@@ -315,6 +889,133 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+// ---------- title ratings (IMDb, Metacritic) and the anime's MyAnimeList id, asked by the app ----------
+// Looked up here rather than on the phone: the services answer a server reliably. Kept 6 hours per question.
+const metaCache = new Map<string, { at: number; body: unknown }>();
+
+async function imdbRating(id: string, errors: string[]) {
+  const ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+  try {
+    const r = await fetch("https://caching.graphql.imdb.com/", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json", "accept": "application/json", "user-agent": ua, "x-imdb-user-country": "US",
+        "x-imdb-client-name": "imdb-web-next-localized", "x-imdb-user-language": "en-US",
+        "origin": "https://www.imdb.com", "referer": "https://www.imdb.com/",
+      },
+      body: JSON.stringify({
+        query: "query($id: ID!) { title(id: $id) { ratingsSummary { aggregateRating voteCount } metacritic { metascore { score reviewCount } } } }",
+        variables: { id },
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const txt = await r.text();
+    const j = txt.trimStart().startsWith("{") ? JSON.parse(txt) : null;
+    const t = j?.data?.title;
+    const v = t?.ratingsSummary?.aggregateRating;
+    if (typeof v === "number" && v > 0) {
+      return { value: v, votes: t.ratingsSummary.voteCount ?? 0, metacritic: t.metacritic?.metascore?.score ?? null, critics: t.metacritic?.metascore?.reviewCount ?? 0 };
+    }
+    errors.push(`imdb graphql: HTTP ${r.status} ${JSON.stringify(j?.errors ?? "").slice(0, 160)}`);
+  } catch (e) { errors.push(`imdb graphql: ${e}`); }
+  try {
+    const r = await fetch(`https://api.imdbapi.dev/titles/${id}`, { signal: AbortSignal.timeout(10_000) });
+    const j = await r.json();
+    const v = j?.rating?.aggregateRating;
+    if (typeof v === "number" && v > 0) return { value: v, votes: j.rating.voteCount ?? 0, metacritic: j.metacritic?.score ?? null, critics: j.metacritic?.reviewCount ?? 0 };
+    errors.push(`imdbapi.dev: HTTP ${r.status}`);
+  } catch (e) { errors.push(`imdbapi.dev: ${e}`); }
+  // The title page itself carries the rating in its JSON-LD block.
+  try {
+    const r = await fetch(`https://www.imdb.com/title/${id}/`, {
+      headers: { "user-agent": ua, "accept": "text/html", "accept-language": "en-US,en;q=0.9" },
+      signal: AbortSignal.timeout(12_000),
+    });
+    const html = await r.text();
+    const m = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    const ld = m ? JSON.parse(m[1]) : null;
+    const v = Number(ld?.aggregateRating?.ratingValue);
+    if (v > 0) {
+      const mc = html.match(/"metascore":\{"score":(\d+),"reviewCount":(\d+)/);
+      return { value: v, votes: Number(ld.aggregateRating.ratingCount) || 0, metacritic: mc ? Number(mc[1]) : null, critics: mc ? Number(mc[2]) : 0 };
+    }
+    errors.push(`imdb page: HTTP ${r.status}`);
+  } catch (e) { errors.push(`imdb page: ${e}`); }
+  // Optional: a free OMDb key set as OMDB_KEY on the server.
+  if (env("OMDB_KEY")) {
+    try {
+      const r = await fetch(`https://www.omdbapi.com/?i=${id}&apikey=${env("OMDB_KEY")}`, { signal: AbortSignal.timeout(10_000) });
+      const j = await r.json();
+      const v = Number(j?.imdbRating);
+      if (v > 0) {
+        const ms = Number(j.Metascore);
+        return { value: v, votes: Number(String(j.imdbVotes ?? "").replace(/,/g, "")) || 0, metacritic: ms > 0 ? ms : null, critics: 0 };
+      }
+      errors.push(`omdb: ${j?.Error ?? r.status}`);
+    } catch (e) { errors.push(`omdb: ${e}`); }
+  }
+  return null;
+}
+
+async function malOf(names: string[], movie: boolean, year: string, errors: string[]) {
+  const norm = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  // AniList first: free, quick, and it knows each show's MyAnimeList id.
+  for (const n of names) {
+    try {
+      const r = await fetch("https://graphql.anilist.co", {
+        method: "POST",
+        headers: { "content-type": "application/json", "accept": "application/json" },
+        body: JSON.stringify({
+          query: "query($q:String){Page(perPage:8){media(search:$q,type:ANIME){idMal format seasonYear title{romaji english native} synonyms}}}",
+          variables: { q: n },
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const list: any[] = (await r.json())?.data?.Page?.media ?? [];
+      if (!r.ok) errors.push(`anilist: HTTP ${r.status}`);
+      const ok = list.filter((a) => a.idMal && (movie ? a.format === "MOVIE" : a.format !== "MOVIE"));
+      const all = (a: any) => [a.title?.romaji, a.title?.english, a.title?.native, ...(a.synonyms ?? [])].filter(Boolean);
+      const hit = ok.find((a) => all(a).some((t: string) => norm(t) === norm(n)))
+        ?? ok.find((a) => year && String(a.seasonYear ?? "") === year);
+      if (hit) return { malId: hit.idMal, title: hit.title?.romaji ?? n, english: hit.title?.english ?? null };
+    } catch (e) { errors.push(`anilist: ${e}`); }
+  }
+  for (const n of names) {
+    try {
+      const u = `https://api.jikan.moe/v4/anime?limit=8&type=${movie ? "movie" : "tv"}&q=${encodeURIComponent(n)}`;
+      const r = await fetch(u, { signal: AbortSignal.timeout(20_000) });
+      if (!r.ok) { errors.push(`jikan: HTTP ${r.status}`); continue; }
+      const list: any[] = (await r.json())?.data ?? [];
+      const all = (a: any) => [a.title, a.title_english, a.title_japanese, ...(a.title_synonyms ?? []), ...((a.titles ?? []).map((t: any) => t.title))].filter(Boolean);
+      const hit = list.find((a) => all(a).some((t: string) => norm(t) === norm(n)))
+        ?? list.find((a) => year && String(a.aired?.prop?.from?.year ?? a.year ?? "") === year);
+      if (hit) return { malId: hit.mal_id, title: hit.title, english: hit.title_english ?? null };
+    } catch (e) { errors.push(`jikan: ${e}`); }
+    await new Promise((res) => setTimeout(res, 400));
+  }
+  return null;
+}
+
+async function metaTitle(url: URL): Promise<Response> {
+  const imdb = (url.searchParams.get("imdb") || "").trim();
+  const names = (url.searchParams.get("q") || "").split("|").map((x) => x.trim()).filter(Boolean).slice(0, 4);
+  const anime = url.searchParams.get("anime") === "1";
+  const movie = url.searchParams.get("movie") === "1";
+  const year = (url.searchParams.get("year") || "").trim();
+  const key = url.search;
+  const hit = metaCache.get(key);
+  if (hit && Date.now() - hit.at < 6 * 3600_000) return json(hit.body);
+  const errors: string[] = [];
+  const [rating, mal] = await Promise.all([
+    /^tt\d{5,10}$/.test(imdb) ? imdbRating(imdb, errors) : Promise.resolve(null),
+    anime && names.length ? malOf(names, movie, year, errors) : Promise.resolve(null),
+  ]);
+  const body = { imdb: rating, mal, errors };
+  if (rating || mal) metaCache.set(key, { at: Date.now(), body });
+  if (metaCache.size > 3000) metaCache.clear();
+  return json(body);
+}
+
 /** Public settings every device (phone, TV, browser) reads to sign in and sync. */
 function config(): Response {
   const projectId = env("FIREBASE_PROJECT_ID");
@@ -482,6 +1183,107 @@ async function pairApprove(req: Request): Promise<Response> {
   return json({ status: "approved" });
 }
 
+// ---------- remote re-login: sign a past device back in from the phone (no QR on it) ----------
+//
+// Phone:  POST /relogin/grant {idToken, deviceId}   → {status: ok|unauthorized|not_configured}
+// Device: POST /relogin/poll  {deviceId}            → {token} once, else {status: none}
+// The signed-out device keeps asking by its own deviceId; the owner (proven by idToken) grants
+// a one-time Firebase custom token for that deviceId, which the device redeems to sign back in.
+
+const relogins = new Map<string, { uid: string; name: string; created: number }>();
+
+async function reloginGrant(req: Request): Promise<Response> {
+  if (!pairingReady()) return json({ status: "not_configured" }, 501);
+  for (const [k, g] of relogins) if (Date.now() - g.created > PAIR_TTL_MS) relogins.delete(k);
+  const body = await readJson(req);
+  const deviceId = String(body.deviceId || "").slice(0, 80);
+  if (!deviceId) return json({ status: "bad_request" }, 400);
+  const uid = await uidFromIdToken(String(body.idToken || ""));
+  if (!uid) return json({ status: "unauthorized" }, 401);
+  // The account name is shown on the target device's accept/reject prompt.
+  const name = String(body.name || "").slice(0, 80);
+  relogins.set(deviceId, { uid, name, created: Date.now() });
+  return json({ status: "ok" });
+}
+
+async function reloginPoll(req: Request): Promise<Response> {
+  const body = await readJson(req);
+  const deviceId = String(body.deviceId || "");
+  const g = relogins.get(deviceId);
+  if (!g) return json({ status: "none" });
+  if (Date.now() - g.created > PAIR_TTL_MS) {
+    relogins.delete(deviceId);
+    return json({ status: "none" });
+  }
+  relogins.delete(deviceId); // used once
+  try {
+    return json({ token: await customToken(g.uid), name: g.name });
+  } catch (e) {
+    console.error("relogin token failed", e);
+    return json({ status: "error" }, 500);
+  }
+}
+
+// ---------- account switching: a signed-in device gets a key for its account, and later signs back in without Google ----------
+// POST /switch/issue  {idToken}   → {uid, key}      (the owner proves the account with a fresh ID token)
+// POST /switch/redeem {uid, key}  → {token}         (a Firebase custom token, redeemed once by the app)
+// The key is an HMAC of the uid under the service account's secret, so nothing is stored on the server.
+
+async function switchKey(uid: string): Promise<string> {
+  const sa = JSON.parse(env("FIREBASE_SERVICE_ACCOUNT"));
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode("wh-switch|" + String(sa.private_key)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode("switch|" + uid))));
+}
+
+async function switchIssue(req: Request): Promise<Response> {
+  if (!pairingReady()) return json({ status: "not_configured" }, 501);
+  const body = await readJson(req);
+  const uid = await uidFromIdToken(String(body.idToken || ""));
+  if (!uid) return json({ status: "unauthorized" }, 401);
+  return json({ uid, key: await switchKey(uid) });
+}
+
+async function switchRedeem(req: Request): Promise<Response> {
+  if (!pairingReady()) return json({ status: "not_configured" }, 501);
+  const body = await readJson(req);
+  const uid = String(body.uid || "").slice(0, 128);
+  const key = String(body.key || "");
+  const want = uid ? await switchKey(uid) : "";
+  let diff = want.length ^ key.length;
+  for (let i = 0; i < want.length && i < key.length; i++) diff |= want.charCodeAt(i) ^ key.charCodeAt(i);
+  if (!uid || diff !== 0) return json({ status: "unauthorized" }, 401);
+  try {
+    return json({ token: await customToken(uid) });
+  } catch (e) {
+    console.error("switch token failed", e);
+    return json({ status: "error" }, 500);
+  }
+}
+
+// ---------- crash reports: the app sends its last crash so it can be fixed without a screenshot ----------
+// Links (which may carry an Xtream user/password) are stripped on the device before sending.
+interface CrashReport { device: string; version: string; at: number; text: string; got: number }
+const crashes: CrashReport[] = [];
+
+async function crashReport(req: Request): Promise<Response> {
+  const b = await readJson(req);
+  // Belt and braces: drop anything URL-shaped in case an old build sent one.
+  const text = String(b.text || "").replace(/https?:\/\/\S+/gi, "[link]").slice(0, 8000);
+  crashes.unshift({
+    device: String(b.device || "").slice(0, 80),
+    version: String(b.version || "").slice(0, 20),
+    at: Number(b.at) || 0,
+    text,
+    got: Date.now(),
+  });
+  if (crashes.length > 50) crashes.length = 50;
+  return json({ status: "ok" });
+}
+
+function crashList(): Response {
+  return json(crashes);
+}
+
 /** The user behind a Firebase ID token (checked by Google), or null. */
 async function uidFromIdToken(idToken: string): Promise<string | null> {
   if (!idToken) return null;
@@ -551,12 +1353,23 @@ Deno.serve({ port }, (req) => {
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
   }));
   if (url.pathname.startsWith("/sources/")) return handleSources(req, url, proxy);
+  if (url.pathname.startsWith("/football/")) return footballProxy(url);
+  if (url.pathname === "/tv/day") return tvDay(url);
+  if (url.pathname === "/clips") return clipsList();
+  if (url.pathname === "/clips/diag") return clipsDiag();
+  if (url.pathname === "/clips/admin") return clipsAdmin(req, url);
+  // For an outside «keep awake» ping: a few bytes, nothing fetched.
+  if (url.pathname === "/ping") return new Response("ok", { headers: { "cache-control": "no-store" } });
+  if (url.pathname === "/clips/match") return clipsForMatch(url);
+  if (url.pathname === "/meta/title") return metaTitle(url);
   if (url.pathname.startsWith("/fouru/")) return fourU(req, url);
   if (url.pathname === "/proxy") return proxy(req, url);
-  if (url.pathname.startsWith("/remux/")) return handleRemux(req, url);
+  if (url.pathname.startsWith("/remux/")) return fail(410, "تحويل الفيديو على السيرفر متوقف. افتحه في VLC.");
   if (req.method === "OPTIONS" && url.pathname.startsWith("/auth/")) return new Response(null, { status: 204, headers: CORS });
   if (url.pathname === "/config.json") return config();
   if (url.pathname === "/.well-known/assetlinks.json") return assetLinks();
+  // A shared title («/t/tv/123»): the app opens it on a phone that has it; a browser lands on the site's page.
+  { const t = url.pathname.match(/^\/t\/(movie|tv)\/(\d+)\/?$/); if (t) return new Response(null, { status: 302, headers: { location: `/#/title/${t[1]}/${t[2]}` } }); }
   // Opened by a phone's camera without the app: the web app's approval page.
   if (url.pathname === "/pair") return Response.redirect(`${url.origin}/#/pair?s=${encodeURIComponent(url.searchParams.get("s") || "")}`, 302);
   if (url.pathname === "/pair/start" && req.method === "POST") return pairStart(req, url);
@@ -564,6 +1377,13 @@ Deno.serve({ port }, (req) => {
   if (url.pathname === "/pair/info") return pairInfo(url);
   if (url.pathname === "/pair/approve" && req.method === "POST") return pairApprove(req);
   if (req.method === "OPTIONS" && url.pathname.startsWith("/pair/")) return new Response(null, { status: 204, headers: CORS });
+  if (url.pathname === "/switch/issue" && req.method === "POST") return switchIssue(req);
+  if (url.pathname === "/switch/redeem" && req.method === "POST") return switchRedeem(req);
+  if (url.pathname === "/relogin/grant" && req.method === "POST") return reloginGrant(req);
+  if (url.pathname === "/relogin/poll" && req.method === "POST") return reloginPoll(req);
+  if (req.method === "OPTIONS" && url.pathname.startsWith("/relogin/")) return new Response(null, { status: 204, headers: CORS });
+  if (url.pathname === "/crash" && req.method === "POST") return crashReport(req);
+  if (url.pathname === "/crash/list") return crashList();
   if (url.pathname === "/auth/device/start" && req.method === "POST") return deviceStart();
   if (url.pathname === "/auth/device/poll" && req.method === "POST") return devicePoll(req);
   return serveDir(req, { fsRoot: PUBLIC_DIR, quiet: true });

@@ -161,7 +161,10 @@ class SettingsStore(context: Context) {
     /** Called after the user changes the list here (the account sync uploads it). */
     var onXtreamAccountsChanged: ((List<XtreamAccount>, Long) -> Unit)? = null
 
-    private fun storeAccounts(list: List<XtreamAccount>, updatedAt: Long = System.currentTimeMillis(), fromCloud: Boolean = false) {
+    /** A change made here is always stamped later than anything already known (also from another device), so a device whose clock runs ahead cannot make the others ignore it. */
+    private fun nextXtreamStamp() = maxOf(System.currentTimeMillis(), prefs.getLong(KEY_XTREAM_UPDATED, 0) + 1)
+
+    private fun storeAccounts(list: List<XtreamAccount>, updatedAt: Long = nextXtreamStamp(), fromCloud: Boolean = false) {
         _xtreamAccounts.value = list
         prefs.edit()
             .putString(KEY_XTREAM_ACCOUNTS, accountsJson.encodeToString(accountsSerializer, list))
@@ -335,7 +338,23 @@ class SettingsStore(context: Context) {
         // A profile without accounts starts empty (not from the single account of old versions).
         if (prefs.getString("$KEY_XTREAM_ACCOUNTS@$to", null) == null) e.putString(KEY_XTREAM_ACCOUNTS, "[]")
         e.remove(KEY_XTREAM_HOST).remove(KEY_XTREAM_USER).remove(KEY_XTREAM_PASS)
+        // The Kora VIP login is a person's own: it must not follow the device to another account.
+        for (k in listOf("kora_vip_user", "kora_vip_pass", "match_leagues", "match_teams")) {
+            if (discard) e.remove("$k@$from") else e.putString("$k@$from", prefs.getString(k, null))
+            e.putString(k, prefs.getString("$k@$to", null))
+            e.remove("$k@$to")
+        }
+        if (discard) e.remove("kora_vip_at@$from") else e.putLong("kora_vip_at@$from", prefs.getLong("kora_vip_at", 0))
+        e.putLong("kora_vip_at", prefs.getLong("kora_vip_at@$to", 0))
+        e.remove("kora_vip_at@$to")
+        if (discard) e.remove("match_at@$from") else e.putLong("match_at@$from", prefs.getLong("match_at", 0))
+        e.putLong("match_at", prefs.getLong("match_at@$to", 0))
+        e.remove("match_at@$to")
         e.commit()
+        _koraVipUser.value = prefs.getString("kora_vip_user", "").orEmpty()
+        _koraVipPass.value = prefs.getString("kora_vip_pass", "").orEmpty()
+        _matchLeagues.value = splitSet(prefs.getString("match_leagues", ""))
+        _matchTeams.value = splitSet(prefs.getString("match_teams", ""))
         reloadProfile()
     }
 
@@ -375,6 +394,22 @@ class SettingsStore(context: Context) {
         val v = value.trim().trimEnd('/').let { if (it.isNotEmpty() && !it.startsWith("http")) "https://$it" else it }
         prefs.edit().putString(KEY_WEB_URL, v).apply()
         _webUrl.value = v.ifEmpty { DEFAULT_WEB_URL }
+    }
+
+    /** Kora as its own tab between the channels and the favourites: off until switched on in the Kora settings. */
+    private val _koraTab = MutableStateFlow(prefs.getBoolean("kora_tab", false))
+    val koraTab: StateFlow<Boolean> = _koraTab.asStateFlow()
+    fun setKoraTab(value: Boolean) {
+        prefs.edit().putBoolean("kora_tab", value).apply()
+        _koraTab.value = value
+    }
+
+    /** LodyNet as an extra watch source: off until the owner switches it on (experimental). */
+    private val _lodynetEnabled = MutableStateFlow(prefs.getBoolean("lodynet_enabled", false))
+    val lodynetEnabled: StateFlow<Boolean> = _lodynetEnabled.asStateFlow()
+    fun setLodynetEnabled(value: Boolean) {
+        prefs.edit().putBoolean("lodynet_enabled", value).apply()
+        _lodynetEnabled.value = value
     }
 
     private val _torrentIndexEnabled = MutableStateFlow(prefs.getBoolean("torrent_index_enabled", true))
@@ -421,7 +456,50 @@ class SettingsStore(context: Context) {
         _koraUrl.value = url
     }
 
+    /** VIP auto-login: the user's own Majed Sport credentials, kept only in their synced account
+     *  so each device logs in by itself and nobody else's app ever sees them. */
+    private val _koraVipUser = MutableStateFlow(prefs.getString("kora_vip_user", "").orEmpty())
+    val koraVipUser: StateFlow<String> = _koraVipUser.asStateFlow()
+    private val _koraVipPass = MutableStateFlow(prefs.getString("kora_vip_pass", "").orEmpty())
+    val koraVipPass: StateFlow<String> = _koraVipPass.asStateFlow()
+    val koraVipUpdatedAt: Long get() = prefs.getLong("kora_vip_at", 0)
+    fun setKoraVip(user: String, pass: String) {
+        val u = user.trim(); val p = pass.trim()
+        prefs.edit().putString("kora_vip_user", u).putString("kora_vip_pass", p).putLong("kora_vip_at", System.currentTimeMillis()).apply()
+        _koraVipUser.value = u; _koraVipPass.value = p
+        onKoraChanged?.invoke()
+    }
+    fun setKoraVipFromCloud(user: String, pass: String, at: Long) {
+        if (at <= koraVipUpdatedAt) return
+        prefs.edit().putString("kora_vip_user", user).putString("kora_vip_pass", pass).putLong("kora_vip_at", at).apply()
+        _koraVipUser.value = user; _koraVipPass.value = pass
+    }
 
+
+
+    /**
+     * «مبارياتي»: the leagues and clubs whose matches show in the «مباريات» tab. Kept as comma-joined text; clubs as
+     * "<league slug>:<team id>". The account sync carries them to every device.
+     */
+    private val _matchLeagues = MutableStateFlow(splitSet(prefs.getString("match_leagues", "")))
+    val matchLeagues: StateFlow<Set<String>> = _matchLeagues.asStateFlow()
+    private val _matchTeams = MutableStateFlow(splitSet(prefs.getString("match_teams", "")))
+    val matchTeams: StateFlow<Set<String>> = _matchTeams.asStateFlow()
+    val matchPrefsUpdatedAt: Long get() = prefs.getLong("match_at", 0)
+    var onMatchPrefsChanged: (() -> Unit)? = null
+    private fun splitSet(raw: String?): Set<String> = raw.orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+    fun setMatchPrefs(leagues: Set<String>, teams: Set<String>) {
+        prefs.edit().putString("match_leagues", leagues.joinToString(",")).putString("match_teams", teams.joinToString(","))
+            .putLong("match_at", System.currentTimeMillis()).apply()
+        _matchLeagues.value = leagues; _matchTeams.value = teams
+        onMatchPrefsChanged?.invoke()
+    }
+    fun setMatchPrefsFromCloud(leagues: Set<String>, teams: Set<String>, at: Long) {
+        if (at <= matchPrefsUpdatedAt) return
+        prefs.edit().putString("match_leagues", leagues.joinToString(",")).putString("match_teams", teams.joinToString(","))
+            .putLong("match_at", at).apply()
+        _matchLeagues.value = leagues; _matchTeams.value = teams
+    }
 
     private val _sourceCatalogue = MutableStateFlow(prefs.getString("source_catalogue", "").orEmpty())
     val sourceCatalogue: StateFlow<String> = _sourceCatalogue.asStateFlow()

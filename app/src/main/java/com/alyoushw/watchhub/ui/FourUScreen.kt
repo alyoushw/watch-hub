@@ -28,7 +28,7 @@ fun FourULiveChannels() {
     val accounts by settings.xtreamAccounts.collectAsStateWithLifecycle()
     val active by settings.xtream.collectAsStateWithLifecycle()
     val usable = accounts.filter { it.isComplete }
-    var fourU by rememberSaveable { mutableStateOf(!active.isComplete) }
+    var fourU by rememberSaveable { mutableStateOf(!FourU.HIDDEN && !active.isComplete) }
     // Held sideways the account chips sit beside the search, so the lists keep the height.
     val sideways = isWideShort()
     val chips: @Composable () -> Unit = {
@@ -42,13 +42,13 @@ fun FourULiveChannels() {
                     onClick = { fourU = false; settings.setActiveXtream(acc.id) },
                     label = { Text(acc.label) }, modifier = Modifier.focusFrame())
             }
-            item { FilterChip(selected = fourU || usable.isEmpty(), onClick = { fourU = true }, label = { Text("4U") }, modifier = Modifier.focusFrame()) }
+            if (!FourU.HIDDEN) item { FilterChip(selected = fourU || usable.isEmpty(), onClick = { fourU = true }, label = { Text("4U") }, modifier = Modifier.focusFrame()) }
         }
     }
     Column(Modifier.fillMaxSize()) {
         if (!sideways) chips()
         Box(Modifier.weight(1f)) {
-            LiveChannels(showAccounts = false, accountOverride = FourU.account.takeIf { fourU || usable.isEmpty() }, leading = if (sideways) chips else null)
+            LiveChannels(showAccounts = false, accountOverride = FourU.account.takeIf { !FourU.HIDDEN && (fourU || usable.isEmpty()) }, leading = if (sideways) chips else null)
         }
     }
 }

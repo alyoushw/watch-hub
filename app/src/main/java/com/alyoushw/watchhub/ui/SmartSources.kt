@@ -43,13 +43,14 @@ fun decodeSourceLookup(value: String): SourceLookup = sourceNavigationJson.decod
 fun DetailInfo.sourceLookup(): SourceLookup {
     val season = seasonDetails.firstOrNull { it.number > 0 }?.number ?: seasonDetails.firstOrNull()?.number ?: 1
     return SourceLookup(SourceQuery(type, id, originalTitle.ifBlank { searchTitle }, year?.toIntOrNull() ?: 0,
-        season.takeIf { type == MediaType.TV }, 1.takeIf { type == MediaType.TV }, imdbId, searchTitle), title, overview, overviewIsEnglish,
+        season.takeIf { type == MediaType.TV }, 1.takeIf { type == MediaType.TV }, imdbId, searchTitle,
+        country = countries.firstOrNull(), language = originalLanguage, arabicTitle = title.takeIf { t -> t.any { it in '\u0600'..'\u06FF' } }), title, overview, overviewIsEnglish,
         posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }, backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },
         seasonDetails.map { SourceSeason(it.number, it.episodes, it.year?.toIntOrNull()) })
 }
 
 @Composable
-fun SourceWatchButton(lookup: SourceLookup, onOpen: (SourceLookup) -> Unit, modifier: Modifier = Modifier, label: String = "تشغيل تورنت") {
+fun SourceWatchButton(lookup: SourceLookup, onOpen: (SourceLookup) -> Unit, modifier: Modifier = Modifier, label: String) {
     Button(onClick = { onOpen(lookup) },
         colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
         modifier = modifier.height(44.dp).focusFrame()) {
@@ -68,22 +69,33 @@ fun SourceWatchScreen(
     onPlay: ((WatchSourceRef) -> Unit)? = null,
 ) {
     if (lookup.providerId == "4u") { FourUScreen(lookup, onBack); return }
+    if (lookup.providerId == "fasel" && lookup.query.type != MediaType.TV) {
+        // FaselHD: the player finds the film on the site itself and plays it.
+        val ctx = LocalContext.current
+        LaunchedEffect(Unit) {
+            val ref = WatchSourceRef("fasel", lookup.query.tmdbId.toString(), lookup.query, "fasel", "فاصل HD")
+            PlayerActivity.start(ctx, listOf(QueueItem(emptyList(), sourceEntry(lookup, ref))), 0)
+            onBack()
+        }
+        return
+    }
     val tuktuk = lookup.providerId == "tuktuk"
     if (tuktuk && lookup.query.type != MediaType.TV) {
         // TukTuk sits behind Cloudflare: a hidden in-app browser finds the film's servers.
         androidx.activity.compose.BackHandler(onBack = onBack)
-        TukTukFinderScreen(lookup, TUKTUK_HOME, onBack)
+        TukTukFinderScreen(lookup, TUKTUK_HOME, onBack = onBack)
         return
     }
     // A TukTuk series shows its seasons and episodes first; the chosen episode is then looked up.
     var tukEpisode by remember { mutableStateOf<com.alyoushw.watchhub.data.SourceQuery?>(null) }
     val container = appContainer()
     val context = LocalContext.current
-    val website = when (lookup.providerId) { "moviz-time" -> "Moviz Time"; "topcinema" -> "TopCinema"; "egybest" -> "EgyBest"; "tuktuk" -> "TukTuk"; else -> null }
+    val website = when (lookup.providerId) { "moviz-time" -> "Moviz Time"; "topcinema" -> "TopCinema"; "egybest" -> "EgyBest"; "lodynet" -> "لودي نت"; "tuktuk" -> "TukTuk"; "fasel" -> "فاصل HD"; else -> null }
     val repository = sources ?: when (lookup.providerId) {
         "moviz-time" -> container.movizTimeSources
         "topcinema" -> container.topCinemaSources
         "egybest" -> container.egyBestSources
+        "lodynet" -> container.lodyNetSources
         else -> container.watchSources
     }
     val catalogue by container.settings.sourceCatalogue.collectAsStateWithLifecycle()
@@ -207,13 +219,28 @@ fun SourceWatchScreen(
                 if (loading) CircularProgressIndicator()
                 result?.sources?.forEach { source ->
                     source.variants.forEach { variant ->
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(onClick = {
                             val ref = WatchSourceRef(source.providerId, source.id, query, variant.id, source.providerName)
                             if (onPlay != null) onPlay(ref)
                             else PlayerActivity.start(context, listOf(QueueItem(emptyList(), sourceEntry(lookup, ref))), 0)
                             chooseSource = false
-                        }, modifier = Modifier.fillMaxWidth().focusFrame()) {
+                        }, modifier = Modifier.weight(1f).focusFrame()) {
                             Text(source.providerName + " · " + sourceQualityLabel(variant.label))
+                        }
+                        // ⬇: saves this source's file (a direct video file only; a stream in pieces or a torrent cannot be saved).
+                        OutlinedButton(onClick = {
+                            val ref = WatchSourceRef(source.providerId, source.id, query, variant.id, source.providerName)
+                            val e = sourceEntry(lookup, ref)
+                            val ok = variant.transport in setOf(com.alyoushw.watchhub.data.SourceTransport.MP4, com.alyoushw.watchhub.data.SourceTransport.MKV) &&
+                                variant.httpHeaders.isEmpty() && variant.url.startsWith("http")
+                            val msg = when {
+                                container.downloads.has(e.key) -> "موجود في التحميلات"
+                                ok -> { container.downloads.start(e, variant.url); "بدأ التحميل، تلقاه في التحميلات" }
+                                else -> "هذا المصدر ما يدعم التحميل، جرّب مصدر ثاني"
+                            }
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        }, modifier = Modifier.focusFrame()) { Text("⬇") }
                         }
                         Text(variant.label, style = MaterialTheme.typography.bodySmall)
                         Text(source.attribution, style = MaterialTheme.typography.labelSmall)
@@ -238,7 +265,7 @@ fun SourceWatchScreen(
 }
 
 // The owner's link; from Saudi it may serve the site itself, elsewhere it forwards to tuktukcinemas.com.
-private const val TUKTUK_HOME = "https://zx33.tuktuk-sa.online/"
+internal const val TUKTUK_HOME = "https://zx33.tuktuk-sa.online/"
 
 internal fun sourceQualityLabel(label: String): String = when {
     Regex("(?i)(2160|\\b4k\\b|\\buhd\\b)").containsMatchIn(label) -> "4K"
@@ -261,13 +288,10 @@ internal fun sourceEntry(lookup: SourceLookup, ref: WatchSourceRef): WatchEntry 
 fun SourceSettingsSection() {
     val settings = appContainer().settings
     val saved by settings.sourceCatalogue.collectAsStateWithLifecycle()
-    val indexed by settings.torrentIndexEnabled.collectAsStateWithLifecycle()
     var url by remember(saved) { mutableStateOf(saved) }
     var message by remember { mutableStateOf<String?>(null) }
     SectionTitle("مصادر المشاهدة")
-    Text("ابحث عن العمل ثم افتح «تشغيل تورنت» للمواسم والحلقات واختيار المصدر. البحث في Internet Archive للأفلام تلقائي؛ الكتالوج الإضافي اختياري.", style = MaterialTheme.typography.bodySmall)
-    FilterChip(selected = indexed, onClick = { settings.setTorrentIndexEnabled(!indexed) },
-        label = { Text("البحث التلقائي في The Pirate Bay") }, modifier = Modifier.focusFrame())
+    Text("ابحث عن العمل ثم افتح «المشاهدة» للمواسم والحلقات واختيار المصدر. البحث في Internet Archive للأفلام تلقائي؛ الكتالوج الإضافي اختياري.", style = MaterialTheme.typography.bodySmall)
     OutlinedTextField(url, { url = it; message = null }, label = { Text("كتالوج إضافي اختياري") }, singleLine = true,
         modifier = Modifier.fillMaxWidth().tvTextField(), keyboardOptions = tvKeyboard())
     Button(onClick = { settings.setSourceCatalogue(url); message = "حُفظ الكتالوج" }, modifier = Modifier.focusFrame()) { Text("حفظ المصادر") }

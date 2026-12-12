@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.runtime.saveable.rememberSaveable
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -37,6 +38,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -238,6 +241,10 @@ class SearchViewModel(private val container: AppContainer) : ViewModel() {
         state = SearchState.Loading
         notice = null
         var query = SmartSearch.parse(text)
+        // «حرب الجزر» is a series, not «war films»: a title with exactly this name wins over the filter.
+        if ((query !is SmartQuery.Plain || (useClaude && container.assistant.isEnabled)) && text.trim().split(Regex("\\s+")).size >= 2) {
+            titleFirst(text.trim())?.let { state = it; return }
+        }
         var heading = "فهمت إنك تبي:"
         if (useClaude && container.assistant.isEnabled) {
             when (val ai = container.assistant.interpret(text)) {
@@ -262,6 +269,27 @@ class SearchViewModel(private val container: AppContainer) : ViewModel() {
                 SmartQuery.FromWatchlist -> fromWatchlist()
             }
         }
+    }
+
+    /** Title results when TMDB or one of my accounts has a work with exactly this name, else null. */
+    private suspend fun titleFirst(text: String): SearchState.Results? {
+        val keys = exactKeys(text).toSet()
+        if (keys.isEmpty()) return null
+        return try {
+            val response = container.api.searchPage(text)
+            val hit = response.results.any { isExact(it, keys) } ||
+                container.settings.xtreamAccounts.value.filter { it.isComplete }.any { acc ->
+                    try {
+                        container.xtream.searchLocal(com.alyoushw.watchhub.data.XtreamKind.SERIES, text, acc)
+                            .any { x -> exactKeys(x.name).any { it in keys } }
+                    } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { false }
+                }
+            if (!hit) return null
+            extraParams = emptyMap()
+            page = response.page.coerceAtLeast(1)
+            totalPages = response.totalPages.coerceIn(1, 500)
+            SearchState.Results(response.results, canLoadMore = page < totalPages, titleQuery = text)
+        } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
     }
 
     /** TMDB ids for the filter's topics and people, looked up once per search. */
@@ -438,7 +466,10 @@ private val Examples = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SearchScreen(onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, onOpenXtreamSeries: (String) -> Unit = {}) {
+fun SearchScreen(
+    onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, onOpenXtreamSeries: (String) -> Unit = {},
+    onOpenAccountSeries: (String, String) -> Unit = { sid, _ -> onOpenXtreamSeries(sid) },
+) {
     val container = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -447,6 +478,30 @@ fun SearchScreen(onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, o
     val data by container.store.data.collectAsStateWithLifecycle()
 
     var editing by remember { mutableStateOf<DiscoverFilter?>(null) }
+    // «من اشتراكاتي»: series in my IPTV accounts with this name that TMDB's results do not have.
+    val allAccounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
+    var mine by remember { mutableStateOf<List<AccountHit>>(emptyList()) }
+    val results = vm.state as? SearchState.Results
+    // A plain title search: the same name first, the rest folded under «نتائج مشابهة».
+    val split = remember(results) {
+        val r = results ?: return@remember null
+        if (r.heading != null) return@remember null
+        val qk = exactKeys((r.titleQuery ?: vm.query).trim()).toSet()
+        if (qk.isEmpty()) return@remember null
+        SearchSplit(qk, r.items.distinctBy { "${it.mediaType}:${it.id}" }.partition { isExact(it, qk) })
+    }
+    var showSimilar by remember { mutableStateOf(false) }
+    LaunchedEffect(split?.keys) { showSimilar = false }
+    LaunchedEffect(results, allAccounts) {
+        mine = emptyList()
+        val res = results ?: return@LaunchedEffect
+        val q = (res.titleQuery ?: if (res.heading == null) vm.query else null)?.trim()?.takeIf { it.length >= 2 }
+        val hits = if (q == null) emptyList()
+            else accountHits(container, allAccounts.filter { it.isComplete }, q, split?.parts?.first ?: res.items, split?.keys)
+        mine = hits
+        // Nothing with that exact name anywhere: open the similar results by themselves.
+        if (split != null && split.parts.first.isEmpty() && hits.isEmpty()) showSimilar = true
+    }
     var savingFilter by remember { mutableStateOf<DiscoverFilter?>(null) }
 
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -557,17 +612,54 @@ fun SearchScreen(onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, o
                         if (s.items.isEmpty()) {
                             item {
                                 Text(
-                                    "ما لقينا نتائج. جرّب تخفف الفلاتر أو تكتب بطريقة ثانية.",
+                                    if (mine.isNotEmpty()) "ما لقينا شيء في TMDB." else "ما لقينا نتائج. جرّب تخفف الفلاتر أو تكتب بطريقة ثانية.",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(16.dp),
                                 )
                             }
                         }
-                        items(s.items.distinctBy { "${it.mediaType}:${it.id}" }, key = { "${it.mediaType}:${it.id}" }) { item ->
+                        val sp = split
+                        val main = if (sp == null) s.items.distinctBy { "${it.mediaType}:${it.id}" } else sp.parts.first
+                        if (sp != null && main.isNotEmpty()) {
+                            item(key = "exact-head") {
+                                Text(
+                                    "النتيجة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 4.dp),
+                                )
+                            }
+                        }
+                        items(main, key = { "${it.mediaType}:${it.id}" }) { item ->
                             SearchRow(item) { item.type?.let { onOpen(it, item.id) } }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
-                        if (s.canLoadMore) {
+                        if (mine.isNotEmpty()) {
+                            item(key = "mine-head") {
+                                Row(
+                                    Modifier.padding(horizontal = 16.dp).padding(top = 14.dp, bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(WhIcons.LiveTv, contentDescription = null, tint = Gold, modifier = Modifier.size(20.dp))
+                                    Text("من اشتراكاتي", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text("موجود في حساباتك", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            items(mine, key = { "mine-" + it.accounts.first().id + ":" + it.item.id }) { h ->
+                                AccountHitRow(h, allAccounts) { onOpenAccountSeries(h.item.id, h.accounts.first().id) }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
+                        if (sp != null && sp.parts.second.isNotEmpty()) {
+                            item(key = "similar-toggle") {
+                                SimilarToggle(sp.parts.second.size, showSimilar) { showSimilar = !showSimilar }
+                            }
+                            if (showSimilar) {
+                                items(sp.parts.second, key = { "${it.mediaType}:${it.id}" }) { item ->
+                                    SearchRow(item) { item.type?.let { onOpen(it, item.id) } }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                }
+                            }
+                        }
+                        if (s.canLoadMore && (sp == null || showSimilar || sp.parts.second.isEmpty())) {
                             item {
                                 TextButton(
                                     onClick = vm::loadMore,
@@ -867,6 +959,105 @@ private fun SaveFilterDialog(suggestedName: String, onDismiss: () -> Unit, onSav
     )
 }
 
+/** A series found in my accounts, with the accounts that have it. */
+private data class AccountHit(val item: com.alyoushw.watchhub.data.XtreamItem, val accounts: List<com.alyoushw.watchhub.data.XtreamAccount>)
+
+/** My accounts' series named like [query], minus the ones TMDB's [tmdb] results already show (by id or by name). */
+private data class SearchSplit(val keys: Set<String>, val parts: Pair<List<SearchResult>, List<SearchResult>>)
+
+/** A name's comparable forms: Latin and Arabic, without words like «مسلسل» or a part number. */
+internal fun exactKeys(name: String): List<String> {
+    val X = com.alyoushw.watchhub.data.XtreamApi
+    val n = X.normalizeTitle(name)
+    val k = listOf(X.coreTitle(n), X.coreTitle(X.arabicTitle(name))).filter { it.length >= 2 }.distinct()
+    return k.ifEmpty { listOf(n).filter { it.length >= 2 } }
+}
+
+private fun isExact(r: SearchResult, keys: Set<String>) =
+    listOfNotNull(r.title, r.name, r.originalTitle, r.originalName).any { n -> exactKeys(n).any { it in keys } }
+
+@Composable
+private fun SimilarToggle(count: Int, open: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .focusHighlight()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("نتائج مشابهة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Box(Modifier.clip(RoundedCornerShape(50)).background(Gold.copy(alpha = 0.18f)).padding(horizontal = 9.dp, vertical = 2.dp)) {
+            Text("$count", color = Gold, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        }
+        Box(Modifier.weight(1f))
+        Icon(
+            if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+            contentDescription = if (open) "إخفاء" else "عرض", tint = Gold, modifier = Modifier.size(26.dp),
+        )
+    }
+}
+
+private suspend fun accountHits(
+    container: com.alyoushw.watchhub.AppContainer, accounts: List<com.alyoushw.watchhub.data.XtreamAccount>,
+    query: String, tmdb: List<SearchResult>, exact: Set<String>? = null,
+): List<AccountHit> {
+    val X = com.alyoushw.watchhub.data.XtreamApi
+    fun keys(name: String) = exactKeys(name)
+    val tmdbIds = tmdb.map { it.id.toString() }.toSet()
+    val tmdbWords = tmdb.flatMap { listOfNotNull(it.title, it.name, it.originalTitle, it.originalName) }.flatMap(::keys).map { X.titleWords(it) }
+    val found = LinkedHashMap<String, AccountHit>()
+    for (acc in accounts) {
+        val items = try { container.xtream.searchLocal(com.alyoushw.watchhub.data.XtreamKind.SERIES, query, acc) }
+            catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { continue }
+        for (x in items) {
+            if (x.tmdb?.trim() in tmdbIds) continue
+            val ks = keys(x.name)
+            // Exact-name search: only series with the same name («حرب الجزر 2» counts).
+            if (exact != null && ks.none { it in exact }) continue
+            // One row per work («برنامج حرب الجزر (2026)» = «حرب الجزر»), part 2 keeps its own row; several accounts share one.
+            val part = Regex("(^| )(\\d{1,2})(?= |$)").find(X.normalizeTitle(x.name))?.groupValues?.get(2).orEmpty()
+            val key = (ks.firstOrNull() ?: X.normalizeTitle(x.name).ifBlank { null } ?: continue) + "#" + part
+            // Already in TMDB's results under its own name («انمي الصيدلانية» = «يوميات الصيدلانية»).
+            if (ks.any { k -> val w = X.titleWords(k); w.isNotEmpty() && tmdbWords.any { t -> t.containsAll(w) } }) continue
+            val old = found[key]
+            found[key] = if (old == null) AccountHit(x, listOf(acc)) else if (old.accounts.any { a -> a.id == acc.id }) old else old.copy(accounts = old.accounts + acc)
+        }
+    }
+    return found.values.take(20)
+}
+
+@Composable
+private fun AccountHitRow(h: AccountHit, all: List<com.alyoushw.watchhub.data.XtreamAccount>, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .focusHighlight(RoundedCornerShape(0.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        coil.compose.AsyncImage(
+            model = h.item.image, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = Modifier.width(56.dp).height(84.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainer),
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(h.item.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull("مسلسل", h.item.year?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                h.accounts.take(3).forEach { a ->
+                    val label = a.name.ifBlank { "اشتراك ${all.indexOfFirst { it.id == a.id } + 1}" }
+                    Text(label, fontSize = 11.sp, color = Gold, maxLines = 1,
+                        modifier = Modifier.border(1.dp, Gold.copy(alpha = 0.45f), RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 1.dp))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SearchRow(item: SearchResult, onClick: () -> Unit) {
     Row(
@@ -893,7 +1084,7 @@ private fun SearchRow(item: SearchResult, onClick: () -> Unit) {
                     item.type?.label,
                     item.country?.let { c -> countryLabel(c)?.let { "${countryFlag(c).orEmpty()} $it".trim() } },
                     item.year,
-                    ratingLabel(item.voteAverage),
+                    ratingLabel(item.shownRating),
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

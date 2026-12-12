@@ -39,6 +39,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
@@ -108,7 +110,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 
-private enum class Menu { SUBTITLES, AUDIO, SPEED, SOURCES, INFO, SLEEP, PICTURE, QUALITY }
+private enum class Menu { SUBTITLES, AUDIO, SPEED, SOURCES, INFO, SLEEP, PICTURE, QUALITY, SOUND }
 
 /** Picture modes for "حجم الصورة": how the video fits, or a fixed shape it is drawn in. */
 private data class PictureMode(val label: String, val resize: Int, val ratio: Float? = null)
@@ -141,6 +143,9 @@ private val SleepChoices = listOf(15, 30, 45, 60, 90, -1)
 /** What a gesture or key is changing right now, shown in the middle of the screen. */
 private data class Indicator(val icon: ImageVector, val text: String, val level: Float? = null)
 
+/** Lets the activity (key events, media session) reach the player screen's media-key actions. */
+object PlayerKeyBridge { @Volatile var handler: ((Int) -> Boolean)? = null }
+
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -163,9 +168,13 @@ fun PlayerScreen(
     onAttachSubtitleFile: (android.net.Uri, String) -> Unit = { _, _ -> },
     onDismissSlow: () -> Unit = {},
     onPlayNow: () -> Unit = {},
+    /** «أرسل مشكلة» from the info panel; gets the playback details shown there. */
+    onReport: (MediaInfo?) -> Unit = {},
     castButton: (@Composable () -> Unit)? = null,
+    /** «تحميل»: saves the episode or movie being played (none for live channels). */
+    onDownload: (() -> Unit)? = null,
 ) {
-    val title = session.title
+    val title = session.title + session.source?.let { "  ·  $it" }.orEmpty()
     val subtitle = session.subtitle
     val live = session.live
     val context = LocalContext.current
@@ -203,6 +212,8 @@ fun PlayerScreen(
     // Where the crop keeps the picture: 1 = bottom (subtitles safe), 0.5 = centre, 0 = top.
     var zoomAnchor by remember { mutableFloatStateOf(picPrefs.getFloat("zoomAnchor", 1f).coerceIn(0f, 1f)) }
     // Free pan while zoomed (like YouTube): move the visible part up/down/sideways.
+    // Dragging the zoomed picture is opt-in: off keeps the normal swipes (seek, brightness, volume) even when zoomed.
+    var dragPan by remember { mutableStateOf(picPrefs.getBoolean("dragPan", false)) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
     var videoRatio by remember { mutableFloatStateOf(0f) }
@@ -220,6 +231,9 @@ fun PlayerScreen(
     val cropFill = bottomAnchored && PictureModes[resize].resize == AspectRatioFrameLayout.RESIZE_MODE_ZOOM && PictureModes[resize].ratio == null
     val fillScale = if (cropFill) screenRatio / videoRatio else 1f
     var indicator by remember { mutableStateOf<Indicator?>(null) }
+    // A zoomed picture keeps the last notice painted until its size changes (a second pinch cleared it):
+    // when the notice goes, change the size by a hair and back, as a pinch would.
+    var repaint by remember { mutableIntStateOf(0) }
     var touchedAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     var playing by remember { mutableStateOf(player.isPlaying) }
@@ -243,7 +257,14 @@ fun PlayerScreen(
         (0 until group.length).firstOrNull { group.isTrackSelected(it) }?.let(group::getTrackFormat)
     }
     if (attachSubtitles) SubtitleAttachmentDialog(onDismiss = { attachSubtitles = false }, onUrl = onAttachSubtitle, onFile = onAttachSubtitleFile)
-    var boost by remember { mutableStateOf(false) }
+    // «تحسين الصوت»: a mode, the bass, how much louder, and even loudness. Kept for every episode and film.
+    // One switch over everything: off = the sound exactly as the file has it; on = my last choices (kept for every show).
+    var soundOn by remember { mutableStateOf(prefs.getBoolean("soundOn", false)) }
+    var soundMode by remember { mutableIntStateOf(prefs.getInt("soundMode2", 1)) }
+    var soundBass by remember { mutableIntStateOf(prefs.getInt("soundBass", 0)) }
+    var soundGain by remember { mutableIntStateOf(prefs.getInt("soundGain", 100)) }
+    var soundEven by remember { mutableStateOf(prefs.getBoolean("soundEven", false)) }
+    val boost = soundOn && (soundMode != 0 || soundBass != 0 || soundGain != 100 || soundEven)
     /** Sleep timer: when to stop (ms clock), or stop at the end of this item. */
     var sleepAt by remember { mutableStateOf<Long?>(null) }
     var sleepAtEnd by remember { mutableStateOf(false) }
@@ -364,27 +385,64 @@ fun PlayerScreen(
         }
     }
 
-    // "تعزيز الصوت": louder speech for quiet films (follows the player's audio session).
-    DisposableEffect(boost, player.audioSessionId) {
-        val enhancer = if (boost) {
-            runCatching {
-                android.media.audiofx.LoudnessEnhancer(player.audioSessionId).apply {
-                    setTargetGain(900)
-                    enabled = true
+    // «تحسين الصوت»: Android's own sound effects on the player's audio session (light, no extra library). Each one is optional:
+    // a device that lacks one simply goes without it.
+    DisposableEffect(soundOn, soundMode, soundBass, soundGain, soundEven, player.audioSessionId) {
+        val session = player.audioSessionId
+        val made = mutableListOf<android.media.audiofx.AudioEffect>()
+        val dynamics = mutableListOf<Any>()
+        if (session != 0 && boost) {
+            // Louder: the chosen level plus what the mode adds (in millibels).
+            // Each mode is clearly louder in its own way («الأصوات الهادئة» is the old strong boost, +9 dB).
+            val modeGain = when (soundMode) { 1 -> 900; 2 -> 600; 3 -> 700; 4 -> 800; 5 -> 400; else -> 0 }
+            val mb = ((2000.0 * kotlin.math.log10(soundGain / 100.0)).toInt() + modeGain).coerceAtMost(1500)
+            if (mb > 0) runCatching { made += android.media.audiofx.LoudnessEnhancer(session).apply { setTargetGain(mb); enabled = true } }
+            val bassStrength = (listOf(0, 350, 650, 1000)[soundBass.coerceIn(0, 3)] + when (soundMode) { 2 -> 700; 5 -> 400; else -> 0 }).coerceAtMost(1000)
+            if (bassStrength > 0) runCatching {
+                made += android.media.audiofx.BassBoost(0, session).apply { if (strengthSupported) setStrength(bassStrength.toShort()); enabled = true }
+            }
+            if (soundMode >= 2) runCatching {
+                val eq = android.media.audiofx.Equalizer(0, session)
+                val (lo, hi) = eq.bandLevelRange.let { it[0].toInt() to it[1].toInt() }
+                for (band in 0 until eq.numberOfBands) {
+                    val hz = eq.getCenterFreq(band.toShort()) / 1000
+                    val level = when (soundMode) {
+                        2 -> when { hz < 250 -> 600; hz > 6000 -> 400; else -> 0 }            // سينما: أعمق وأوضح
+                        3 -> when { hz < 250 -> -600; hz in 1000..4500 -> 900; else -> 0 }    // حوار: الكلام فوق
+                        4 -> when { hz < 200 -> -500; hz in 800..4000 -> 400; else -> 0 }     // ليلي: بدون هدير
+                        5 -> when { hz < 250 -> 500; hz in 500..2000 -> -200; hz > 5000 -> 500; else -> 0 }
+                        else -> 0
+                    }
+                    eq.setBandLevel(band.toShort(), level.coerceIn(lo, hi).toShort())
                 }
-            }.getOrNull()
-        } else {
-            null
+                eq.enabled = true
+                made += eq
+            }
+            // Even loudness (and the night mode): quiet parts up, loud parts down. Android 9 and newer.
+            if ((soundEven || soundMode == 4) && android.os.Build.VERSION.SDK_INT >= 28) runCatching {
+                val cfg = android.media.audiofx.DynamicsProcessing.Config.Builder(
+                    android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, false, 0, true, 1, false, 0, true,
+                ).build()
+                val dp = android.media.audiofx.DynamicsProcessing(0, session, cfg)
+                val band = android.media.audiofx.DynamicsProcessing.MbcBand(true, 20000f, 3f, 80f, 3f, -32f, 6f, -90f, 1f, 0f, 8f)
+                dp.setMbcBandAllChannelsTo(0, band)
+                dp.setLimiterAllChannelsTo(android.media.audiofx.DynamicsProcessing.Limiter(true, true, 0, 1f, 60f, 10f, -2f, 0f))
+                dp.enabled = true
+                dynamics += dp
+            }
         }
-        onDispose { runCatching { enhancer?.release() } }
+        onDispose {
+            made.forEach { runCatching { it.release() } }
+            dynamics.forEach { runCatching { (it as android.media.audiofx.AudioEffect).release() } }
+        }
     }
 
     // TV: leave room for the 300 ms fade within 2.5 s, including idle settings menus.
     val autoHideReady = tv || playing
+    // An open panel (sound, subtitles, quality…) stays until Back or a choice closes it: only the bare controls hide.
     LaunchedEffect(controls, touchedAt, autoHideReady, menu, tv) {
-        if ((controls || tv && menu != null) && autoHideReady && (tv || menu == null)) {
+        if (controls && autoHideReady && menu == null) {
             delay(if (tv) 2_200L else 4_000L)
-            if (tv) menu = null
             controls = false
         }
     }
@@ -392,11 +450,17 @@ fun PlayerScreen(
         if (indicator != null) {
             delay(900)
             indicator = null
+            if (zoom != 1f || stretch != 1f || panX != 0f || panY != 0f) {
+                repaint++
+                delay(60)
+                repaint++
+            }
         }
     }
 
     BackHandler(enabled = menu != null || (tv && controls) || session.upNext != null) {
         when {
+            menu == Menu.SOUND -> menu = Menu.AUDIO
             menu != null -> {
                 menu = null
                 if (tv) controls = false
@@ -437,6 +501,24 @@ fun PlayerScreen(
         val level = (v.coerceIn(0f, 1f) * maxVolume).toInt()
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0)
         flash(Indicator(PlayerIcons.Volume, "الصوت ${level * 100 / maxVolume}%", level.toFloat() / maxVolume))
+    }
+
+    // Media keys (the car's steering-wheel buttons, a headset, the remote): the same actions whether the key reaches the screen
+    // or only the media session. Next/previous switch the channel (live) or the episode.
+    val mediaKey: (Int) -> Boolean = { code ->
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> { poke(); togglePlay(); true }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { poke(); seekBy(30_000); true }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> { poke(); seekBy(-30_000); true }
+            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> { poke(); if (live) switchChannel(true) else if (session.hasNext) onNext(); true }
+            KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { poke(); if (live) switchChannel(false) else if (session.hasPrevious) onPrevious(); true }
+            else -> false
+        }
+    }
+    val latestMediaKey by androidx.compose.runtime.rememberUpdatedState(mediaKey)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        PlayerKeyBridge.handler = { c -> latestMediaKey(c) }
+        onDispose { PlayerKeyBridge.handler = null }
     }
 
     // Player UI is laid out left to right (timeline, gestures), with Arabic text inside.
@@ -526,6 +608,13 @@ fun PlayerScreen(
                     }
                 },
                 update = { view ->
+                    // A zoomed picture (scaled SurfaceView) can leave the last on-screen notice painted until the next
+                    // layout pass (it used to clear only on rotation): when the notice goes, lay the video out again.
+                    if (indicator == null && (zoom != 1f || stretch != 1f || panX != 0f || panY != 0f)) {
+                        view.videoSurfaceView?.let { it.requestLayout(); it.invalidate() }
+                        view.requestLayout()
+                        view.invalidate()
+                    }
                     // «ملء مع قص» done here as a scale anchored at the bottom, so the top is what gets cut.
                     view.resizeMode = if (cropFill) AspectRatioFrameLayout.RESIZE_MODE_FIT else PictureModes[resize].resize
                     view.subtitleView?.visibility = if (arabicCaptions || subDelay > 0) android.view.View.GONE else android.view.View.VISIBLE
@@ -549,8 +638,9 @@ fun PlayerScreen(
                         } ?: Modifier.fillMaxSize(),
                     )
                     .graphicsLayer {
-                        scaleX = zoom * stretch * fillScale
-                        scaleY = zoom * fillScale
+                        val hair = if (repaint % 2 == 1) 1.0005f else 1f
+                        scaleX = zoom * stretch * fillScale * hair
+                        scaleY = zoom * fillScale * hair
                         val ovX = kotlin.math.max(0f, (zoom * stretch * fillScale - 1f)) * size.width / 2f
                         val ovY = kotlin.math.max(0f, (zoom * fillScale - 1f)) * size.height / 2f
                         translationX = panX * ovX
@@ -620,7 +710,7 @@ fun PlayerScreen(
                                     if (mode == 0 && (abs(dx) > slop || abs(dy) > slop)) {
                                         mode = when {
                                             // Zoomed in (and not live): a drag pans the picture, like YouTube.
-                                            !live && zoom > 1.02f -> 6
+                                            !live && dragPan && zoom > 1.02f -> 6
                                             abs(dx) > abs(dy) -> if (live) 5 else 1
                                             down.position.x < size.width / 2f -> 2
                                             else -> 3
@@ -704,7 +794,7 @@ fun PlayerScreen(
                 Column(Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(12.dp)).padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CircularProgressIndicator(color = Gold)
-                    Text(if (session.sourceProgress != null) "تجهيز ملف الفيديو · ${(session.sourceProgress!! * 100).toInt()}%" else "جارٍ تجهيز مصدر المشاهدة…", color = Color.White)
+                    Text(if (session.sourceProgress != null) "تجهيز ملف الفيديو · ${(session.sourceProgress!! * 100).toInt()}%" else session.sourceStatus ?: "جارٍ تجهيز مصدر المشاهدة…", color = Color.White)
                     Text("الرجوع يلغي التجهيز", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
                 }
             }
@@ -771,6 +861,7 @@ fun PlayerScreen(
                         seekFocus = seekFocus,
                         tv = tv,
                         castButton = castButton,
+                        onDownload = onDownload,
                         onBack = onBack,
                         onPlayPause = ::togglePlay,
                         onSeekBy = ::seekBy,
@@ -808,7 +899,7 @@ fun PlayerScreen(
                     },
                 )
             } else if (menu == Menu.INFO) {
-                InfoPanel(info, onClose = { menu = null })
+                InfoPanel(info, onClose = { menu = null }, onReport = { menu = null; onReport(info) })
             } else if (menu == Menu.QUALITY) {
                 QualityPanel(
                     autoPreload = session.autoPreload,
@@ -836,11 +927,34 @@ fun PlayerScreen(
                     },
                     onClose = { menu = null },
                 )
+            } else if (menu == Menu.SOUND) {
+                SoundPanel(
+                    on = soundOn, mode = soundMode, bass = soundBass, gain = soundGain, even = soundEven,
+                    // Any choice switches it on; switching on with nothing chosen gives «الأصوات الهادئة».
+                    onToggle = {
+                        soundOn = !soundOn
+                        if (soundOn && soundMode == 0 && soundBass == 0 && soundGain == 100 && !soundEven) { soundMode = 1; prefs.edit().putInt("soundMode2", 1).apply() }
+                        prefs.edit().putBoolean("soundOn", soundOn).apply()
+                    },
+                    onMode = { soundMode = it; soundOn = true; prefs.edit().putInt("soundMode2", it).putBoolean("soundOn", true).apply() },
+                    onBass = { soundBass = it; soundOn = true; prefs.edit().putInt("soundBass", it).putBoolean("soundOn", true).apply() },
+                    onGain = { soundGain = it; soundOn = true; prefs.edit().putInt("soundGain", it).putBoolean("soundOn", true).apply() },
+                    onEven = { soundEven = !soundEven; soundOn = true; prefs.edit().putBoolean("soundEven", soundEven).putBoolean("soundOn", true).apply() },
+                    flash = { flash(Indicator(PlayerIcons.Volume, it)) },
+                    onBack = { menu = Menu.AUDIO },
+                    onClose = { menu = null },
+                )
             } else if (menu == Menu.PICTURE) {
                 PicturePanel(
                     mode = resize,
                     zoom = zoom,
                     stretch = stretch,
+                    dragPan = dragPan,
+                    onDragPan = {
+                        dragPan = !dragPan
+                        picPrefs.edit().putBoolean("dragPan", dragPan).apply()
+                        if (!dragPan) { panX = 0f; panY = 0f }
+                    },
                     keepSubs = keepSubs,
                     onKeepSubs = {
                         keepSubs = !keepSubs
@@ -915,10 +1029,7 @@ fun PlayerScreen(
                         menu = null
                         onRestart()
                     },
-                    onBoost = {
-                        boost = !boost
-                        flash(Indicator(PlayerIcons.Volume, if (boost) "تعزيز الصوت شغّال" else "تعزيز الصوت طافي"))
-                    },
+                    onBoost = { menu = Menu.SOUND },
                     sleeping = sleepAt != null || sleepAtEnd,
                     onSleep = { minutes ->
                         when (minutes) {
@@ -957,6 +1068,7 @@ fun PlayerScreen(
                             .build()
                         menu = null
                     },
+                    onMoreAudio = session.moreAudio?.let { f -> { menu = null; f() } },
                     onSpeed = {
                         speed = it
                         player.setPlaybackSpeed(it)
@@ -990,6 +1102,7 @@ private fun Controls(
     seekFocus: FocusRequester,
     tv: Boolean,
     castButton: (@Composable () -> Unit)?,
+    onDownload: (() -> Unit)?,
     onBack: () -> Unit,
     onPlayPause: () -> Unit,
     onSeekBy: (Long) -> Unit,
@@ -1028,6 +1141,7 @@ private fun Controls(
                 if (!live) ToolButton(PlayerIcons.Speed, if (speed == 1f) "السرعة" else "×$speed") { onMenu(Menu.SPEED) }
                 ToolButton(PlayerIcons.Sleep, sleepLeft?.let { "مؤقت النوم: $it" } ?: "مؤقت النوم") { onMenu(Menu.SLEEP) }
                 sleepLeft?.let { Text(it, color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                if (!live && onDownload != null) ToolButton(com.alyoushw.watchhub.ui.WhIcons.Download, "تحميل", onDownload)
                 ToolButton(PlayerIcons.Info, "معلومات التشغيل") { onMenu(Menu.INFO) }
                 ToolButton(PlayerIcons.Lock, "قفل الشاشة", onLock)
             }
@@ -1145,7 +1259,7 @@ private fun Controls(
                     badges.forEach { QualityBadge(it) }
                     Spacer(Modifier.weight(1f))
                     if (hasPrevious) PillButton("⏮ السابقة", small = true, onClick = onPrevious)
-                    if (hasNext) PillButton("الحلقة الجاية ⏭", small = true, onClick = onNext)
+                    if (hasNext) PillButton("الحلقة التالية ⏭", small = true, onClick = onNext)
                     Text(if (duration > 0) "-" + formatTime(duration - position) else "--:--", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
                 }
             }
@@ -1182,6 +1296,7 @@ private fun MenuPanel(
     onPickTrack: (Tracks.Group, Int) -> Unit,
     onSubtitlesOff: () -> Unit,
     onSpeed: (Float) -> Unit,
+    onMoreAudio: (() -> Unit)? = null,
 ) {
     val type = if (menu == Menu.AUDIO) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
     val options = buildList {
@@ -1193,7 +1308,7 @@ private fun MenuPanel(
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(menu) { runCatching { firstFocus.requestFocus() } }
 
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onClose)) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier
                 .align(Alignment.CenterEnd)
@@ -1209,7 +1324,7 @@ private fun MenuPanel(
                     Menu.AUDIO -> "الصوت المعلّق"
                     Menu.SPEED -> "سرعة التشغيل"
                     Menu.SLEEP -> "مؤقت النوم"
-                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY -> ""
+                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY, Menu.SOUND -> ""
                 },
                 color = Color.White,
                 fontSize = 19.sp,
@@ -1248,7 +1363,7 @@ private fun MenuPanel(
                             }
                         }
                     }
-                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY -> Unit
+                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY, Menu.SOUND -> Unit
                     Menu.AUDIO -> {
                         items(options.size) { n ->
                             val (g, i, sel) = options[n]
@@ -1258,9 +1373,11 @@ private fun MenuPanel(
                                 modifier = if (n == 0) Modifier.focusRequester(firstFocus) else Modifier,
                             ) { onPickTrack(g, i) }
                         }
-                        if (options.size <= 1) item { Hint("هذا الملف فيه صوت واحد بس") }
+                        if (onMoreAudio != null) item { MenuRow("ما لقيت كل الأصوات؟ اعرض أصوات القناة كلها", selected = false, onClick = onMoreAudio) }
+                        if (options.size <= 1 && onMoreAudio == null) item { Hint("هذا الملف فيه صوت واحد بس") }
                         item { SectionLabel("خيارات") }
-                        item { MenuRow("تعزيز الصوت (للأفلام الهادية)", selected = boost, modifier = if (options.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier, onClick = onBoost) }
+                        item { MenuRow("تحسين الصوت", selected = boost, icon = if (boost) PlayerIcons.Volume else PlayerIcons.VolumeLow, about = if (boost) "شغّال" else "طافي",
+                            trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Color.White.copy(alpha = 0.6f)) }, modifier = if (options.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier, onClick = onBoost) }
                         item { MenuRow("ما فيه صوت؟ استخدم قارئ الصوت الداخلي", selected = softwareAudio, onClick = onSoftwareAudio) }
                     }
                 }
@@ -1278,6 +1395,8 @@ private fun PicturePanel(
     mode: Int,
     zoom: Float,
     stretch: Float,
+    dragPan: Boolean,
+    onDragPan: () -> Unit,
     keepSubs: Boolean,
     onKeepSubs: () -> Unit,
     zoomAnchor: Float,
@@ -1293,7 +1412,7 @@ private fun PicturePanel(
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
     // Light backdrop: the picture behind stays visible while adjusting.
-    Box(Modifier.fillMaxSize().clickable(onClick = onClose)) {
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier
                 .align(Alignment.CenterEnd)
@@ -1306,6 +1425,7 @@ private fun PicturePanel(
             Text("حجم الصورة", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
             LazyColumn(contentPadding = PaddingValues(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 item { MenuRow("📝 إبقاء الترجمة ظاهرة عند التكبير", selected = keepSubs, onClick = onKeepSubs) }
+                item { MenuRow("✋ تحريك الصورة بالسحب عند التكبير", selected = dragPan, onClick = onDragPan) }
                 if (keepSubs) {
                     item { SectionLabel("موضع القص: " + when { zoomAnchor >= 0.9f -> "الترجمة كاملة"; zoomAnchor <= 0.55f -> "يحمي الرأس"; else -> "متوازن" }) }
                     item { StepRow(minusLabel = "↑ أعلى", plusLabel = "↓ أسفل", onMinus = { onZoomAnchor(zoomAnchor - 0.1f) }, onPlus = { onZoomAnchor(zoomAnchor + 0.1f) }) }
@@ -1433,7 +1553,7 @@ private fun QualityPanel(
         val rate = listOf(f.averageBitrate, f.bitrate, f.peakBitrate).firstOrNull { it > 0 }
         return "${h}p" + (rate?.let { " · " + String.format(Locale.US, "%.1f Mbps", it / 1_000_000f) } ?: "")
     }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onClose)) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier
                 .align(Alignment.CenterEnd)
@@ -1483,6 +1603,69 @@ private fun QualityPanel(
     }
 }
 
+private val SoundModes = listOf("بدون وضع" to "باس وتكبير بس، من الخيارات تحت", "الأصوات الهادئة" to "يرفع الصوت كله بقوة", "سينما" to "باس أعمق وصوت أعرض",
+    "حوار" to "الكلام أوضح فوق الموسيقى", "ليلي" to "يرفع الهادي ويخفّض العالي", "موسيقى" to "متوازن للأغاني")
+private val SoundModeIcons get() = listOf(PlayerIcons.VolumeLow, PlayerIcons.Volume, PlayerIcons.Movie, PlayerIcons.Voice, PlayerIcons.Sleep, PlayerIcons.Audio)
+
+/** A small on/off switch drawn in the player's colours (the whole row is what the remote presses). */
+@Composable
+private fun SoundSwitch(on: Boolean) {
+    Box(Modifier.size(width = 44.dp, height = 24.dp).clip(RoundedCornerShape(12.dp)).background(if (on) Gold else Color.White.copy(alpha = 0.25f)).padding(3.dp),
+        contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) {
+        Box(Modifier.size(18.dp).clip(CircleShape).background(if (on) Color(0xFF1C1206) else Color.White))
+    }
+}
+private val SoundBass = listOf("إيقاف", "خفيف", "متوسط", "قوي")
+private val SoundGains = listOf(100, 130, 160, 200, 280)
+
+/** «تحسين الصوت»: its own page under the sound menu, every choice one row (easy with a TV remote). */
+@Composable
+private fun SoundPanel(
+    on: Boolean, mode: Int, bass: Int, gain: Int, even: Boolean,
+    onToggle: () -> Unit, onMode: (Int) -> Unit, onBass: (Int) -> Unit, onGain: (Int) -> Unit, onEven: () -> Unit,
+    flash: (String) -> Unit, onBack: () -> Unit, onClose: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    fun summary(m: Int = mode, b: Int = bass, g: Int = gain) =
+        listOfNotNull(SoundModes[m].first.takeIf { m != 0 }, "باس ${SoundBass[b]}".takeIf { b != 0 }, "$g%".takeIf { g != 100 })
+            .joinToString(" · ").ifBlank { "الصوت عادي" }.let { "تحسين الصوت شغّال: $it" }
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
+        Column(
+            Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(340.dp).background(Color(0xF2141210))
+                .pointerInput(Unit) { detectTapGestures { } }.padding(vertical = 18.dp),
+        ) {
+            Text("تحسين الصوت", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+            LazyColumn(contentPadding = PaddingValues(vertical = 6.dp)) {
+                // The switch comes first, and the remote starts on it: one press back to the plain sound, one more to bring my choices back.
+                item {
+                    MenuRow(if (on) "شغّال" else "طافي", selected = on, modifier = Modifier.focusRequester(firstFocus),
+                        icon = if (on) PlayerIcons.Volume else PlayerIcons.VolumeLow,
+                        about = if (on) summary().removePrefix("تحسين الصوت شغّال: ") else "الصوت الأصلي بدون أي تحسين",
+                        trailing = { SoundSwitch(on) }) {
+                        onToggle(); flash(if (on) "الصوت الأصلي بدون تحسين" else "تحسين الصوت شغّال")
+                    }
+                }
+                item { MenuRow("رجوع للأصوات", selected = false, icon = Icons.AutoMirrored.Filled.ArrowBack, onClick = onBack) }
+                item { SectionLabel("الوضع") }
+                items(SoundModes.size) { i ->
+                    val (name, about) = SoundModes[i]
+                    MenuRow(name, selected = on && i == mode, icon = SoundModeIcons[i], about = about) { onMode(i); flash(summary(m = i)) }
+                }
+                item { SectionLabel("الباس") }
+                items(SoundBass.size) { i -> MenuRow(SoundBass[i], selected = on && i == bass) { onBass(i); flash(summary(b = i)) } }
+                item { SectionLabel("تكبير الصوت") }
+                items(SoundGains) { g -> MenuRow(if (g == 100) "عادي (100%)" else "$g%", selected = on && g == gain) { onGain(g); flash(summary(g = g)) } }
+                item { SectionLabel("ثبات الصوت") }
+                if (android.os.Build.VERSION.SDK_INT >= 28) item {
+                    MenuRow("صوت ثابت بين الحلقات والمصادر", selected = on && even) { onEven(); flash(if (!even) "صوت ثابت شغّال" else "صوت ثابت طافي") }
+                } else item { Hint("يحتاج أندرويد 9 أو أحدث") }
+                item { Hint("اختيارك يتحفظ ويشتغل على كل المسلسلات والأفلام والقنوات.") }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SectionLabel(text: String) {
     Text(text, color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp))
@@ -1490,10 +1673,10 @@ private fun SectionLabel(text: String) {
 
 /** "معلومات التشغيل": picture, sound and connection details of what is playing. */
 @Composable
-private fun InfoPanel(info: MediaInfo?, onClose: () -> Unit) {
+private fun InfoPanel(info: MediaInfo?, onClose: () -> Unit, onReport: () -> Unit = {}) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onClose)) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier
                 .align(Alignment.CenterEnd)
@@ -1506,6 +1689,7 @@ private fun InfoPanel(info: MediaInfo?, onClose: () -> Unit) {
                 .padding(vertical = 18.dp),
         ) {
             Text("معلومات التشغيل", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+            MenuRow("📨 أرسل مشكلة عن هذا التشغيل", false, onClick = onReport)
             if (info == null) {
                 Hint("ننتظر يبدأ التشغيل…")
             } else {
@@ -1533,7 +1717,10 @@ private fun Hint(text: String) {
 }
 
 @Composable
-private fun MenuRow(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun MenuRow(
+    text: String, selected: Boolean, modifier: Modifier = Modifier,
+    icon: ImageVector? = null, about: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     Row(
         modifier
@@ -1546,8 +1733,18 @@ private fun MenuRow(text: String, selected: Boolean, modifier: Modifier = Modifi
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, color = if (selected) Gold else Color.White, fontSize = 16.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
-        if (selected) Text("✓", color = Gold, fontWeight = FontWeight.Bold)
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = if (selected) Gold else Color.White.copy(alpha = 0.8f), modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(14.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(text, color = if (selected) Gold else Color.White, fontSize = 16.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+            if (about != null) Text(about, color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        when {
+            trailing != null -> trailing()
+            selected -> Icon(Icons.Filled.Check, contentDescription = null, tint = Gold, modifier = Modifier.size(20.dp))
+        }
     }
 }
 
@@ -1672,7 +1869,7 @@ private fun UpNextCard(next: String, seconds: Int, tvHint: Boolean, modifier: Mo
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("الحلقة الجاية", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text("الحلقة التالية", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(next, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         LinearProgressIndicator(
             progress = { (10 - seconds) / 10f },
@@ -1696,7 +1893,7 @@ private fun SourcesPanel(title: String, load: suspend () -> List<ChannelSource>,
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(sources) { runCatching { firstFocus.requestFocus() } }
 
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = onClose)) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier
                 .align(Alignment.CenterEnd)
@@ -1754,6 +1951,9 @@ object PlayerIcons {
     val Aspect = icon("Aspect", "M19 12h-2v3h-3v2h5v-5zM7 9h3V7H5v5h2V9zm14-6H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16.01H3V4.99h18v14.02z")
     val Speed = icon("Speed", "M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z")
     val Brightness = icon("Brightness", "M20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12 20 8.69zM12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6 6 2.69 6 6-2.69 6-6 6zm0-10c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4z")
+    val VolumeLow = icon("VolumeLow", "M18.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z")
+    val Movie = icon("Movie", "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z")
+    val Voice = icon("Voice", "M9 13c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4zm7.76-9.64l-1.68 1.69c.84 1.18.84 2.71 0 3.89l1.68 1.69c2.02-2.02 2.02-5.07 0-7.27zM20.07 2l-1.63 1.63c2.77 3.02 2.77 7.56 0 10.74L20.07 16c3.9-3.89 3.91-9.95 0-14z")
     val Volume = icon("Volume", "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z")
     val Lock = Icons.Filled.Lock
     val Quality = icon("Quality", "M19 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-8 12H9.5v-2h-2v2H6V9h1.5v2.5h2V9H11v6zm7-1c0 .55-.45 1-1 1h-.75v1.5h-1.5V15H14c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v4zm-3.5-.5h2v-3h-2v3z")

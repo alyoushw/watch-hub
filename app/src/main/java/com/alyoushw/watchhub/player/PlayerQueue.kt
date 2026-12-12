@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** One thing the player can play: its links (tried in order) and its history entry. */
+@kotlinx.serialization.Serializable
 data class QueueItem(
     val urls: List<String>,
     val entry: WatchEntry,
@@ -48,6 +49,8 @@ data class ChannelSource(val label: String, val account: String, val item: Queue
 class PlayerSession {
     var title by mutableStateOf("")
     var subtitle by mutableStateOf<String?>(null)
+    /** For channels: which IPTV account it plays from ("Strong", "Vulture"…), shown after the name. */
+    var source by mutableStateOf<String?>(null)
     var live by mutableStateOf(false)
     var number by mutableStateOf<Int?>(null)
     var hasPrevious by mutableStateOf(false)
@@ -66,10 +69,14 @@ class PlayerSession {
     /** "تلقائي دايماً": load ahead by itself whenever it starts to stall. */
     var autoPreload by mutableStateOf(false)
     var preparingSource by mutableStateOf(false)
+    /** What the preparing step is doing now («نبحث في فاصل…»). */
+    var sourceStatus by mutableStateOf<String?>(null)
     var sourceProgress by mutableStateOf<Float?>(null)
     var sourceQualities by mutableStateOf<List<Pair<String, String>>>(emptyList())
     var sourceQuality by mutableStateOf<String?>(null)
     var sourceMessage by mutableStateOf<String?>(null)
+    /** Live channels: play the direct .ts link instead of .m3u8 (HLS shows only one audio track of each kind; the .ts link shows them all). */
+    var moreAudio by mutableStateOf<(() -> Unit)?>(null)
 }
 
 /**
@@ -92,6 +99,10 @@ class SeriesMarks(context: Context) {
             onChange?.invoke(series)
         }
     }
+
+    /** The intro moved in an episode (the user skipped it by hand elsewhere): the button stays offered through the opening minutes. */
+    fun introVaries(series: String): Boolean = prefs.getBoolean("introVaries:$series", false)
+    fun setIntroVaries(series: String, on: Boolean) { prefs.edit().putBoolean("introVaries:$series", on).apply() }
 
     /** How long before the end the credits start, in ms (learned), or null. */
     fun credits(series: String): Long? = prefs.getLong("credits:$series", -1).takeIf { it > 0 }
@@ -137,6 +148,18 @@ object ChannelIndex {
     private val cache = mutableMapOf<String, Map<String, List<XtreamItem>>>()
     private val lock = Mutex()
 
+    private val flat = java.util.concurrent.ConcurrentHashMap<String, Pair<Map<String, List<XtreamItem>>, List<XtreamItem>>>()
+
+    /** Every live channel of the account (the index flattened), the same list each time while the index is the same. */
+    suspend fun channels(api: XtreamApi, account: XtreamAccount): List<XtreamItem> {
+        val map = of(api, account)
+        val k = "${account.host}|${account.username}"
+        flat[k]?.let { (m, l) -> if (m === map) return l }
+        val l = map.values.flatten()
+        flat[k] = map to l
+        return l
+    }
+
     suspend fun of(api: XtreamApi, account: XtreamAccount): Map<String, List<XtreamItem>> {
         val k = "${account.host}|${account.username}"
         lock.withLock { cache[k]?.let { return it } }
@@ -147,12 +170,39 @@ object ChannelIndex {
     }
 }
 
+/**
+ * A looser key for finding the same channel under different spellings ("beIN SPORTS 1", "beIN 1", "بي ان سبورت 1" → "bein1").
+ * Used to gather every source of one channel from all the accounts.
+ */
+fun matchKey(name: String): String {
+    // Arabic-Indic digits (١ ٢ ٣) count as 1 2 3, and tiny modifier letters ("ᴿᴬᵂ") are dropped.
+    val plain = name.map { c -> if (c in '\u0660'..'\u0669') ('0' + (c - '\u0660')) else if (c in '\u06F0'..'\u06F9') ('0' + (c - '\u06F0')) else c }
+        .filter { Character.getType(it) != Character.MODIFIER_LETTER.toInt() }.joinToString("")
+    var k = channelKey(plain)
+    k = k.replace(ReBayan, "bein").replace(ReBein, "bein").replace(ReBn, "bein")
+    // Thmanyah is written many ways in provider lists: Thmanyah, Thamanya, Thamaniya, ثمانية.
+    k = k.replace(ReThmanyah, "thmanyah").replace("ثمانيه", "thmanyah")
+    return k.replace("sports", "").replace("sport", "").replace("سبورتس", "").replace("سبورت", "")
+}
+
+/** Lower is better: 4K, then FHD, HD, anything unlabelled, and SD last. */
+fun channelQualityOrder(name: String): Int {
+    val t = qualityTags(name)
+    return when {
+        "4k" in t || "8k" in t -> 0
+        "fhd" in t -> 1
+        "hd" in t || "hdr" in t -> 2
+        "sd" in t || "low" in t -> 4
+        else -> 3
+    }
+}
+
 /** Quality words in channel names ("MBC 1 4K", "MBC1 FHD", "beIN 1 RAW"). */
-private val QualityWords = listOf("4k", "uhd", "8k", "fhd", "hd", "sd", "raw", "hevc", "h265", "50fps", "60fps", "low")
+private val QualityWords = listOf("4k", "uhd", "8k", "fhd", "hd", "hdr", "sd", "raw", "hevc", "h265", "50fps", "60fps", "low")
 
 /** The quality tags of a channel name, e.g. {"4k"} or {"raw","fhd"}. */
 fun qualityTags(name: String): Set<String> {
-    val words = name.lowercase().split(Regex("[^\\p{L}\\p{Nd}]+")).toSet()
+    val words = name.lowercase().split(ReNonWord).toSet()
     val tags = QualityWords.filter { it in words }.toMutableSet()
     if ("uhd" in tags) { tags.remove("uhd"); tags.add("4k") }
     if ("h265" in tags) { tags.remove("h265"); tags.add("hevc") }
@@ -162,10 +212,19 @@ fun qualityTags(name: String): Set<String> {
 /** The channel itself without prefixes, quality words or symbols: "AR| MBC 1 4K ᴿᴬᵂ" → "mbc1". */
 fun channelKey(name: String): String {
     var t = name.lowercase()
-        .replace(Regex("^\\s*(\\[[^\\]]*\\]|\\|[^|]{1,6}\\||[a-z]{2,3}\\s*[|:]\\s*|[a-z]{2,3}\\s+-\\s+)"), "")
-        .replace(Regex("[(\\[{][^)\\]}]*[)\\]}]"), " ")
-    val words = t.split(Regex("[^\\p{L}\\p{Nd}]+")).filter { it.isNotBlank() && it !in QualityWords }
+        .replace(RePrefix, "")
+        .replace(ReBrackets, " ")
+    val words = t.split(ReNonWord).filter { it.isNotBlank() && it !in QualityWords }
     t = words.joinToString("")
     return t
         .replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا').replace('ة', 'ه').replace('ى', 'ي')
 }
+
+// Compiled once: these run over tens of thousands of channel names.
+private val ReBayan = Regex("^بيان")
+private val ReBein = Regex("^بين")
+private val ReBn = Regex("^bn(?=\\d)")
+private val ReThmanyah = Regex("^th?a?m[ae]?n(?:iy|i|y)a?h?")
+private val ReNonWord = Regex("[^\\p{L}\\p{Nd}]+")
+private val RePrefix = Regex("^\\s*(\\[[^\\]]*\\]|\\|[^|]{1,6}\\||[a-z]{2,3}\\s*[|:]\\s*|[a-z]{2,3}\\s+-\\s+)")
+private val ReBrackets = Regex("[(\\[{][^)\\]}]*[)\\]}]")

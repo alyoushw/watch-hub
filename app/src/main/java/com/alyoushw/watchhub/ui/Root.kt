@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -76,9 +77,11 @@ private fun NavHostController.switchTab(route: String) = navigate(route) {
     launchSingleTop = true
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
     val container = appContainer()
+    val continueScope = androidx.compose.runtime.rememberCoroutineScope()
     val watchNextRequest by container.watchNextRequest.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(watchNextRequest) {
         watchNextRequest?.let { (type, id) ->
@@ -86,6 +89,15 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
             container.watchNextRequest.value = null
         }
     }
+    val openAdmin by container.openAdmin.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(openAdmin) { if (openAdmin) nav.switchTab(Tab.SETTINGS.route) }
+    // A player's page, opened from any player name or photo in the app.
+    PlayerPageHost()
+    // A match's, a club's or a league's page: on top of whatever screen this is (a match asked for by the widget or a
+    // reminder opens directly, whatever the app was last doing).
+    MatchOverlaysHost()
+    val openMatchSettings by container.openMatchSettings.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(openMatchSettings) { if (openMatchSettings) nav.switchTab(Tab.SETTINGS.route) }
     val backStack by nav.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
 
@@ -100,6 +112,12 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
     val xtream by appContainer().settings.xtream.collectAsStateWithLifecycle()
     // The YouTube tab once it is switched on (Settings › يوتيوب).
     val youtube by appContainer().settings.youtubeEnabled.collectAsStateWithLifecycle()
+    // Build the live-TV folder tree quietly in the background so «المباشر» opens instantly, even
+    // though it is rarely opened; it refreshes by itself when the cached tree gets old.
+    val savedXtream by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(savedXtream) {
+        warmFolderCache(container.xtream, savedXtream.filter { it.isComplete } + (if (com.alyoushw.watchhub.data.FourU.HIDDEN) emptyList() else listOf(com.alyoushw.watchhub.data.FourU.account)), this, container.liveFolderCache)
+    }
     var homeLive by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     // Live channels fill the screen: no bottom bar or side rail (TVs keep the rail for the remote).
     val fullLive = homeLive && currentRoute == Tab.HOME.route
@@ -117,7 +135,7 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
     // «اشتراكاتي» only once it is switched on (Settings › اشتراكاتي).
     val subscriptions by appContainer().settings.subscriptionsTab.collectAsStateWithLifecycle()
     val tabs = Tab.entries.filter {
-        (it != Tab.XTREAM || xtream.isComplete) && it != Tab.YOUTUBE && (it != Tab.SUBSCRIPTIONS || subscriptions)
+        (it != Tab.XTREAM || xtream.isComplete) && (it != Tab.YOUTUBE || youtube) && (it != Tab.SUBSCRIPTIONS || subscriptions)
     }
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -152,7 +170,11 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
             NavigationRail(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 tabs.forEach { tab ->
                     NavigationRailItem(
-                    modifier = Modifier.focusFrame(),
+                    modifier = Modifier
+                        // On the home page «left» from the rail's first item goes to the home tabs (the chosen
+                        // one), not to whichever banner button happens to be nearest.
+                        .then(if (tab == Tab.HOME && currentRoute == Tab.HOME.route) Modifier.focusProperties { left = HomeTabsFocus } else Modifier)
+                        .focusFrame(),
                         selected = currentRoute == tab.route,
                         onClick = { nav.switchTab(tab.route) },
                         icon = { Icon(tab.icon, contentDescription = null) },
@@ -177,6 +199,7 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                     onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
                     onOpenAnime = { lookup -> nav.navigate(lookup.route()) },
                     onLiveChange = { homeLive = it },
+                    onOpenEpisode = { e -> openContinue(continueScope, container, nav, e) },
                     onSeeAll = { section ->
                         val source = section.source
                         if (source != null) {
@@ -196,6 +219,14 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                     onOpen = { t, i -> nav.openDetail(t, i) },
                 )
             }
+            composable("episode/{key}", arguments = listOf(navArgument("key") { type = NavType.StringType })) { entry ->
+                EpisodeScreen(
+                    entryKey = entry.arguments?.getString("key").orEmpty(),
+                    onBack = { nav.popBackStack() },
+                    onOpenTitle = { t, i -> nav.openDetail(t, i) },
+                    onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                )
+            }
             composable("browse") {
                 BrowseScreen(onBack = { nav.popBackStack() }, onOpen = { type, id -> nav.openDetail(type, id) })
             }
@@ -204,6 +235,7 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                     onOpen = { type, id -> nav.openDetail(type, id) },
                     onOpenSettings = { nav.switchTab(Tab.SETTINGS.route) },
                     onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                    onOpenAccountSeries = { sid, acc -> nav.navigate("xtream/series/${Uri.encode(sid)}?acc=${Uri.encode(acc)}") },
                 )
             }
             composable(Tab.WATCHLIST.route) {
@@ -211,11 +243,16 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
             }
             composable(Tab.SUBSCRIPTIONS.route) { SubscriptionsScreen() }
             composable(Tab.KORA.route) {
-                val koraUrl by appContainer().settings.koraUrl.collectAsStateWithLifecycle()
-                KoraScreen(homeUrl = koraUrl.ifBlank { KORA_HOME }, kora = true, onBack = { nav.switchTab(Tab.HOME.route) })
+                val settings = appContainer().settings
+                val koraUrl by settings.koraUrl.collectAsStateWithLifecycle()
+                val vipUser by settings.koraVipUser.collectAsStateWithLifecycle()
+                val vipPass by settings.koraVipPass.collectAsStateWithLifecycle()
+                val resolved = koraUrl.ifBlank { KORA_HOME }
+                val autoLogin = if (resolved == KORA_VIP && vipUser.isNotBlank()) vipUser to vipPass else null
+                KoraScreen(homeUrl = resolved, kora = true, autoLogin = autoLogin, onBack = { nav.switchTab(Tab.HOME.route) })
             }
             composable(Tab.YOUTUBE.route) { YouTubeLauncher() }
-            composable(Tab.SETTINGS.route) { SettingsScreen(onOpenXtream = { nav.switchTab(Tab.XTREAM.route) }, onOpenHistory = { nav.navigate("watch-history") }) }
+            composable(Tab.SETTINGS.route) { SettingsScreen(onOpenXtream = { nav.switchTab(Tab.XTREAM.route) }, onOpenHistory = { nav.navigate("watch-history") }, onOpenTitle = { t, i -> nav.openDetail(t, i) }) }
             composable("watch-history") { WatchHistoryScreen(onBack = { nav.popBackStack() }) }
             composable(Tab.XTREAM.route) {
                 XtreamScreen(
@@ -224,10 +261,14 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                 )
             }
             composable(
-                route = "xtream/series/{id}",
-                arguments = listOf(navArgument("id") { type = NavType.StringType }),
+                route = "xtream/series/{id}?raw={raw}&acc={acc}",
+                arguments = listOf(navArgument("id") { type = NavType.StringType }, navArgument("raw") { type = NavType.BoolType; defaultValue = false },
+                    navArgument("acc") { type = NavType.StringType; nullable = true; defaultValue = null }),
             ) { entry ->
-                XtreamSeriesScreen(seriesId = entry.arguments?.getString("id").orEmpty(), onBack = { nav.popBackStack() })
+                XtreamSeriesEntry(seriesId = entry.arguments?.getString("id").orEmpty(), raw = entry.arguments?.getBoolean("raw") == true,
+                    onBack = { nav.popBackStack() },
+                    onOpenDetail = { tmdb -> nav.navigate("detail/${com.alyoushw.watchhub.data.MediaType.TV.path}/$tmdb") { popUpTo("xtream/series/{id}?raw={raw}&acc={acc}") { inclusive = true } } },
+                    accountId = entry.arguments?.getString("acc"))
             }
             composable("watch-sources/{lookup}", arguments = listOf(navArgument("lookup") { type = NavType.StringType })) { entry ->
                 val lookup = runCatching { decodeSourceLookup(entry.arguments?.getString("lookup").orEmpty()) }.getOrNull()
@@ -252,12 +293,28 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                 val type = MediaType.fromPath(entry.arguments?.getString("type")) ?: MediaType.MOVIE
                 val id = entry.arguments?.getInt("id") ?: 0
                 if (type == MediaType.ANIME) {
+                    // An anime's page is its TMDB page (never MyAnimeList): find it by name, and open the MAL page only if TMDB has none.
+                    var fallback by androidx.compose.runtime.remember(id) { androidx.compose.runtime.mutableStateOf(false) }
+                    val animeContainer = appContainer()
+                    androidx.compose.runtime.LaunchedEffect(id) {
+                        val container = animeContainer
+                        val anime = runCatching { container.jikan.anime(id) }.getOrNull()
+                        val hit = anime?.let { a ->
+                            findAnimeOnTmdb(container.api, a.titleEnglish ?: a.title, movie = a.type == "Movie")
+                                ?: findAnimeOnTmdb(container.api, a.title, movie = a.type == "Movie")
+                        }
+                        if (hit != null) nav.navigate("detail/${(if (anime.type == "Movie") MediaType.MOVIE else MediaType.TV).path}/${hit.id}") {
+                            popUpTo("detail/{type}/{id}") { inclusive = true }
+                        } else fallback = true
+                    }
+                    if (!fallback) { CenteredLoading(); return@composable }
                     AnimeDetailScreen(
                         onOpenSources = { lookup -> nav.navigate(lookup.route()) },
                         onOpenAnime = { lookup -> nav.navigate(lookup.route()) },
                         id = id,
                         onBack = { nav.popBackStack() },
                         onOpen = { t, i -> nav.openDetail(t, i) },
+                        onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}?raw=true") },
                     )
                 } else {
                     DetailScreen(
@@ -267,7 +324,7 @@ fun WatchHubRoot(nav: NavHostController = rememberNavController()) {
                         onBack = { nav.popBackStack() },
                         onOpen = { t, i -> nav.openDetail(t, i) },
                         onOpenPerson = { personId -> nav.navigate("person/$personId") },
-                        onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                        onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}?raw=true") },
                         onOpenAnime = { lookup -> nav.navigate(lookup.route()) },
                     )
                 }

@@ -134,6 +134,7 @@ private val FolderHints = listOf(
 )
 
 /** A channel and the account it comes from (search runs over every account). */
+@kotlinx.serialization.Serializable
 data class LiveHit(val channel: XtreamItem, val account: XtreamAccount) {
     val key get() = "${account.id}:${channel.id}"
 }
@@ -189,6 +190,11 @@ class LiveViewModel(private val api: XtreamApi, private val account: XtreamAccou
         return qualityGroups.firstOrNull { word in it }?.any { name.contains(" $it ") } == true
     }
 
+    private companion object {
+        val indexMemo = java.util.concurrent.ConcurrentHashMap<String, Pair<List<XtreamItem>, List<Indexed>>>()
+        init { com.alyoushw.watchhub.data.MemoryTrim.register { indexMemo.clear() } }
+    }
+
     private var pool: List<Indexed> = emptyList()
     private var poolFor: List<String> = emptyList()
     private var searchJob: Job? = null
@@ -224,18 +230,21 @@ class LiveViewModel(private val api: XtreamApi, private val account: XtreamAccou
     private suspend fun indexFor(accounts: List<XtreamAccount>): List<Indexed> {
         val ids = accounts.map { it.id }
         if (ids == poolFor && pool.isNotEmpty()) return pool
-        val hits = coroutineScope {
+        // Each account's index is kept for the whole run (while its channel list is the same), so
+        // searching again, or after leaving and coming back, does not rework tens of thousands of names.
+        val parts = coroutineScope {
             accounts.map { acc ->
                 async {
-                    try {
-                        api.all(XtreamKind.LIVE, acc).map { LiveHit(it, acc) }
-                    } catch (e: XtreamException) {
-                        emptyList()
-                    }
+                    val list = try { api.all(XtreamKind.LIVE, acc) } catch (e: XtreamException) { emptyList() }
+                    val k = "${acc.host}|${acc.username}|${acc.id}"
+                    indexMemo[k]?.takeIf { it.first === list }?.second
+                        ?: withContext(Dispatchers.Default) {
+                            list.map { Indexed(LiveHit(it, acc), searchText(it.name), channelKey(deSuper(it.name))) }
+                        }.also { if (list.isNotEmpty()) indexMemo[k] = list to it }
                 }
-            }.awaitAll().flatten()
+            }.awaitAll()
         }
-        pool = withContext(Dispatchers.Default) { hits.map { Indexed(it, searchText(it.channel.name), channelKey(deSuper(it.channel.name))) } }
+        pool = withContext(Dispatchers.Default) { parts.flatten() }
         poolFor = ids
         return pool
     }
@@ -359,9 +368,14 @@ fun LiveChannels(showAccounts: Boolean = true, accountOverride: XtreamAccount? =
 
     fun openFull(hit: LiveHit) {
         container.settings.addXtreamRecent(hit.channel.id)
-        val list = shown.ifEmpty { listOf(hit) }
+        val full = shown.ifEmpty { listOf(hit) }
+        // A TV with 30,000 channels must not build 30,000 queue items on tap (it froze and closed the app):
+        // there only the 150 channels on each side are kept for zapping. Phones and fast TVs keep all.
+        val at = full.indexOfFirst { it.key == hit.key }.coerceAtLeast(0)
+        val from = if (container.weakDevice) (at - 150).coerceAtLeast(0) else 0
+        val list = if (container.weakDevice) full.subList(from, (at + 151).coerceAtMost(full.size)) else full
         val items = list.mapIndexed { i, h ->
-            QueueItem(container.xtream.playUrls(h.channel, h.account), WatchEntry.live(h.channel, h.account), h.channel.num ?: (i + 1), h.channel, httpHeaders = if (h.account.id == com.alyoushw.watchhub.data.FourU.account.id) com.alyoushw.watchhub.data.FourU.channelHeaders(h.channel.id) else emptyMap())
+            QueueItem(container.xtream.playUrls(h.channel, h.account), WatchEntry.live(h.channel, h.account), h.channel.num ?: (from + i + 1), h.channel, httpHeaders = if (h.account.id == com.alyoushw.watchhub.data.FourU.account.id) com.alyoushw.watchhub.data.FourU.channelHeaders(h.channel.id) else emptyMap())
         }
         val index = list.indexOfFirst { it.key == hit.key }.coerceAtLeast(0)
         val lease = previewLease?.takeIf { previewing?.key == hit.key && it.readyFor(WatchEntry.live(hit.channel, hit.account).key) }
