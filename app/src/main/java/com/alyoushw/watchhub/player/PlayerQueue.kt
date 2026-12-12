@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** One thing the player can play: its links (tried in order) and its history entry. */
+@kotlinx.serialization.Serializable
 data class QueueItem(
     val urls: List<String>,
     val entry: WatchEntry,

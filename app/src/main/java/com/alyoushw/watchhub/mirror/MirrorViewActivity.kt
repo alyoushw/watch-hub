@@ -106,9 +106,13 @@ class MirrorViewActivity : ComponentActivity() {
                 factory = { ctx ->
                     SurfaceView(ctx).apply {
                         holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: SurfaceHolder) { surface = holder.surface; startReading() }
+                            override fun surfaceCreated(holder: SurfaceHolder) { surface = holder.surface; startReading(); renew() }
                             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-                            override fun surfaceDestroyed(holder: SurfaceHolder) { finish() }
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                surface = null
+                                // A video from the phone opened over this page: wait behind it, then show the phone again.
+                                if (CastBridge.active) renew() else finish()
+                            }
                         })
                     }
                 },
@@ -131,6 +135,15 @@ class MirrorViewActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    @Volatile private var pictures: ArrayBlockingQueue<Piece>? = null
+
+    /** The picture's surface went or came back: the decoder starts again on it from the last shape. */
+    private fun renew() {
+        val q = pictures ?: return
+        q.clear()
+        q.offer(Piece(RENEW, 0, ByteArray(0)))
     }
 
     private fun startReading() {
@@ -165,7 +178,7 @@ class MirrorViewActivity : ComponentActivity() {
      * never waits for the decoder, so the sound stays with the picture and nothing piles up behind a slow moment.
      */
     private fun read(s: MirrorReceiver.Session) {
-        val pictures = ArrayBlockingQueue<Piece>(45)
+        val pictures = ArrayBlockingQueue<Piece>(45).also { this.pictures = it }
         val sound = ArrayBlockingQueue<ByteArray>(6)
         var player: Thread? = null
         val feeder = Thread({ feed(pictures) }, "mirror-feed").apply { isDaemon = true; start() }
@@ -229,10 +242,19 @@ class MirrorViewActivity : ComponentActivity() {
 
     private fun feed(pictures: ArrayBlockingQueue<Piece>) {
         var decoder: Decoder? = null
+        var lastConfig: Piece? = null
+        var waitKey = false
         try {
             while (!closed) {
-                val p = pictures.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                var p = pictures.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                if (p.type == RENEW) {
+                    decoder?.release()
+                    decoder = null
+                    p = lastConfig ?: continue
+                    waitKey = true
+                }
                 if (p.type == Wire.VIDEO_CONFIG) {
+                    lastConfig = p
                     decoder?.release()
                     decoder = null
                     val target = surface ?: continue
@@ -254,6 +276,8 @@ class MirrorViewActivity : ComponentActivity() {
                     continue
                 }
                 val d = decoder ?: continue
+                if (p.type == Wire.VIDEO_KEY) waitKey = false
+                if (waitKey) continue
                 val i = d.codec.dequeueInputBuffer(100_000)
                 if (i < 0) continue
                 val buf = d.codec.getInputBuffer(i)
@@ -300,7 +324,8 @@ class MirrorViewActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         // The TV went to its home screen or another app: the show ends (the phone is told by the closed connection).
-        if (!isChangingConfigurations) finish()
+        // Not while a video from the phone plays over it: the show comes back when that video ends.
+        if (!isChangingConfigurations && !CastBridge.active) finish()
     }
 
     override fun onDestroy() {
@@ -312,6 +337,7 @@ class MirrorViewActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val RENEW = -1
         /** The encoder's config buffer holds SPS and PPS one after the other (each after 00 00 00 01). */
         internal fun splitConfig(csd: ByteArray): Pair<ByteArray, ByteArray?> {
             val starts = mutableListOf<Int>()

@@ -97,6 +97,10 @@ object MirrorPrefs {
     fun askCode(c: Context): Boolean = p(c).getBoolean("ask_code", true)
     fun setAskCode(c: Context, on: Boolean) = p(c).edit().putBoolean("ask_code", on).apply()
 
+    /** «وين تبي تشغّله؟» answered for good: "screen", "phone", or "ask". */
+    fun playChoice(c: Context): String = p(c).getString("play_choice", null) ?: "ask"
+    fun setPlayChoice(c: Context, v: String) = p(c).edit().putString("play_choice", v).apply()
+
     fun sound(c: Context): Boolean = p(c).getBoolean("sound", true)
     fun setSound(c: Context, on: Boolean) = p(c).edit().putBoolean("sound", on).apply()
 
@@ -215,6 +219,15 @@ object MirrorReceiver {
             }
             out.writeByte(reply)
             out.flush()
+            if (reply == Wire.OK && mode == CastWire.CAST) {
+                c.soTimeout = 8_000
+                val len = input.readInt()
+                if (len <= 0 || len > CastWire.MAX_REQUEST) { c.close(); return }
+                val bytes = ByteArray(len).also { input.readFully(it) }
+                val req = try { castJson.decodeFromString(CastRequest.serializer(), bytes.decodeToString()) } catch (_: Exception) { c.close(); return }
+                CastBridge.serve(app, c, input, out, req)
+                return
+            }
             if (reply != Wire.OK || mode != Wire.STREAM) { c.close(); return }
             // Frames come at least every tenth of a second (the phone repeats a still picture): a long silence means it is gone.
             c.soTimeout = 15_000
@@ -386,6 +399,9 @@ class MirrorSendService : Service() {
         active.value = device
         val host = intent?.getStringExtra("host").orEmpty()
         val port = intent?.getIntExtra("port", Wire.PORT) ?: Wire.PORT
+        activeDevice = MirrorDiscovery.Device(device, host, port, true)
+        instance = this
+        paused = false
         val code = intent?.getStringExtra("pin").orEmpty()
         val sound = intent?.getBooleanExtra("sound", false) == true
         Thread({ connect(host, port, code, sound) }, "mirror-send").apply { isDaemon = true }.start()
@@ -478,6 +494,8 @@ class MirrorSendService : Service() {
      */
     private fun send(type: Int, pts: Long, bytes: ByteArray, w: Int = 0, h: Int = 0) {
         if (out == null || !running) return
+        // A video of this phone plays on the screen itself now: only the picture's shape goes, so it can start again at once.
+        if (paused && type != Wire.VIDEO_CONFIG) return
         val backlog = queued.get()
         when (type) {
             Wire.AUDIO -> if (backlog > 192 * 1024) return
@@ -509,9 +527,19 @@ class MirrorSendService : Service() {
     }
 
     private fun writeLoop(o: DataOutputStream) {
+        var lastWrite = System.currentTimeMillis()
         try {
             while (running) {
-                val p = queue.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                val p = queue.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (p == null) {
+                    // Nothing to send (paused): a tiny «still here» so the screen keeps the connection.
+                    if (System.currentTimeMillis() - lastWrite > 2_000) {
+                        o.writeByte(CastWire.PING); o.writeInt(0); o.writeLong(0); o.flush()
+                        lastWrite = System.currentTimeMillis()
+                    }
+                    continue
+                }
+                lastWrite = System.currentTimeMillis()
                 queued.addAndGet(-p.bytes.size.toLong())
                 o.writeByte(p.type)
                 o.writeInt(p.bytes.size + if (p.type == Wire.VIDEO_CONFIG) 8 else 0)
@@ -625,6 +653,9 @@ class MirrorSendService : Service() {
         val s = socket; socket = null; out = null
         main.postDelayed({ runCatching { s?.close() } }, 300)
         active.value = null
+        activeDevice = null
+        if (instance === this) instance = null
+        paused = false
         if (message != null && wasRunning) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         runCatching { stopForeground(true) }
         stopSelf()
@@ -641,6 +672,18 @@ class MirrorSendService : Service() {
         private const val CHANNEL = "screen_mirror"
         /** The screen this phone is shown on now (its name), or null. */
         val active = MutableStateFlow<String?>(null)
+        /** The same screen with its address (for sending it a video), or null. */
+        @Volatile internal var activeDevice: MirrorDiscovery.Device? = null
+        @Volatile private var instance: MirrorSendService? = null
+        @Volatile private var paused = false
+
+        /** While a video of this phone plays on the screen, the phone's own picture is not sent; afterwards it starts again. */
+        internal fun setPaused(on: Boolean) {
+            if (paused == on) return
+            paused = on
+            val s = instance ?: return
+            if (!on) { s.needKey = true; s.askKeyFrame() } else { s.queue.clear(); s.queued.set(0) }
+        }
 
         fun stop(context: Context) {
             runCatching { context.startService(Intent(context, MirrorSendService::class.java).setAction(STOP)) }

@@ -62,6 +62,13 @@ class PlayerActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private val session = PlayerSession()
     private var phoneCast: PhoneCastController? = null
+    /** Opened by a phone («اعرض على الشاشة»): its remote drives this player. */
+    private var forPhone = false
+    /** Where the phone was, for the first item (taken once). */
+    private var castAt: Long? = null
+    /** «وين تبي تشغّله؟» is open: nothing plays on the phone until it is answered. */
+    private var holdForChoice = false
+    private val screenAsk = androidx.compose.runtime.mutableStateOf<String?>(null)
 
     private var queue: List<QueueItem> = emptyList()
     private var position = 0
@@ -306,6 +313,7 @@ class PlayerActivity : ComponentActivity() {
 
             // A pause is a natural "I stopped here": other devices get the exact spot at once.
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying && holdForChoice) { player.pause(); return }
                 if (!isPlaying && started && player.playbackState == Player.STATE_READY) saveProgress(important = true)
             }
         })
@@ -313,7 +321,22 @@ class PlayerActivity : ComponentActivity() {
         val mode = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK
         if (!isTvDevice && mode != android.content.res.Configuration.UI_MODE_TYPE_CAR &&
             !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_AUTOMOTIVE)) {
-            phoneCast = PhoneCastController(this, player, ::castSource)
+            phoneCast = PhoneCastController(this, player, ::castSource) { queue to position }
+        }
+        forPhone = intent.getBooleanExtra("cast", false)
+        if (forPhone) {
+            castAt = com.alyoushw.watchhub.mirror.CastBridge.startAt.also { com.alyoushw.watchhub.mirror.CastBridge.startAt = null }
+            com.alyoushw.watchhub.mirror.CastBridge.attach(this, player, title = { entry?.title.orEmpty() },
+                hasNext = { position < queue.lastIndex }, next = ::nextPressed)
+        }
+        // Showing the phone on a screen (or a Google Cast / DLNA screen chosen): the video can play there in full quality.
+        phoneCast?.let { controller ->
+            val target = com.alyoushw.watchhub.mirror.ScreenTarget.name()
+            if (target != null && controller.screenReady()) when (com.alyoushw.watchhub.mirror.MirrorPrefs.playChoice(this)) {
+                "screen" -> castToScreen()
+                "phone" -> {}
+                else -> { holdForChoice = true; screenAsk.value = target }
+            }
         }
         playAt(position, continueLive = livePreview != null)
         loadSeriesQueue()
@@ -395,10 +418,37 @@ class PlayerActivity : ComponentActivity() {
                     },
                 )
                 phoneCast?.let { PhoneCastPanel(it) }
+                screenAsk.value?.let { name ->
+                    com.alyoushw.watchhub.player.casting.ScreenChoiceDialog(name,
+                        onScreen = { remember ->
+                            if (remember) com.alyoushw.watchhub.mirror.MirrorPrefs.setPlayChoice(this@PlayerActivity, "screen")
+                            screenAsk.value = null
+                            castToScreen()
+                        },
+                        onPhone = { remember ->
+                            if (remember) com.alyoushw.watchhub.mirror.MirrorPrefs.setPlayChoice(this@PlayerActivity, "phone")
+                            screenAsk.value = null
+                            holdForChoice = false
+                            player.play()
+                        })
+                }
                 reportCtx.value?.let { c -> com.alyoushw.watchhub.ui.ReportDialog(c) { reportCtx.value = null } }
                 }
             }
             }
+        }
+    }
+
+    /** Once the video is ready here, hand it to the chosen screen (the phone plays nothing meanwhile). */
+    private fun castToScreen() {
+        val controller = phoneCast ?: return
+        holdForChoice = true
+        lifecycleScope.launch {
+            val until = android.os.SystemClock.elapsedRealtime() + 45_000
+            while (android.os.SystemClock.elapsedRealtime() < until &&
+                (session.preparingSource || player.currentMediaItem?.localConfiguration == null)) delay(300)
+            holdForChoice = false
+            controller.toScreen()
         }
     }
 
@@ -492,7 +542,8 @@ class PlayerActivity : ComponentActivity() {
             // Also pick up where the same film/episode was left from a different source or account.
             val crossAt = if (item.recordHistory) history.crossResumePosition(e) else 0L
             val passedAt = e.takeIf { !it.isLive && !it.finished && it.positionMs > 10_000 }?.positionMs ?: 0L
-            val resumeAt = maxOf(ownAt, crossAt, if (ownAt == 0L) passedAt else 0L)
+            val fromPhone = castAt?.takeIf { !e.isLive }.also { castAt = null }
+            val resumeAt = fromPhone ?: maxOf(ownAt, crossAt, if (ownAt == 0L) passedAt else 0L)
             resumeFloor = resumeAt
             if (item.recordHistory) history.save(e, important = true)
             setMedia(resumeAt)
@@ -1122,7 +1173,7 @@ class PlayerActivity : ComponentActivity() {
         super.onStart()
         stoppedSourcePosition?.let { position -> stoppedSourcePosition = null; setMedia(position) }
         if (::player.isInitialized) {
-            player.playWhenReady = phoneCast?.connected != true
+            player.playWhenReady = phoneCast?.connected != true && !holdForChoice
             handler.postDelayed(saver, 5_000)
         }
     }
@@ -1143,6 +1194,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (forPhone) com.alyoushw.watchhub.mirror.CastBridge.detach(this)
         phoneCast?.close()
         runCatching { mediaSession?.release() }
         resolveJob?.cancel()
@@ -1153,6 +1205,14 @@ class PlayerActivity : ComponentActivity() {
 
     companion object {
         private val RetryDelays = longArrayOf(1_500, 3_000, 6_000, 10_000)
+
+        /** On a TV / car screen: what a phone sent, its remote in the phone's hand. */
+        internal fun startCast(context: Context, items: List<QueueItem>, index: Int) {
+            PlayerQueue.items = items
+            PlayerQueue.index = index
+            context.startActivity(Intent(context, PlayerActivity::class.java).putExtra("cast", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
 
         /** Plays [urls] (tried in order); [entry] names it and keeps its place in the watch history. */
         fun start(context: Context, urls: List<String>, entry: WatchEntry) =

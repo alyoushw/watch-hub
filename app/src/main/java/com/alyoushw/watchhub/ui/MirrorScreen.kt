@@ -91,6 +91,8 @@ fun MirrorContent(tv: Boolean = isTv()) {
     } else {
         MirrorSendSection()
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        OtherScreensSection()
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
         MirrorReceiveSection(focusFirst = false)
     }
 }
@@ -382,6 +384,88 @@ private fun MirrorSendSection() {
             },
             dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { addAddress = false }) { Text("إلغاء") } },
         )
+    }
+}
+
+/**
+ * Screens without Watch Hub: a Google Cast device or a DLNA TV stays chosen, and every video played in Watch Hub goes
+ * to it in full quality (the phone is the remote). The whole phone screen goes to Google Cast through Android's own «بث الشاشة».
+ */
+@Composable
+private fun OtherScreensSection() {
+    val context = LocalContext.current
+    val activity = remember(context) {
+        var c: android.content.Context? = context
+        while (c is android.content.ContextWrapper && c !is Activity) c = c.baseContext
+        c as? Activity
+    }
+    val scope = rememberCoroutineScope()
+    val changed by com.alyoushw.watchhub.mirror.ScreenTarget.changed.collectAsStateWithLifecycle()
+    val google = remember(changed) { com.alyoushw.watchhub.mirror.ScreenTarget.googleName }
+    val dlna = remember(changed) { com.alyoushw.watchhub.mirror.ScreenTarget.dlna }
+    var searching by remember { mutableStateOf(false) }
+    var tvs by remember { mutableStateOf<List<com.alyoushw.watchhub.player.casting.DlnaDevice>?>(null) }
+    var choice by remember { mutableStateOf(MirrorPrefs.playChoice(context)) }
+    fun toast(t: String) = Toast.makeText(context, t, Toast.LENGTH_LONG).show()
+
+    MirrorHeader(WhIcons.Tv, "كروم كاست و DLNA", "اختار الشاشة مرة، وأي فيديو تشغّله في Watch Hub يروح لها بجودة كاملة، والجوال يصير ريموت.")
+    val current = google ?: dlna?.name
+    if (current != null) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Gold.copy(alpha = 0.10f)).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(WhIcons.Cast, null, tint = Gold, modifier = Modifier.size(22.dp))
+            Column(Modifier.weight(1f)) {
+                Text(current, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (google != null) "Google Cast" else "DLNA", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(modifier = Modifier.focusFrame(), onClick = {
+                if (google != null && activity != null) com.alyoushw.watchhub.player.casting.GoogleScreen.forget(activity)
+                com.alyoushw.watchhub.mirror.ScreenTarget.setDlna(null)
+                com.alyoushw.watchhub.mirror.ScreenTarget.setGoogle(null)
+            }) { Text("فصل", color = Gold) }
+        }
+    }
+    MirrorActionRow("كروم كاست / Google TV", "اختيار") {
+        if (activity == null) return@MirrorActionRow
+        com.alyoushw.watchhub.player.casting.GoogleScreen.pick(activity) { toast(it) }
+    }
+    MirrorActionRow("تلفزيون DLNA", if (searching) "ندوّر…" else "بحث") {
+        if (searching) return@MirrorActionRow
+        searching = true
+        scope.launch {
+            tvs = try { com.alyoushw.watchhub.player.casting.Dlna(context.applicationContext).discover() }
+                catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+            searching = false
+            if (tvs.isNullOrEmpty()) toast("ما لقينا تلفزيونات DLNA على نفس الواي فاي")
+        }
+    }
+    tvs?.forEach { d ->
+        val sel = dlna?.controlUrl == d.controlUrl
+        Row(
+            Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .then(if (sel) Modifier.border(2.dp, Gold, RoundedCornerShape(14.dp)) else Modifier)
+                .clickable { com.alyoushw.watchhub.mirror.ScreenTarget.setDlna(d) }.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(WhIcons.Tv, null, tint = Gold, modifier = Modifier.size(22.dp))
+            Text(d.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (sel) Icon(Icons.Filled.Check, contentDescription = null, tint = Gold, modifier = Modifier.size(22.dp))
+        }
+    }
+    MirrorActionRow("اعرض الجوال كامل على كروم كاست", "بث الشاشة") {
+        val opened = listOf(Intent(android.provider.Settings.ACTION_CAST_SETTINGS), Intent("android.settings.WIFI_DISPLAY_SETTINGS"))
+            .any { i -> runCatching { context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess }
+        if (!opened) toast("افتح «بث الشاشة» أو Smart View من قائمة الإشعارات فوق")
+    }
+    if (choice != "ask") {
+        MirrorActionRow("وين أشغّل الفيديو", if (choice == "screen") "دايم على الشاشة · غيّر" else "دايم على الجوال · غيّر") {
+            MirrorPrefs.setPlayChoice(context, "ask")
+            choice = "ask"
+            toast("بنسألك «وين تبي تشغّله؟» من جديد")
+        }
     }
 }
 

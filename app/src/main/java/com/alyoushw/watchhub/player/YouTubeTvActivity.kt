@@ -105,6 +105,7 @@ class YouTubeTvActivity : ComponentActivity() {
         }
         prefs = getSharedPreferences("youtube", Context.MODE_PRIVATE)
         sharedUrl = intent?.getStringExtra(EXTRA_URL)
+        offeredVideo = sharedUrl?.let { youTubeVideo(it)?.first }
         // Phones open YouTube's own mobile look (like the app); TVs its TV look. Still switchable.
         val tv = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) ||
             !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
@@ -142,6 +143,9 @@ class YouTubeTvActivity : ComponentActivity() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     view.evaluateJavascript(PictureScript, null)
                 }
+
+                // YouTube moves between videos without loading a page: each new video can go to the screen.
+                override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { offerScreen(url) }
 
                 // Google does not allow signing in inside apps on YouTube's site: offer the TV
                 // interface instead, which signs in by scanning a code with the phone.
@@ -307,6 +311,24 @@ class YouTubeTvActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         web?.onResume()
+        // The video went to the screen: it does not play here too.
+        if (ScreenShareActivity.sent) {
+            ScreenShareActivity.sent = false
+            web?.evaluateJavascript("document.querySelectorAll('video').forEach(function(v){v.pause()})", null)
+        }
+    }
+
+    private var offeredVideo: String? = null
+
+    /** While the phone is shown on a Watch Hub screen, a video opened here asks once whether to play it there. */
+    private fun offerScreen(url: String?) {
+        if (url == null || isFinishing) return
+        if (com.alyoushw.watchhub.mirror.ScreenTarget.watchHub() == null || com.alyoushw.watchhub.mirror.MirrorPrefs.isTvDevice(this)) return
+        if (com.alyoushw.watchhub.mirror.MirrorPrefs.playChoice(this) == "phone") return
+        val id = youTubeVideo(url)?.first ?: return
+        if (id == offeredVideo) return
+        offeredVideo = id
+        runCatching { startActivity(Intent(this, ScreenShareActivity::class.java).putExtra(EXTRA_URL, url).putExtra("in_app", true)) }
     }
 
     override fun onDestroy() {
@@ -325,8 +347,23 @@ class YouTubeTvActivity : ComponentActivity() {
 
         private const val EXTRA_URL = "url"
 
-        /** Opens a YouTube video (any YouTube link) in the app's YouTube page. */
-        fun open(context: Context, url: String) = context.startActivity(
+        /**
+         * Opens a YouTube video (any YouTube link) in the app's YouTube page. While the phone is shown on a Watch Hub
+         * screen, it asks first whether to play it there (see [ScreenShareActivity]).
+         */
+        fun open(context: Context, url: String) {
+            if (com.alyoushw.watchhub.mirror.ScreenTarget.watchHub() != null && youTubeVideo(url) != null &&
+                !com.alyoushw.watchhub.mirror.MirrorPrefs.isTvDevice(context) &&
+                com.alyoushw.watchhub.mirror.MirrorPrefs.playChoice(context) != "phone") {
+                context.startActivity(Intent(context, ScreenShareActivity::class.java).putExtra(EXTRA_URL, url).putExtra("local", true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            }
+            openHere(context, url)
+        }
+
+        /** Opens it here, never asking. */
+        fun openHere(context: Context, url: String) = context.startActivity(
             Intent(context, YouTubeTvActivity::class.java).putExtra(EXTRA_URL, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
 
