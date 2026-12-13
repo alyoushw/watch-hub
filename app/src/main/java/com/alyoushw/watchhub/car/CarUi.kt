@@ -79,6 +79,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -224,6 +225,25 @@ class CarUiState(
     var dragArea: android.graphics.RectF? = null
     /** A quick swipe from the car, for the YouTube page. */
     var fling: ((Float, Float) -> Unit)? = null
+    /** Side lists (categories) a swipe can move too, when the last touch was on them; each with its quick-swipe scroll. */
+    val dragSides = mutableMapOf<Any, Pair<android.graphics.RectF, (Float) -> Unit>>()
+    /** Where the last swipe started. */
+    var dragFrom: Pair<Float, Float>? = null
+    /** Where a swipe starts: on the list last touched, else on the page's main list. */
+    fun dragStart(): Pair<Float, Float> {
+        val t = lastTouch
+        val main = dragArea ?: return t
+        if (main.contains(t.first, t.second) || dragSides.values.any { it.first.contains(t.first, t.second) }) return t
+        return main.centerX() to main.centerY()
+    }
+    /** A quick swipe: the side list it started on keeps moving, else the page's main list. */
+    fun flingNow(vx: Float, vy: Float) {
+        val p = dragFrom
+        val side = p?.let { q -> dragSides.values.firstOrNull { it.first.contains(q.first, q.second) } }
+        if (side != null) side.second(-vy * 0.35f) else fling?.invoke(vx, vy)
+    }
+    /** A choice that changes the main list (a category): the next swipe moves that list. */
+    fun swipeToMain() { dragArea?.let { lastTouch = it.centerX() to it.centerY() } }
 
     fun searchHome() = openKeyboard(query.value, "مسلسل، فيلم أو قناة") { search(it) }
     fun searchYouTube() = openKeyboard(ytQuery.value, "ابحث في يوتيوب") { youTubeSearch(it) }
@@ -595,6 +615,18 @@ private fun Modifier.carDrag(s: CarUiState, fling: (Float) -> Unit): Modifier {
     }
 }
 
+/** A side list (categories) that a swipe moves when the last touch was on it. */
+@Composable
+private fun Modifier.carSideDrag(s: CarUiState, fling: (Float) -> Unit): Modifier {
+    val key = remember { Any() }
+    val go = androidx.compose.runtime.rememberUpdatedState(fling)
+    DisposableEffect(Unit) { onDispose { s.dragSides.remove(key) } }
+    return onGloballyPositioned { c ->
+        val b = c.boundsInWindow()
+        s.dragSides[key] = android.graphics.RectF(b.left, b.top, b.right, b.bottom) to { d: Float -> go.value(d) }
+    }
+}
+
 /** Sees every finger put down here (before the page or the video gets it) without taking it. */
 private fun Modifier.anyTouch(onDown: () -> Unit) = pointerInput(Unit) {
     awaitPointerEventScope {
@@ -775,15 +807,15 @@ private fun ChannelsPage(s: CarUiState, gold: Color, kind: XtreamKind = XtreamKi
         val catList = rememberLazyListState()
         val scope = rememberCoroutineScope()
         Box(Modifier.width(220.dp).fillMaxHeight().background(Color(0xFF12100E))) {
-            LazyColumn(state = catList, contentPadding = PaddingValues(top = 8.dp, bottom = 70.dp, start = 8.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                // Films / series: back to the home page, and the page's name.
-                if (page != null) item {
-                    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RoundButton(Icons.Filled.ArrowBack, gold, size = 40, mirror = true) { s.back() }
-                        Spacer(Modifier.width(10.dp))
-                        Text(kind.label, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                }
+          Column(Modifier.fillMaxSize()) {
+            // Back, and the page's name: always in view, above the categories.
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                RoundButton(Icons.Filled.ArrowBack, gold, size = 40, mirror = true) { s.back() }
+                Spacer(Modifier.width(10.dp))
+                Text(if (kind == XtreamKind.LIVE) "القنوات" else kind.label, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+            }
+            LazyColumn(Modifier.weight(1f).carSideDrag(s) { scope.launch { catList.animateScrollBy(it) } }, state = catList,
+                contentPadding = PaddingValues(top = 4.dp, bottom = 70.dp, start = 8.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (accounts.size > 1) item {
                     Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         accounts.forEach { a ->
@@ -798,9 +830,10 @@ private fun ChannelsPage(s: CarUiState, gold: Color, kind: XtreamKind = XtreamKi
                     Text(c.name, color = if (on) gold else TextMain, fontSize = 15.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (on) gold.copy(alpha = 0.14f) else Color.Transparent)
-                            .clickable { cat = c }.padding(horizontal = 12.dp, vertical = 11.dp))
+                            .clickable { if (c.id != cat?.id) { cat = c; s.swipeToMain() } }.padding(horizontal = 12.dp, vertical = 11.dp))
                 }
             }
+          }
             Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 RoundButton(Icons.Filled.KeyboardArrowUp, gold, size = 42) { scope.launch { catList.animateScrollBy(-300f * LocalDensityValue.value) } }
                 RoundButton(Icons.Filled.KeyboardArrowDown, gold, size = 42) { scope.launch { catList.animateScrollBy(300f * LocalDensityValue.value) } }
@@ -940,12 +973,15 @@ private fun SeriesPage(s: CarUiState, page: CarSeriesPage, gold: Color) {
 @Composable
 private fun SearchPage(s: CarUiState, gold: Color) {
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(16.dp)).background(CardBg).border(1.dp, Line, RoundedCornerShape(16.dp))
+      Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        RoundButton(Icons.Filled.ArrowBack, gold, size = 44, mirror = true) { s.back() }
+        Row(Modifier.weight(1f).padding(16.dp).clip(RoundedCornerShape(16.dp)).background(CardBg).border(1.dp, Line, RoundedCornerShape(16.dp))
             .clickable { s.searchHome() }.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Search, null, tint = gold, modifier = Modifier.size(26.dp))
             Spacer(Modifier.width(10.dp))
             Text(s.query.value.ifBlank { "اضغط هنا واكتب اسم مسلسل أو فيلم أو قناة" }, color = if (s.query.value.isBlank()) TextDim else TextMain, fontSize = 17.sp, maxLines = 1)
         }
+      }
         // The last searches: one tap searches again (no typing while driving).
         RecentChips(s.recentHome.value, gold) { s.search(it) }
         val hits = s.hits.value
@@ -1050,12 +1086,16 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
         s.message.value?.let {
             Text(it, color = TextMain, fontSize = 18.sp, modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp)).background(Color(0xCC000000)).padding(18.dp))
         }
+        // Back is always there, small and see-through while the controls are hidden.
+        if (!controls) Box(Modifier.align(Alignment.TopStart).padding(14.dp).alpha(0.55f)) {
+            RoundButton(Icons.Filled.ArrowBack, gold, size = 44, mirror = true) { s.back() }
+        }
         if (controls) {
             fun touch() { touched = System.currentTimeMillis() }
             Box(Modifier.fillMaxSize().background(Color(0x66000000)))
             // Top: close, title.
             Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                RoundButton(Icons.Filled.Close, gold, size = 50) { s.back() }
+                RoundButton(Icons.Filled.ArrowBack, gold, size = 50, mirror = true) { s.back() }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(item?.entry?.title.orEmpty(), color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1942,6 +1982,8 @@ private fun PhonePage(s: CarUiState, gold: Color) {
     val p = CarMirror.projection.value
     if (p == null) {
         if (s.mirrorFull.value) s.mirrorFull.value = false
+        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.align(Alignment.TopStart).padding(14.dp)) { RoundButton(Icons.Filled.ArrowBack, gold, size = 44, mirror = true) { s.back() } }
         Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Icon(CarIcons.Phone, null, tint = gold, modifier = Modifier.size(56.dp))
             Spacer(Modifier.height(10.dp))
@@ -1955,6 +1997,7 @@ private fun PhonePage(s: CarUiState, gold: Color) {
                     .padding(horizontal = 40.dp, vertical = 12.dp))
             Spacer(Modifier.height(10.dp))
             Text("إذا ما طلع شي في الجوال، افتح إشعار Watch Hub.", color = TextDim, fontSize = 13.sp)
+        }
         }
         return
     }
@@ -1983,6 +2026,7 @@ private fun PhonePage(s: CarUiState, gold: Color) {
         Column(Modifier.align(Alignment.TopStart).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             RoundButton(if (s.mirrorFull.value) CarIcons.Shrink else CarIcons.Expand, gold, size = 46) { s.mirrorFull.value = !s.mirrorFull.value }
             RoundButton(Icons.Filled.Close, gold, size = 46) { s.mirrorFull.value = false; CarMirror.stop(context) }
+            RoundButton(Icons.Filled.ArrowBack, gold, size = 46, mirror = true) { s.back() }
         }
     }
 }

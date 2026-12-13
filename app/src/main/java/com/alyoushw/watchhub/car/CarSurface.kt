@@ -60,7 +60,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         override fun onSurfaceDestroyed(container: SurfaceContainer) { park() }
         override fun onClick(x: Float, y: Float) { tap(x, y) }
         override fun onScroll(distanceX: Float, distanceY: Float) { drag(distanceX, distanceY) }
-        override fun onFling(velocityX: Float, velocityY: Float) { ui.fling?.invoke(velocityX, velocityY) }
+        override fun onFling(velocityX: Float, velocityY: Float) { ui.flingNow(velocityX, velocityY) }
     }
 
     init {
@@ -171,7 +171,8 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         if (dragDown == 0L) {
             dragDown = SystemClock.uptimeMillis()
             // From where the finger last was; on YouTube, from the middle of the page when the last tap was elsewhere.
-            val start = ui.dragArea?.let { a -> if (a.contains(ui.lastTouch.first, ui.lastTouch.second)) null else a.centerX() to a.centerY() } ?: ui.lastTouch
+            val start = ui.dragStart()
+            ui.dragFrom = start
             dragX = start.first; dragY = start.second
             send(MotionEvent.ACTION_DOWN, dragX, dragY, dragDown)
         }
