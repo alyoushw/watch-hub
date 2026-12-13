@@ -134,15 +134,17 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
     val keywords = remember { league?.keywords.orEmpty() }
     var query by remember { mutableStateOf(keywords.firstOrNull().orEmpty()) }
     // The channel(s) that really carry this match (Tifo / Kooora / Yallakora): the search goes by that channel's number, automatically.
-    var carriers by remember { mutableStateOf<List<String>>(emptyList()) }
-    var exact by remember { mutableStateOf<String?>(null) }
-    var carriersDone by remember { mutableStateOf(false) }
-    LaunchedEffect(m.id) {
-        val list = runCatching { com.alyoushw.watchhub.data.MatchTv.channels(m) }.getOrDefault(emptyList())
+    fun carrierNames(found: List<com.alyoushw.watchhub.data.TChannel>) = found
             .map { it.channel.trim() }.filter { it.isNotEmpty() && !it.startsWith("تطبيق") && !it.contains("app", true) && !it.contains("tv", true) || it.contains("beIN", true) }
             .distinctBy { matchKey(it) }
             .let { l -> l.filter { c -> l.none { o -> o !== c && matchKey(o).length > matchKey(c).length && matchKey(o).startsWith(matchKey(c)) } } }
-        carriers = list
+    val knownCarriers = remember(m.id) { carrierNames(com.alyoushw.watchhub.data.MatchTv.known(m)) }
+    var carriers by remember { mutableStateOf(knownCarriers) }
+    var exact by remember { mutableStateOf(knownCarriers.firstOrNull()) }
+    var carriersDone by remember { mutableStateOf(false) }
+    LaunchedEffect(m.id) {
+        val list = carrierNames(runCatching { com.alyoushw.watchhub.data.MatchTv.channels(m) }.getOrDefault(emptyList()))
+        if (list.isNotEmpty()) carriers = list
         if (list.isNotEmpty() && exact == null && query == keywords.firstOrNull().orEmpty()) exact = list.first()
         carriersDone = true
     }

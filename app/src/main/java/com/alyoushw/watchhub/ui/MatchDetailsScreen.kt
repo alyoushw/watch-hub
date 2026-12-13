@@ -73,6 +73,11 @@ import kotlinx.coroutines.launch
  */
 @Composable
 internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (String, String, String, String?) -> Unit, onLeague: (String) -> Unit = {}, onClose: () -> Unit) {
+    run {
+        // «اختر المصدر» opens at once: the saved live folders are read now, while the page is being looked at.
+        val c = appContainer()
+        LaunchedEffect(Unit) { prewarmLiveFolders(c.xtream, c.settings.xtreamAccounts.value.filter { it.isComplete }, c.liveFolderCache) }
+    }
     // The match itself is read again (every 30 s while on or about to start), so kick-off, the score and the minute move by
     // themselves: a page opened before the start does not stay at «VS 00:00:00».
     var m by remember(m0.id) { mutableStateOf(m0) }

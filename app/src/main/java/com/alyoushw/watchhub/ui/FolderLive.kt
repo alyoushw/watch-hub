@@ -256,6 +256,24 @@ private fun writeFolderDisk(file: java.io.File?, cache: FolderCache) {
     }
 }
 
+/** The saved live folders being read ahead (from a match page), so «اختر المصدر» finds them in memory. */
+@Volatile private var folderPrewarm: kotlinx.coroutines.Deferred<Unit>? = null
+
+/**
+ * Called when a match page opens: reads the saved channel tree into memory in the background (a TV reads a few MB,
+ * which took seconds at the moment of pressing «اختر المصدر»). Builds it only if nothing is saved yet.
+ */
+internal fun prewarmLiveFolders(api: XtreamApi, accounts: List<XtreamAccount>, cacheFile: java.io.File?) {
+    val key = accountsKey(accounts)
+    if (key.isBlank() || folderCache?.key == key || folderPrewarm?.isActive == true) return
+    folderPrewarm = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).async {
+        try {
+            if (loadFolderDisk(cacheFile, key) == null) loadFolderTree(api, accounts, cacheFile)
+        } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
+        Unit
+    }
+}
+
 /** Fetch the live channels for every account and build the folder tree; caches a complete result
  *  both in memory and on disk so a later cold start opens instantly. */
 private val folderBuildLock = kotlinx.coroutines.sync.Mutex()
@@ -693,6 +711,8 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
 
     LaunchedEffect(carrier, accounts) {
         val key = accountsKey(accounts)
+        // Being read ahead already: wait for it instead of reading the same file a second time.
+        if (folderCache?.key != key) try { folderPrewarm?.await() } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
         val tree = folderCache?.takeIf { it.key == key }?.all
             ?: withContext(Dispatchers.IO) { loadFolderDisk(container.liveFolderCache, key) }?.all
             ?: runCatching { loadFolderTree(container.xtream, accounts, container.liveFolderCache)?.second }.getOrNull()
