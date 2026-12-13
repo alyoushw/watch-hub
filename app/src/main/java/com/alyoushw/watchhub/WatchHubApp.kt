@@ -82,6 +82,15 @@ class AppContainer(context: Context) {
     val stats = com.alyoushw.watchhub.data.WatchStats(context).also { cloud.stats = it }
     val downloads = com.alyoushw.watchhub.data.Downloads(context)
 
+    /** «نبّهني» bells: kept in the app's files; new items are found when an account's list is downloaded again. */
+    val titleAlerts = com.alyoushw.watchhub.data.TitleAlerts(File(context.filesDir, "title_alerts.json")).also { alerts ->
+        val app = context.applicationContext
+        alerts.onChange = { com.alyoushw.watchhub.data.TitleAlertsWorker.sync(app, alerts.all().isNotEmpty()) }
+        xtream.onListChanged = { account, kind, added ->
+            alerts.onNewItems(account.id, account.label, kind, added).forEach { com.alyoushw.watchhub.data.TitleAlertsWorker.notify(app, it) }
+        }
+    }
+
 
     /**
      * My IPTV accounts made ready in the background a little after the app is opened (not when Android wakes it for a

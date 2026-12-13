@@ -802,6 +802,14 @@ private object FoundNow {
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     init { com.alyoushw.watchhub.data.MemoryTrim.register { map.clear() } }
 }
+/** The versions the title page found in my accounts (for the bell: what is there already is not «new»). */
+internal fun foundVersionsFor(isSeries: Boolean, tmdbId: Int): List<String> {
+    val prefix = "${if (isSeries) "s" else "m"}:$tmdbId:"
+    return FoundNow.map.entries.filter { it.key.startsWith(prefix) }.flatMap { e ->
+        e.value.second.map { com.alyoushw.watchhub.data.TitleAlerts.version(it.account.id, it.item) }
+    }.distinct()
+}
+
 /** A search is done again only after this long (new versions added to an account). */
 private const val FOUND_FRESH_MS = 6 * 3600_000L
 
@@ -876,6 +884,9 @@ fun XtreamWatchButton(
                         // Kept only when every account really answered: a failed check is never saved as «not there».
                         if (!doubt) {
                             FoundNow.map[memoKey] = System.currentTimeMillis() to all
+                            // A bell on this title learns what is already there (no notice for it).
+                            container.titleAlerts.addKnown(if (isSeries) "tv" else "movie", tmdbId,
+                                all.map { com.alyoushw.watchhub.data.TitleAlerts.version(it.account.id, it.item) })
                             runCatching {
                                 memo.edit().putString(memoKey, kotlinx.serialization.json.Json.encodeToString(foundListSerializer,
                                     all.map { FoundMemo(it.account.id, it.item, it.category) })).putLong("$memoKey@at", System.currentTimeMillis()).apply()

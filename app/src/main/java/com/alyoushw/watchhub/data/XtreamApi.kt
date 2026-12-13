@@ -487,7 +487,10 @@ class XtreamApi(private val settings: SettingsStore) {
                                 // The account's list did not change: the saved list and its finder stay as they are (only marked checked).
                                 val now = System.currentTimeMillis()
                                 diskFile(key)?.setLastModified(now); finderFile(key)?.takeIf { it.exists() }?.setLastModified(now)
-                            } else if (fresh.isNotEmpty()) { cacheLock.withLock { putCache(key, fresh) }; writeDisk(key, fresh) }
+                            } else if (fresh.isNotEmpty()) {
+                                listChanged(account, kind, saved.first, fresh)
+                                cacheLock.withLock { putCache(key, fresh) }; writeDisk(key, fresh)
+                            }
                         } catch (_: Exception) { /* keep the saved copy */ } finally { refreshing.remove(key) }
                     }
                 }
@@ -644,6 +647,47 @@ class XtreamApi(private val settings: SettingsStore) {
     }
 
     /** The finder's layout version is in its name: a later layout makes new files and never misreads old ones. */
+    /** Told when an account's films or series list was downloaded again and changed (the bells use it). */
+    @Volatile var onListChanged: ((account: XtreamAccount, kind: XtreamKind, added: List<XtreamItem>) -> Unit)? = null
+
+    private fun listChanged(account: XtreamAccount, kind: XtreamKind, old: List<XtreamItem>, fresh: List<XtreamItem>) {
+        if (kind == XtreamKind.LIVE) return
+        val hook = onListChanged ?: return
+        val had = old.mapTo(HashSet(old.size)) { it.id }
+        val added = fresh.filter { it.id !in had }
+        if (added.isNotEmpty()) runCatching { hook(account, kind, added) }
+    }
+
+    /**
+     * The background check of the bells: the account's list is downloaded again if the saved one is older than [olderThan]
+     * (the same refresh the app does while used). A failed download changes nothing.
+     */
+    suspend fun refreshList(kind: XtreamKind, account: XtreamAccount, olderThan: Long) {
+        val key = "${account.host}|${account.username}|$kind"
+        val file = diskFile(key)
+        if (file != null && file.exists() && System.currentTimeMillis() - file.lastModified() in 0 until olderThan) return
+        if (!refreshing.add(key)) return
+        try {
+            val saved = gated { withContext(Dispatchers.IO) { readDisk(key) } }
+            val fresh = gated { items(kind, null, account) }
+            if (fresh.isEmpty()) return
+            if (saved != null && fresh == saved.first) {
+                val now = System.currentTimeMillis()
+                file?.setLastModified(now); finderFile(key)?.takeIf { it.exists() }?.setLastModified(now)
+                return
+            }
+            if (saved != null) listChanged(account, kind, saved.first, fresh)
+            cacheLock.withLock { putCache(key, fresh) }
+            withContext(Dispatchers.IO) { writeDisk(key, fresh) }
+        } finally { refreshing.remove(key) }
+    }
+
+    /** A series' episodes read from the server now (for the bells), and saved like [series] does. */
+    suspend fun seriesNow(seriesId: String, account: XtreamAccount): XtreamSeries {
+        val key = "${account.host}|${account.username}|s|$seriesId"
+        return fetchSeries(seriesId, account).also { fresh -> if (fresh.episodes.isNotEmpty()) { remember(key, fresh, System.currentTimeMillis()); saveSeries(key, fresh) } }
+    }
+
     private fun finderFile(key: String): java.io.File? = diskDir?.let { java.io.File(it, "f${XtreamFinder.VERSION}-" + Integer.toHexString(key.hashCode()) + ".txt.gz") }
 
     private fun writeFinder(file: java.io.File, list: List<XtreamItem>) = XtreamFinder.write(file, list,

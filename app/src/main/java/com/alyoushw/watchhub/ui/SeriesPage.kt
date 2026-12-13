@@ -14,6 +14,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -156,6 +158,7 @@ internal fun SeriesHero(
                 Icon(if (saved) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, contentDescription = if (saved) "شيله من المفضلة" else "أضفه للمفضلة",
                     tint = if (saved) Gold else MaterialTheme.colorScheme.onSurface)
             }
+            TitleBell(info, if (d.tv) 56.dp else 52.dp)
             val ctx = LocalContext.current
             OutlinedIconButton(
                 onClick = { ctx.shareTitle(info.title, info.type, info.id) }, modifier = Modifier.size(if (d.tv) 56.dp else 52.dp).focusFrame(CircleShape),
@@ -760,4 +763,42 @@ private fun SourceLine(label: String, busy: Boolean, canDownload: Boolean, d: Se
 private fun epClock(ms: Long): String {
     val s = ms / 1000
     return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
+}
+
+/**
+ * «نبّهني»: a bell beside the heart. On, the app tells me when the title shows up in one of my accounts, when a new
+ * version of it appears, or (a series) when new episodes are added. Independent of the favourites.
+ */
+@Composable
+private fun TitleBell(info: DetailInfo, size: androidx.compose.ui.unit.Dp) {
+    if (info.type != MediaType.MOVIE && info.type != MediaType.TV) return
+    val container = appContainer()
+    val ctx = LocalContext.current
+    val type = info.type.path
+    var on by remember(info.id) { mutableStateOf(container.titleAlerts.isOn(type, info.id)) }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { }
+    OutlinedIconButton(
+        onClick = {
+            if (on) {
+                container.titleAlerts.turnOff(type, info.id)
+                on = false
+                android.widget.Toast.makeText(ctx, "أوقفنا التنبيه", android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                if (android.os.Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    runCatching { ask.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+                container.titleAlerts.turnOn(com.alyoushw.watchhub.data.TitleAlerts.Alert(
+                    type = type, tmdbId = info.id, title = info.title, titles = info.matchTitles, year = info.year,
+                    at = System.currentTimeMillis(), known = foundVersionsFor(info.type == MediaType.TV, info.id).toSet(),
+                ))
+                on = true
+                android.widget.Toast.makeText(ctx, if (info.type == MediaType.TV) "بنبهك إذا صار متوفر في حساباتك أو نزلت حلقات أو نسخ جديدة"
+                    else "بنبهك إذا صار متوفر في حساباتك أو نزلت نسخة جديدة", android.widget.Toast.LENGTH_LONG).show()
+            }
+        },
+        modifier = Modifier.size(size).focusFrame(CircleShape),
+    ) {
+        Icon(if (on) Icons.Filled.Notifications else Icons.Outlined.Notifications,
+            contentDescription = if (on) "إيقاف التنبيه" else "نبّهني إذا صار متوفر",
+            tint = if (on) Gold else MaterialTheme.colorScheme.onSurface)
+    }
 }
