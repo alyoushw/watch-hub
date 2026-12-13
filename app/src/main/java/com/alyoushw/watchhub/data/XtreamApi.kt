@@ -571,7 +571,9 @@ class XtreamApi(private val settings: SettingsStore) {
         val arabic = titles.map(::arabicTitle).filter { it.length >= 3 }.toSet()
         val core = (wanted + arabic).map(::coreTitle).filter { it.length >= 3 }.toSet()
         // TVs: the saved finder (names cleaned once) instead of cleaning every name of the list again.
-        val index = (if (lowRam) finderIndex(kind, account, id, wanted, arabic, core) else null) ?: matchIndex(kind, account)
+        val index = (if (lowRam) finderIndex(kind, account, id, wanted, arabic, core)
+            ?: run { ensureFinder(kind, account); finderIndex(kind, account, id, wanted, arabic, core) } else null)
+            ?: matchIndex(kind, account)
         // Series: every version together (Arabic shows often come as one entry per season: «بطن وظهر», «بطن وظهر 3»).
         val loose = if (kind == XtreamKind.SERIES)
             (wanted.flatMap { index.byName[it].orEmpty() } + arabic.flatMap { index.byArabic[it].orEmpty() } + core.flatMap { index.byCore[it].orEmpty() })
@@ -628,10 +630,6 @@ class XtreamApi(private val settings: SettingsStore) {
                     .groupBy({ it.first }, { it.second }),
             )
         }
-        // TVs keep only two indexes in memory: the finder is saved so the next lookups need no rebuilding.
-        if (lowRam) diskFile(key)?.let { lf -> finderFile(key)?.let { ff ->
-            if (!XtreamFinder.fresh(ff, lf)) refreshScope.launch { writeFinder(ff, list) }
-        } }
         matchLock.withLock {
             matchIndexes.remove(key)
             matchIndexes[key] = index
@@ -646,12 +644,34 @@ class XtreamApi(private val settings: SettingsStore) {
     private fun writeFinder(file: java.io.File, list: List<XtreamItem>) = XtreamFinder.write(file, list,
         { json.encodeToString(XtreamItem.serializer(), it) }, { XtreamFinder.keysOf(it, ::normalizeTitle, ::arabicTitle, ::coreTitle) })
 
-    /** Only the items that can match, from the saved finder, as a small index; null when there is no fresh finder. */
+    private val finderLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    /**
+     * TVs: makes the account's saved finder when it is missing or older than the saved list (one pass over the names,
+     * nothing kept in memory). Runs once at a time per list; a second caller waits and then finds it ready.
+     */
+    suspend fun ensureFinder(kind: XtreamKind, account: XtreamAccount) {
+        val key = "${account.host}|${account.username}|$kind"
+        val ff = finderFile(key) ?: return
+        finderLocks.getOrPut(key) { Mutex() }.withLock {
+            if (ff.exists() && XtreamFinder.fresh(ff, diskFile(key))) return
+            val list = all(kind, account)
+            if (list.isEmpty()) return
+            withContext(Dispatchers.Default) { writeFinder(ff, list) }
+        }
+    }
+
+    /**
+     * Only the items that can match, from the saved finder, as a small index; null when there is no finder yet.
+     * An older finder (the list was refreshed since) is still used at once and remade quietly in the background.
+     */
     private suspend fun finderIndex(kind: XtreamKind, account: XtreamAccount, id: String, wanted: Set<String>, arabic: Set<String>, core: Set<String>): MatchIndex? {
         val key = "${account.host}|${account.username}|$kind"
         matchLock.withLock { matchIndexes[key]?.let { return it } }
-        val ff = finderFile(key) ?: return null
-        if (!XtreamFinder.fresh(ff, diskFile(key))) return null
+        val ff = finderFile(key)?.takeIf { it.exists() } ?: return null
+        if (!XtreamFinder.fresh(ff, diskFile(key)) && refreshing.add("finder|$key")) refreshScope.launch {
+            try { ensureFinder(kind, account) } catch (_: Exception) {} finally { refreshing.remove("finder|$key") }
+        }
         val wantedWords = (wanted + arabic + core).map(::titleWords).filter { it.isNotEmpty() }
         val rows = withContext(Dispatchers.IO) {
             XtreamFinder.scan(ff, id, wanted, arabic, core, wantedWords, ::titleWords) { line ->
@@ -724,7 +744,7 @@ class XtreamApi(private val settings: SettingsStore) {
      */
     suspend fun warm(accounts: List<XtreamAccount>, watching: List<Pair<XtreamAccount, String>>) {
         for (a in accounts) for (k in listOf(XtreamKind.SERIES, XtreamKind.MOVIE)) {
-            try { matchIndex(k, a) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
+            try { if (lowRam) ensureFinder(k, a) else matchIndex(k, a) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
         }
         for ((a, id) in watching) {
             try { series(id, a) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}

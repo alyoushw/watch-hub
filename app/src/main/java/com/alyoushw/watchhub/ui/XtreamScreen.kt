@@ -791,6 +791,16 @@ private data class XtreamWatchChoice(val account: XtreamAccount, val item: Xtrea
 private data class FoundMemo(val account: String, val item: XtreamItem, val category: String? = null)
 private val foundListSerializer = kotlinx.serialization.builtins.ListSerializer(FoundMemo.serializer())
 
+/** What each title page found in my accounts, while the app runs: scrolling away and back (or reopening) needs no new search. */
+private object FoundNow {
+    val map = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<XtreamWatchChoice>>>()
+    val live = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.flow.MutableStateFlow<Pair<Boolean, List<XtreamWatchChoice>>>>()
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+    init { com.alyoushw.watchhub.data.MemoryTrim.register { map.clear() } }
+}
+/** A search is done again only after this long (new versions added to an account). */
+private const val FOUND_FRESH_MS = 6 * 3600_000L
+
 /** A title page opens every matching account version for selection before playback. */
 @Composable
 fun XtreamWatchButton(
@@ -806,43 +816,69 @@ fun XtreamWatchButton(
     val usable = accounts.filter { it.isComplete }
     if (usable.isEmpty()) return
 
-    var searching by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(true) }
-    var matches by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf<List<XtreamWatchChoice>>(emptyList()) }
+    val memoKey0 = "${if (isSeries) "s" else "m"}:$tmdbId:${usable.joinToString(",") { it.id }}"
+    val now0 = FoundNow.map[memoKey0]?.takeIf { System.currentTimeMillis() - it.first < FOUND_FRESH_MS }?.second
+    var searching by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(now0 == null) }
+    var matches by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(now0.orEmpty()) }
     var chooseVersion by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(false) }
     // What was found last time is shown at once (kept on the phone), then checked again quietly.
     val memo = remember { context.getSharedPreferences("xtream_found", android.content.Context.MODE_PRIVATE) }
     val memoKey = "${if (isSeries) "s" else "m"}:$tmdbId:${usable.joinToString(",") { it.id }}"
     LaunchedEffect(isSeries, tmdbId, titles, year, usable) {
-        val kind = if (isSeries) XtreamKind.SERIES else XtreamKind.MOVIE
-        matches = runCatching {
+        // Found a moment ago (this page, scrolled away and back): nothing to search.
+        if (FoundNow.map[memoKey]?.let { System.currentTimeMillis() - it.first < FOUND_FRESH_MS } == true) { searching = false; return@LaunchedEffect }
+        // Searched on this device in the last hours: shown at once and not searched again.
+        val savedAt = memo.getLong("$memoKey@at", 0L)
+        val saved = runCatching {
             memo.getString(memoKey, null)?.let { kotlinx.serialization.json.Json.decodeFromString(foundListSerializer, it) }
                 ?.mapNotNull { f -> usable.firstOrNull { it.id == f.account }?.let { XtreamWatchChoice(it, f.item, f.category) } }
-        }.getOrNull().orEmpty()
-        if (matches.isNotEmpty()) searching = false
-        // Each account shows its result as soon as it has it (a slow account no longer holds up the others).
-        val parts = arrayOfNulls<List<XtreamWatchChoice>>(usable.size)
-        coroutineScope {
-            usable.forEachIndexed { i, acc ->
-                launch {
-                    parts[i] = try {
-                        val found = container.xtream.findMatches(kind, tmdbId, titles, year, acc)
-                        val categories = if (found.size > 1) try {
-                            container.xtream.categoryNames(kind, acc)
-                        } catch (_: XtreamException) { emptyMap() } else emptyMap()
-                        found.map { XtreamWatchChoice(acc, it, categories[it.categoryId]) }
-                    } catch (e: XtreamException) {
-                        emptyList()
+        }.getOrNull()
+        if (saved != null && System.currentTimeMillis() - savedAt in 0 until FOUND_FRESH_MS) {
+            matches = saved; searching = false
+            FoundNow.map[memoKey] = savedAt to saved
+            return@LaunchedEffect
+        }
+        if (!saved.isNullOrEmpty()) { matches = saved; searching = false }
+        // The search itself runs apart from the page: scrolling it out of sight no longer stops it and starts it over.
+        val flow = FoundNow.live.getOrPut(memoKey) {
+            kotlinx.coroutines.flow.MutableStateFlow(true to saved.orEmpty()).also { f ->
+                FoundNow.scope.launch {
+                    val kind = if (isSeries) XtreamKind.SERIES else XtreamKind.MOVIE
+                    // Each account shows its result as soon as it has it (a slow account no longer holds up the others).
+                    val parts = arrayOfNulls<List<XtreamWatchChoice>>(usable.size)
+                    try {
+                        coroutineScope {
+                            usable.forEachIndexed { i, acc ->
+                                launch {
+                                    parts[i] = try {
+                                        val found = container.xtream.findMatches(kind, tmdbId, titles, year, acc)
+                                        val categories = if (found.size > 1) try {
+                                            container.xtream.categoryNames(kind, acc)
+                                        } catch (_: XtreamException) { emptyMap() } else emptyMap()
+                                        found.map { XtreamWatchChoice(acc, it, categories[it.categoryId]) }
+                                    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                                    // While checking, the kept result stays on screen until every account has answered.
+                                    if (parts.all { it != null } || saved.isNullOrEmpty()) f.value = true to parts.filterNotNull().flatten()
+                                }
+                            }
+                        }
+                        val all = parts.filterNotNull().flatten()
+                        FoundNow.map[memoKey] = System.currentTimeMillis() to all
+                        runCatching {
+                            memo.edit().putString(memoKey, kotlinx.serialization.json.Json.encodeToString(foundListSerializer,
+                                all.map { FoundMemo(it.account.id, it.item, it.category) })).putLong("$memoKey@at", System.currentTimeMillis()).apply()
+                        }
+                        f.value = false to all
+                    } finally {
+                        if (f.value.first) f.value = false to (parts.filterNotNull().flatten().ifEmpty { saved.orEmpty() })
+                        FoundNow.live.remove(memoKey)
                     }
-                    // While checking, the kept result stays on screen until every account has answered.
-                    if (parts.all { it != null } || searching) matches = parts.filterNotNull().flatten()
                 }
             }
         }
-        matches = parts.filterNotNull().flatten()
-        searching = false
-        runCatching {
-            memo.edit().putString(memoKey, kotlinx.serialization.json.Json.encodeToString(foundListSerializer,
-                matches.map { FoundMemo(it.account.id, it.item, it.category) })).apply()
+        flow.collect { (busy, list) ->
+            if (list.isNotEmpty() || !busy) matches = list
+            searching = busy && matches.isEmpty()
         }
     }
 
