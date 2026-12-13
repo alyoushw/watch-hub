@@ -68,7 +68,6 @@ fun SourceWatchScreen(
     sources: WatchSources? = null,
     onPlay: ((WatchSourceRef) -> Unit)? = null,
 ) {
-    if (lookup.providerId == "4u") { FourUScreen(lookup, onBack); return }
     if (lookup.providerId == "fasel" && lookup.query.type != MediaType.TV) {
         // FaselHD: the player finds the film on the site itself and plays it.
         val ctx = LocalContext.current

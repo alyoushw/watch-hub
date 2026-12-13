@@ -81,9 +81,16 @@ class AppContainer(context: Context) {
     val downloads = com.alyoushw.watchhub.data.Downloads(context)
 
 
-    init {
-        // My IPTV accounts made ready in the background a little after start: lists, matching, and the episodes of
-        // the series I am watching (the most recent first), so pages and play open without waiting.
+    /**
+     * My IPTV accounts made ready in the background a little after the app is opened (not when Android wakes it for a
+     * widget, a reminder or start-up): lists, matching, and the episodes of the series I am watching, so pages and play
+     * open without waiting. At most once every three hours.
+     */
+    fun warmUp(context: Context) {
+        val prefs = context.getSharedPreferences("warm", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("at", 0L) in 0 until 3 * 3600_000L) return
+        prefs.edit().putLong("at", now).apply()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
             try {
                 kotlinx.coroutines.delay(8_000)
@@ -101,6 +108,9 @@ class AppContainer(context: Context) {
                 }
             } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
         }
+    }
+
+    init {
         // Weak devices fetch the matches boards a few at a time instead of all at once.
         com.alyoushw.watchhub.data.ScoresApi.lowRam = weakDevice
         // A new person on the device: the YouTube sign-in (kept by the in-app browser) goes too.
@@ -270,13 +280,23 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
                 }
             }
         }.start()
-        com.alyoushw.watchhub.data.FourU.initialize(this)
-        com.alyoushw.watchhub.data.FourU.warm()
+        Thread { runCatching { java.io.File(cacheDir, "fouru-v1").deleteRecursively() } }.start()
         container = AppContainer(this)
         registerComponentCallbacks(memoryCallbacks)
         startHeapGuard()
-        // «عرض الشاشة»: a TV or car screen that takes a phone's screen waits for it while the app runs.
-        com.alyoushw.watchhub.mirror.MirrorReceiver.startIfEnabled(this)
+        // Heavy getting-ready (big lists, the screen receiver) only once the app is really opened.
+        registerActivityLifecycleCallbacks(AppVisible.Callbacks(
+            onFirst = {
+                container.warmUp(this)
+                // «عرض الشاشة»: a TV or car screen that takes a phone's screen waits for it while the app runs.
+                com.alyoushw.watchhub.mirror.MirrorReceiver.startIfEnabled(this)
+            },
+            onAway = {
+                com.alyoushw.watchhub.data.MemoryTrim.release()
+                runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
+            },
+        ))
+        com.alyoushw.watchhub.player.YouTubeAutoStart.syncReceiver(this)
         com.alyoushw.watchhub.tv.WatchNextPublisher(this, container).start()
         com.alyoushw.watchhub.data.Net.watch(this)
         container.cloud.start()
@@ -330,5 +350,42 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
         } finally {
             conn.disconnect()
         }
+    }
+}
+
+/** Whether one of the app's screens is on view now (background wake-ups skip the heavy work). */
+object AppVisible {
+    @Volatile var started = 0
+        private set
+
+    val visible get() = started > 0
+
+    /** Counts started screens; [onFirst] runs once, when the first screen shows. */
+    class Callbacks(private val onFirst: () -> Unit, private val onAway: () -> Unit) : Application.ActivityLifecycleCallbacks {
+        private var ran = false
+        private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+        /** Ten minutes in the background: the big caches go, so the rest of the phone stays light. */
+        private val away = Runnable { if (!AppVisible.visible) runCatching(onAway) }
+        override fun onActivityStarted(activity: android.app.Activity) {
+            AppVisible.started++
+            main.removeCallbacks(away)
+            if (!ran) {
+                ran = true
+                runCatching(onFirst)
+            }
+        }
+        override fun onActivityStopped(activity: android.app.Activity) {
+            AppVisible.started = (AppVisible.started - 1).coerceAtLeast(0)
+            if (AppVisible.started == 0) {
+                main.removeCallbacks(away)
+                main.postDelayed(away, 10 * 60_000L)
+            }
+        }
+        override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {}
+        override fun onActivityResumed(activity: android.app.Activity) {}
+        override fun onActivityPaused(activity: android.app.Activity) {}
+        override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {}
+        override fun onActivityDestroyed(activity: android.app.Activity) {}
     }
 }

@@ -27,7 +27,24 @@ object YouTubeAutoStart {
         return runCatching { prefs(context).getBoolean("bootYouTube", false) }.getOrDefault(false)
     }
 
-    fun setOnBoot(context: Context, on: Boolean) = early(context).edit().putBoolean("boot", on).apply()
+    fun setOnBoot(context: Context, on: Boolean) {
+        early(context).edit().putBoolean("boot", on).apply()
+        syncReceiver(context)
+    }
+
+    /**
+     * The start-up listener is switched on only while «افتح يوتيوب أول ما يشتغل الجهاز» is chosen: otherwise Android
+     * would wake the app at every start of every device for nothing.
+     */
+    fun syncReceiver(context: Context) {
+        runCatching {
+            val want = if (onBoot(context)) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            val c = android.content.ComponentName(context, YouTubeBootReceiver::class.java)
+            val pm = context.packageManager
+            if (pm.getComponentEnabledSetting(c) != want) pm.setComponentEnabledSetting(c, want, android.content.pm.PackageManager.DONT_KILL_APP)
+        }
+    }
     fun onLaunch(context: Context) = prefs(context).getBoolean("launchYouTube", false)
     fun setOnLaunch(context: Context, on: Boolean) = prefs(context).edit().putBoolean("launchYouTube", on).apply()
 
@@ -81,7 +98,7 @@ object YouTubeAutoStart {
         val e = early(context)
         if (!e.contains("bootId")) return null
         fun t(k: String) = if (e.contains(k)) "بعد ${e.getLong(k, 0)} ثانية" else "ما وصلت"
-        return "آخر تشغيل للجهاز:\n• الرسالة المبكرة: ${t("t_early")}\n• الرسالة العادية: ${t("t_boot")}\n" +
+        return "آخر تشغيل للجهاز:\n• وصلت رسالة التشغيل: ${t("t_boot")}\n" +
             "• انفتح يوتيوب: ${if (e.contains("t_open")) "بعد ${e.getLong("t_open", 0)} ثانية" else "ما انفتح"}"
     }
 }
@@ -90,13 +107,10 @@ object YouTubeAutoStart {
 class YouTubeBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val what = when (intent.action) {
-            Intent.ACTION_LOCKED_BOOT_COMPLETED -> "early"
             Intent.ACTION_BOOT_COMPLETED, "android.intent.action.QUICKBOOT_POWERON", "com.htc.intent.action.QUICKBOOT_POWERON" -> "boot"
             else -> return
         }
         YouTubeAutoStart.note(context, what)
-        // Still locked (a device with a screen lock): the regular message comes after unlocking.
-        if (what == "early" && context.getSystemService(android.os.UserManager::class.java)?.isUserUnlocked == false) return
         if (!YouTubeAutoStart.onBoot(context) || YouTubeAutoStart.openedThisBoot(context)) return
         YouTubeAutoStart.markOpened(context)
         val wait = YouTubeAutoStart.delay(context) * 1000L

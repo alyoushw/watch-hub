@@ -572,6 +572,8 @@ class CloudSync(
         reloginJob = scope.launch {
             while (true) {
                 delay(15_000)
+                // Only while the app is on screen: no asking every 15 s from the background.
+                if (!com.alyoushw.watchhub.AppVisible.visible) continue
                 val a = auth ?: continue
                 if (a.currentUser != null || !prefs.getBoolean(KEY_RELOGIN, false) || config?.usable != true) continue
                 if (_pendingRelogin.value != null) continue // a prompt is already showing; wait for the person
@@ -832,6 +834,7 @@ class CloudSync(
                 while (true) {
                     delay(HEARTBEAT_MS)
                     if (this@CloudSync.uid != uid) break
+                    if (!com.alyoushw.watchhub.AppVisible.visible) continue
                     try {
                         applyXtreamDoc(base.collection("meta").document("xtream").get(com.google.firebase.firestore.Source.SERVER).await())
                         _lastSync.value = System.currentTimeMillis()

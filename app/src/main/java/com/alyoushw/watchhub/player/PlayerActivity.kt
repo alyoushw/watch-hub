@@ -531,7 +531,7 @@ class PlayerActivity : ComponentActivity() {
         session.subtitle = e.subtitle
         session.live = e.isLive
         session.source = if (!e.isLive) null else (container.settings.xtreamAccount(e.accountId)
-            ?: com.alyoushw.watchhub.data.FourU.account.takeIf { it.id == e.accountId })?.label?.takeIf { it.isNotBlank() }
+            )?.label?.takeIf { it.isNotBlank() }
         session.moreAudio = if (e.isLive) ::showAllLiveAudio else null
         session.number = item.number
         session.hasPrevious = i > 0
@@ -709,19 +709,8 @@ class PlayerActivity : ComponentActivity() {
             }
             return
         }
-        entry?.fourURef?.let { fourU ->
-            resolveJob?.cancel()
-            val key = entry?.key
-            resolveJob = lifecycleScope.launch {
-                try {
-                    val (url, headers) = com.alyoushw.watchhub.data.FourU.resolve(fourU)
-                    if (entry?.key != key) return@launch
-                    queue = queue.toMutableList().also { it[position] = it[position].copy(urls = listOf(url), httpHeaders = headers) }
-                    urlIndex = 0
-                    setResolvedMedia(startAt)
-                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                catch (e: Exception) { Toast.makeText(this@PlayerActivity, e.message ?: "تعذّر تشغيل 4U", Toast.LENGTH_LONG).show() }
-            }
+        if (entry?.fourURef != null) {
+            Toast.makeText(this, "مصدر 4U أُزيل من التطبيق", Toast.LENGTH_LONG).show()
             return
         }
         val ref = entry?.animeRef

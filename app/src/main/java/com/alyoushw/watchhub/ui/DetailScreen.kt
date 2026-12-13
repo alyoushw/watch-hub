@@ -1460,14 +1460,13 @@ private fun ExtraSourcesButton(info: DetailInfo, isAnime: Boolean, onOpenSources
                 colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
             ) { Icon(Icons.Filled.PlayArrow, contentDescription = null); Text("  مصادر إضافية", fontWeight = FontWeight.Bold) }
             else OutlinedButton(onClick = { picker = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).focusFrame()) {
-                Text("▶  TukTuk · EgyBest · 4U والمزيد", fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("▶  TukTuk · EgyBest والمزيد", fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (picker) androidx.compose.material3.AlertDialog(
                 onDismissRequest = { picker = false },
                 title = { Text("اختر المصدر") },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SourceWatchButton(info.sourceLookup().copy(providerId = "4u"), { picker = false; onOpenSources(it) }, Modifier.fillMaxWidth(), label = "4U")
                         if (!isAnime) listOf("fasel" to "فاصل HD", "tuktuk" to "TukTuk", "moviz-time" to "Moviz Time", "topcinema" to "TopCinema", "egybest" to "EgyBest").forEach { (id, label) ->
                             SourceWatchButton(info.sourceLookup().copy(providerId = id), { picker = false; onOpenSources(it) }, Modifier.fillMaxWidth(), label = label)
                         }

@@ -56,7 +56,7 @@ data class WatchEntry(
 
         fun live(item: XtreamItem, account: XtreamAccount) =
             WatchEntry(keyOf(account, LIVE, item.id), LIVE, item.id, item.name, image = item.image, accountId = account.id,
-                fourURef = if (account.id == FourU.account.id) FourURef("live", item.id) else null)
+                fourURef = null)
 
         fun movie(item: XtreamItem, account: XtreamAccount, tmdbId: Int? = null) = WatchEntry(
             keyOf(account, MOVIE, item.id), MOVIE, item.id, item.name, image = item.image, ext = item.extension,
@@ -432,3 +432,7 @@ class WatchHistory(context: Context) {
         const val MAX_OTHER = 600
     }
 }
+
+/** Old 4U history entries (4U was removed); kept only so saved history still reads. */
+@Serializable
+data class FourURef(val kind: String, val id: String, val extension: String = "mp4", val detailType: String? = null, val detailId: Int? = null)

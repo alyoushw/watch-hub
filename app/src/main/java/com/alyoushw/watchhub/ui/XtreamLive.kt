@@ -1,7 +1,6 @@
 package com.alyoushw.watchhub.ui
 
 import android.widget.Toast
-import com.alyoushw.watchhub.data.FourU
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -260,12 +259,7 @@ class LiveViewModel(private val api: XtreamApi, private val account: XtreamAccou
             loading = true
             error = null
             try {
-                val all = if (account != null && account.id == FourU.account.id) coroutineScope {
-                    val groups = async { api.categories(XtreamKind.LIVE, account) }
-                    val streams = async { api.all(XtreamKind.LIVE, account) }
-                    categories = groups.await().distinctBy { it.id }
-                    streams.await()
-                } else {
+                val all = run {
                     categories = (if (account != null) api.categories(XtreamKind.LIVE, account) else api.categories(XtreamKind.LIVE)).distinctBy { it.id }
                     if (account != null) api.all(XtreamKind.LIVE, account) else api.all(XtreamKind.LIVE)
                 }
@@ -375,7 +369,7 @@ fun LiveChannels(showAccounts: Boolean = true, accountOverride: XtreamAccount? =
         val from = if (container.weakDevice) (at - 150).coerceAtLeast(0) else 0
         val list = if (container.weakDevice) full.subList(from, (at + 151).coerceAtMost(full.size)) else full
         val items = list.mapIndexed { i, h ->
-            QueueItem(container.xtream.playUrls(h.channel, h.account), WatchEntry.live(h.channel, h.account), h.channel.num ?: (from + i + 1), h.channel, httpHeaders = if (h.account.id == com.alyoushw.watchhub.data.FourU.account.id) com.alyoushw.watchhub.data.FourU.channelHeaders(h.channel.id) else emptyMap())
+            QueueItem(container.xtream.playUrls(h.channel, h.account), WatchEntry.live(h.channel, h.account), h.channel.num ?: (from + i + 1), h.channel)
         }
         val index = list.indexOfFirst { it.key == hit.key }.coerceAtLeast(0)
         val lease = previewLease?.takeIf { previewing?.key == hit.key && it.readyFor(WatchEntry.live(hit.channel, hit.account).key) }
@@ -750,7 +744,7 @@ private fun LivePicture(hit: LiveHit?, idle: LiveHit?, generation: Int, onLease:
 
     fun start(url: String) {
         if (lease.transferred) return
-        http.setDefaultRequestProperties(if (hit?.account?.id == com.alyoushw.watchhub.data.FourU.account.id) com.alyoushw.watchhub.data.FourU.channelHeaders(hit.channel.id) else emptyMap())
+        http.setDefaultRequestProperties(emptyMap())
         player.setMediaItem(MediaItem.fromUri(url))
         player.prepare()
         player.playWhenReady = true

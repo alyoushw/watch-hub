@@ -201,7 +201,7 @@ fun XtreamScreen(onOpenSeries: (String) -> Unit, onOpenSettings: () -> Unit) {
 @Composable
 fun XtreamLiveChannels(onOpenSettings: () -> Unit) {
     val folderUi by appContainer().settings.liveFolderUi.collectAsStateWithLifecycle()
-    if (folderUi) FolderLiveScreen() else FourULiveChannels()
+    if (folderUi) FolderLiveScreen() else AccountLiveChannels()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1077,7 +1077,7 @@ fun ContinueWatchingRow(
         container.history.continueList().filter { e ->
             e.kind in kinds && if (e.animeRef != null) {
                 animeMovies == null || (e.animeRef.type == "MOVIE") == animeMovies
-            } else if (e.sourceRef != null || e.fourURef != null) true else e.accountId in ids
+            } else if (e.fourURef != null) false else if (e.sourceRef != null) true else e.accountId in ids
         }.take(20)
     }
     if (list.isEmpty()) return

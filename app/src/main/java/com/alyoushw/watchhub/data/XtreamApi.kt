@@ -344,12 +344,8 @@ class XtreamApi(private val settings: SettingsStore) {
 
     suspend fun items(kind: XtreamKind, categoryId: String?, account: XtreamAccount = active): List<XtreamItem> {
         val params = categoryId?.let { mapOf("category_id" to it) }.orEmpty()
-        val rows: List<RawItem> = if (account.id == FourU.account.id) {
-            (call(account, kind.listAction, params) as? JsonArray).orEmpty()
-                .mapNotNull { runCatching { json.decodeFromJsonElement(RawItem.serializer(), it) }.getOrNull() }
-        } else {
+        val rows: List<RawItem> =
             streamList(account, kind.listAction, params)
-        }
         return rows.mapNotNull { o ->
             val id = (if (kind == XtreamKind.SERIES) o.seriesId.str() else o.streamId.str()) ?: return@mapNotNull null
             XtreamItem(
@@ -756,7 +752,7 @@ class XtreamApi(private val settings: SettingsStore) {
     }
 
     /** Links to try in order for a channel or a film (live: HLS first, then MPEG-TS). */
-    fun playUrls(item: XtreamItem, account: XtreamAccount = active): List<String> = if (account.id == FourU.account.id) listOfNotNull(item.directUrl) else when (item.kind) {
+    fun playUrls(item: XtreamItem, account: XtreamAccount = active): List<String> = when (item.kind) {
         // Weak devices (every TV) keep the lighter .m3u8 first; the audio menu can still replay from .ts. The direct .ts link first: it shows every audio and subtitle track the channel carries (.m3u8 shows one audio of each kind); .m3u8 if it fails.
         XtreamKind.LIVE -> listOf(streamUrl(account, "live", "${item.id}.ts"), streamUrl(account, "live", "${item.id}.m3u8")).let { if (lowRam) it.reversed() else it }
         XtreamKind.MOVIE -> listOf(streamUrl(account, "movie", "${item.id}.${item.extension ?: "mp4"}"))
@@ -792,7 +788,6 @@ class XtreamApi(private val settings: SettingsStore) {
 
     private suspend fun call(account: XtreamAccount, action: String?, params: Map<String, String> = emptyMap()): JsonElement =
         withContext(Dispatchers.IO) {
-            if (account.id == FourU.account.id) return@withContext FourU.liveApi(action, params)
             if (!account.isComplete) throw XtreamException("أضف حساب Xtream Codes من الإعدادات أول")
             val url = urlFor(account, action, params)
 

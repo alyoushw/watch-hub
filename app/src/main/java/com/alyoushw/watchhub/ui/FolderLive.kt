@@ -45,7 +45,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.alyoushw.watchhub.data.FourU
 import com.alyoushw.watchhub.data.WatchEntry
 import com.alyoushw.watchhub.data.XtreamAccount
 import com.alyoushw.watchhub.data.XtreamApi
@@ -453,7 +452,7 @@ fun FolderLiveScreen() {
     val context = LocalContext.current
     val savedAccounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     val favorites by container.settings.folderFavorites.collectAsStateWithLifecycle()
-    val accounts = remember(savedAccounts) { savedAccounts.filter { it.isComplete } + (if (FourU.HIDDEN) emptyList() else listOf(FourU.account)) }
+    val accounts = remember(savedAccounts) { savedAccounts.filter { it.isComplete } }
     val colorOf = remember(accounts) { accounts.mapIndexed { i, a -> a.id to SERVER_COLORS[i % SERVER_COLORS.size] }.toMap() }
     val vm: FolderLiveViewModel = viewModel(key = "folderlive:${accounts.joinToString { it.id }}") {
         FolderLiveViewModel(container.xtream, accounts, container.liveFolderCache)
@@ -480,7 +479,7 @@ fun FolderLiveScreen() {
                 WatchEntry.live(h.channel, h.account),
                 h.channel.num ?: 1,
                 h.channel,
-                httpHeaders = if (h.account.id == FourU.account.id) FourU.channelHeaders(h.channel.id) else emptyMap(),
+                httpHeaders = emptyMap(),
             )
         }
         PlayerActivity.start(context, items, siblings.indexOf(hit).coerceAtLeast(0))
@@ -682,7 +681,7 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
     val container = appContainer()
     val context = LocalContext.current
     val saved by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
-    val accounts = remember(saved) { saved.filter { it.isComplete } + (if (FourU.HIDDEN) emptyList() else listOf(FourU.account)) }
+    val accounts = remember(saved) { saved.filter { it.isComplete } }
     val colorOf = remember(accounts) { accounts.mapIndexed { i, a -> a.id to SERVER_COLORS[i % SERVER_COLORS.size] }.toMap() }
     var loaded by remember(carrier, accounts) { mutableStateOf(false) }
     var node by remember(carrier, accounts) { mutableStateOf<ChannelNode?>(null) }
@@ -707,7 +706,7 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         val items = siblings.map { h ->
             QueueItem(
                 container.xtream.playUrls(h.channel, h.account), WatchEntry.live(h.channel, h.account), h.channel.num ?: 1, h.channel,
-                httpHeaders = if (h.account.id == FourU.account.id) FourU.channelHeaders(h.channel.id) else emptyMap(),
+                httpHeaders = emptyMap(),
             )
         }
         onPlayed()

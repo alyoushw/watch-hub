@@ -193,12 +193,6 @@ private fun AnimeContent(vm: AnimeDetailViewModel, anime: JAnime, onOpen: (Media
     ) {
         item { AnimeHeader(anime, vm.animeifyRating) }
 
-        item { Column(Modifier.padding(horizontal = 16.dp)) {
-            val lookup = anime.animeLookup()
-            SourceWatchButton(SourceLookup(SourceQuery(if (lookup.movie) MediaType.MOVIE else MediaType.ANIME, anime.malId, lookup.searchTitle,
-                0, searchTitle = lookup.title), lookup.title, lookup.overview, lookup.overviewIsEnglish, lookup.poster, providerId = "4u"),
-                onOpenSources, Modifier.fillMaxWidth(), label = "4U")
-        } }
 
         item { Column(Modifier.padding(horizontal = 16.dp)) { AnimeifyWatchButton(anime.animeLookup(), onOpenAnime, Modifier.fillMaxWidth()) } }
 
