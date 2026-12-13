@@ -569,6 +569,32 @@ private fun RoundButton(icon: ImageVector, gold: Color, size: Int = 48, filled: 
 /** Arrows point the reading way in Arabic. */
 private fun Modifier.mirrored() = this.scale(scaleX = -1f, scaleY = 1f)
 
+/**
+ * The page's main list for the car's swipes: the car reports a swipe as distances, without where it started, so a
+ * swipe starts on this list (not on the side list last tapped), and a quick swipe keeps it going ([fling]: how far to
+ * scroll, in pixels).
+ */
+@Composable
+private fun Modifier.carDrag(s: CarUiState, fling: (Float) -> Unit): Modifier {
+    val mine = remember { arrayOfNulls<android.graphics.RectF>(1) }
+    val go = androidx.compose.runtime.rememberUpdatedState(fling)
+    DisposableEffect(Unit) {
+        // A finger moving down (positive speed) goes back up the list; about a third of a second of movement.
+        val h: (Float, Float) -> Unit = { _, vy -> go.value(-vy * 0.35f) }
+        s.fling = h
+        onDispose {
+            if (s.fling === h) s.fling = null
+            if (s.dragArea === mine[0]) s.dragArea = null
+        }
+    }
+    return onGloballyPositioned { c ->
+        val b = c.boundsInWindow()
+        val r = android.graphics.RectF(b.left, b.top, b.right, b.bottom)
+        mine[0] = r
+        s.dragArea = r
+    }
+}
+
 /** Sees every finger put down here (before the page or the video gets it) without taking it. */
 private fun Modifier.anyTouch(onDown: () -> Unit) = pointerInput(Unit) {
     awaitPointerEventScope {
@@ -629,7 +655,8 @@ private fun HomePage(s: CarUiState, gold: Color) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(state = list, contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp, end = 60.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        LazyColumn(Modifier.carDrag(s) { scope.launch { list.animateScrollBy(it) } }, state = list,
+            contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp, end = 60.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             // All the films and all the series of my subscriptions.
             item {
                 Row(Modifier.padding(start = 16.dp, end = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -785,9 +812,9 @@ private fun ChannelsPage(s: CarUiState, gold: Color, kind: XtreamKind = XtreamKi
                 error != null -> Centered(error.orEmpty())
                 channels == null -> Loading(gold)
                 channels.isEmpty() -> Centered(when (kind) { XtreamKind.MOVIE -> "ما فيه أفلام هنا"; XtreamKind.SERIES -> "ما فيه مسلسلات هنا"; else -> "ما فيه قنوات هنا" })
-                kind == XtreamKind.LIVE -> LogoGrid(channels, gold) { i -> s.play(channels.map { CarItem(s.container.xtream.playUrls(it, account), WatchEntry.live(it, account)) }, i) }
+                kind == XtreamKind.LIVE -> LogoGrid(s, channels, gold) { i -> s.play(channels.map { CarItem(s.container.xtream.playUrls(it, account), WatchEntry.live(it, account)) }, i) }
                 // A film plays on its own; a series opens its seasons and episodes.
-                else -> PosterGrid(channels, gold) { i -> s.openHit(CarHit(channels[i], account)) }
+                else -> PosterGrid(s, channels, gold) { i -> s.openHit(CarHit(channels[i], account)) }
             }
         }
     }
@@ -795,11 +822,11 @@ private fun ChannelsPage(s: CarUiState, gold: Color, kind: XtreamKind = XtreamKi
 
 /** Film and series posters (tall), with arrows to move down the page. */
 @Composable
-private fun PosterGrid(items: List<XtreamItem>, gold: Color, onPick: (Int) -> Unit) {
+private fun PosterGrid(s: CarUiState, items: List<XtreamItem>, gold: Color, onPick: (Int) -> Unit) {
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
-        LazyVerticalGrid(GridCells.Adaptive(112.dp), state = grid, contentPadding = PaddingValues(start = 12.dp, end = 64.dp, top = 12.dp, bottom = 24.dp),
+        LazyVerticalGrid(GridCells.Adaptive(112.dp), Modifier.carDrag(s) { scope.launch { grid.animateScrollBy(it) } }, state = grid, contentPadding = PaddingValues(start = 12.dp, end = 64.dp, top = 12.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             itemsIndexed(items) { i, it ->
                 Column(Modifier.clickable { onPick(i) }) {
@@ -813,11 +840,11 @@ private fun PosterGrid(items: List<XtreamItem>, gold: Color, onPick: (Int) -> Un
 }
 
 @Composable
-private fun LogoGrid(items: List<XtreamItem>, gold: Color, onPick: (Int) -> Unit) {
+private fun LogoGrid(s: CarUiState, items: List<XtreamItem>, gold: Color, onPick: (Int) -> Unit) {
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
-        LazyVerticalGrid(GridCells.Adaptive(132.dp), state = grid, contentPadding = PaddingValues(start = 12.dp, end = 64.dp, top = 12.dp, bottom = 24.dp),
+        LazyVerticalGrid(GridCells.Adaptive(132.dp), Modifier.carDrag(s) { scope.launch { grid.animateScrollBy(it) } }, state = grid, contentPadding = PaddingValues(start = 12.dp, end = 64.dp, top = 12.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             itemsIndexed(items) { i, it ->
                 Column(Modifier.clickable { onPick(i) }) {
@@ -875,7 +902,8 @@ private fun SeriesPage(s: CarUiState, page: CarSeriesPage, gold: Color) {
                 val list = rememberLazyListState(initialFirstVisibleItemIndex = eps.indexOfFirst { it.id == lastSeen?.id }.coerceAtLeast(0))
                 val scope = rememberCoroutineScope()
                             Box(Modifier.weight(1f)) {
-                    LazyColumn(state = list, contentPadding = PaddingValues(start = 4.dp, end = 64.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(Modifier.carDrag(s) { scope.launch { list.animateScrollBy(it) } }, state = list,
+                        contentPadding = PaddingValues(start = 4.dp, end = 64.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(eps, key = { it.id }) { ep ->
                             val seen = remember(entries) { s.container.history.get(WatchEntry.keyOf(page.account, WatchEntry.EPISODE, ep.id)) }
                             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CardBg)
@@ -929,7 +957,7 @@ private fun SearchPage(s: CarUiState, gold: Color) {
                 else -> {
                     val grid = rememberLazyGridState()
                     val scope = rememberCoroutineScope()
-                                    LazyVerticalGrid(GridCells.Adaptive(118.dp), state = grid, contentPadding = PaddingValues(start = 16.dp, end = 64.dp, bottom = 20.dp),
+                                    LazyVerticalGrid(GridCells.Adaptive(118.dp), Modifier.carDrag(s) { scope.launch { grid.animateScrollBy(it) } }, state = grid, contentPadding = PaddingValues(start = 16.dp, end = 64.dp, bottom = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         itemsIndexed(hits) { _, h ->
                             val live = h.item.kind == XtreamKind.LIVE
