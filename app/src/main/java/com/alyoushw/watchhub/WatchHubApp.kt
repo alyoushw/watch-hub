@@ -1,5 +1,7 @@
 package com.alyoushw.watchhub
 
+import kotlinx.coroutines.flow.first
+
 import android.app.Application
 import android.content.Context
 import com.alyoushw.watchhub.data.ClaudeAssistant
@@ -287,6 +289,7 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
         // Heavy getting-ready (big lists, the screen receiver) only once the app is really opened.
         registerActivityLifecycleCallbacks(AppVisible.Callbacks(
             onFirst = {
+                container.cloud.start()
                 container.warmUp(this)
                 // «عرض الشاشة»: a TV or car screen that takes a phone's screen waits for it while the app runs.
                 com.alyoushw.watchhub.mirror.MirrorReceiver.startIfEnabled(this)
@@ -294,15 +297,16 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
             onAway = {
                 com.alyoushw.watchhub.data.MemoryTrim.release()
                 runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
+                // The account's live link sleeps too (no open connection while the app is unused).
+                container.cloud.sleep()
             },
+            onBack = { container.cloud.wake() },
         ))
         com.alyoushw.watchhub.player.YouTubeAutoStart.syncReceiver(this)
         com.alyoushw.watchhub.tv.WatchNextPublisher(this, container).start()
         com.alyoushw.watchhub.data.Net.watch(this)
-        container.cloud.start()
         runCatching { container.updater.scheduleBackgroundChecks() }
         runCatching { com.alyoushw.watchhub.data.NewEpisodesWorker.schedule(this) }
-        runCatching { com.alyoushw.watchhub.data.AdminReportsWorker.schedule(this) }
         runCatching { com.alyoushw.watchhub.data.MatchReminders.schedule(this) }
     }
 
@@ -360,24 +364,34 @@ object AppVisible {
 
     val visible get() = started > 0
 
+    /** Whether a screen of the app is showing; repeating network reads wait on it, so nothing polls in the background. */
+    private val shown = kotlinx.coroutines.flow.MutableStateFlow(false)
+    suspend fun waitShown() { if (!visible) shown.first { it } }
+
     /** Counts started screens; [onFirst] runs once, when the first screen shows. */
-    class Callbacks(private val onFirst: () -> Unit, private val onAway: () -> Unit) : Application.ActivityLifecycleCallbacks {
+    class Callbacks(private val onFirst: () -> Unit, private val onAway: () -> Unit, private val onBack: () -> Unit = {}) : Application.ActivityLifecycleCallbacks {
+        private var wentAway = false
         private var ran = false
         private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
         /** Ten minutes in the background: the big caches go, so the rest of the phone stays light. */
-        private val away = Runnable { if (!AppVisible.visible) runCatching(onAway) }
+        private val away = Runnable { if (!AppVisible.visible) { wentAway = true; runCatching(onAway) } }
         override fun onActivityStarted(activity: android.app.Activity) {
             AppVisible.started++
+            shown.value = true
             main.removeCallbacks(away)
             if (!ran) {
                 ran = true
                 runCatching(onFirst)
+            } else if (wentAway) {
+                wentAway = false
+                runCatching(onBack)
             }
         }
         override fun onActivityStopped(activity: android.app.Activity) {
             AppVisible.started = (AppVisible.started - 1).coerceAtLeast(0)
             if (AppVisible.started == 0) {
+                shown.value = false
                 main.removeCallbacks(away)
                 main.postDelayed(away, 10 * 60_000L)
             }

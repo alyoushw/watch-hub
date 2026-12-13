@@ -88,6 +88,7 @@ internal fun LeaguePage(
     LaunchedEffect(slug) {
         val l = ScoresApi.league(slug)
         while (true) {
+            com.alyoushw.watchhub.AppVisible.waitShown()
             if (l != null) runCatching { ScoresApi.fetchMonths(7, listOf(l)) }.getOrNull()?.let { list -> board = list.filter { it.leagueSlug == slug } }
             liveEvents = board.filter(::countsLive).flatMap { m ->
                 runCatching { ScoresApi.details(m.leagueSlug, m.id, m.homeId, m.state == "post")?.events.orEmpty() }.getOrDefault(emptyList())

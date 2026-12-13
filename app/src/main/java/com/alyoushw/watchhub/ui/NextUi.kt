@@ -734,6 +734,7 @@ private fun MatchesStrip(nav: NavHostController) {
         // Read again while the home page is open: every 30 s while a match is on or about to start (score, minute,
         // kick-off), otherwise every 5 minutes. Before, it was read once and kept showing an old score.
         while (true) {
+            com.alyoushw.watchhub.AppVisible.waitShown()
             runCatching { ScoresApi.fetchMonths(2, ScoresApi.relevant(favLeagues, favTeams)) }.getOrNull()
                 ?.takeIf { it.isNotEmpty() }?.let { list ->
                     val byId = MatchesMemo.list.orEmpty().associateBy { it.id }.toMutableMap()

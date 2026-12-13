@@ -31,12 +31,18 @@ class AdminReportsWorker(context: Context, params: WorkerParameters) : Coroutine
     override suspend fun doWork(): Result {
         val container = (applicationContext as? WatchHubApp)?.container ?: return Result.success()
         val cloud = container.cloud
+        cloud.start()
         // The account is restored a moment after the process starts.
         repeat(20) {
             if (cloud.state.value is CloudSync.State.SignedIn || cloud.state.value is CloudSync.State.SignedOut) return@repeat
             delay(1_000)
         }
-        if (!cloud.isAdmin) return Result.success()
+        if (!cloud.isAdmin) {
+            // Not the owner's account: this check stops for good (it used to wake every phone every 15 minutes).
+            if (cloud.state.value is CloudSync.State.SignedOut || cloud.state.value is CloudSync.State.SignedIn)
+                runCatching { androidx.work.WorkManager.getInstance(applicationContext).cancelUniqueWork("admin-reports") }
+            return Result.success()
+        }
         val reports = runCatching { cloud.adminReports() }.getOrNull() ?: return Result.retry()
         val open = reports.filter { !it.done }
         val prefs = applicationContext.getSharedPreferences("admin_reports", Context.MODE_PRIVATE)

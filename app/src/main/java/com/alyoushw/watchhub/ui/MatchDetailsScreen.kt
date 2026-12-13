@@ -80,6 +80,7 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
     LaunchedEffect(m0.id) {
         var first = true
         while (true) {
+            com.alyoushw.watchhub.AppVisible.waitShown()
             val now0 = System.currentTimeMillis()
             val soon = m.state == "in" || (m.state == "pre" && m.startMs - now0 < 10 * 60_000L)
             // Asked at once on opening (the list that opened it may be minutes old), then every 30 s while on.
@@ -124,6 +125,7 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
     LaunchedEffect(m.id, reload) {
         if (reload > 0) ScoresApi.forgetDetails(m.leagueSlug, m.id)
         while (true) {
+            com.alyoushw.watchhub.AppVisible.waitShown()
             d = runCatching { ScoresApi.details(m.leagueSlug, m.id, m.homeId, m.state == "post") }.getOrNull() ?: d
             loaded = true
             if (m.state == "post") break
@@ -162,6 +164,7 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
         com.alyoushw.watchhub.data.MatchVideoStore.init(context.applicationContext)
         if (reload > 0) com.alyoushw.watchhub.data.MatchClips.forget()
         while (true) {
+            com.alyoushw.watchhub.AppVisible.waitShown()
             webClips = runCatching { com.alyoushw.watchhub.data.MatchClips.forMatch(m, context.applicationContext) }.getOrDefault(webClips)
             clipsLoaded = true; clipsSourceOk = com.alyoushw.watchhub.data.MatchClips.healthy
             if (m.state == "pre" && m.startMs - System.currentTimeMillis() > 3600_000L) break
@@ -176,6 +179,7 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
         val tid = runCatching { TifoApi.find(m) }.getOrNull()
         if (tid == null) { tifoChecked = true; return@LaunchedEffect }
         while (true) {
+            com.alyoushw.watchhub.AppVisible.waitShown()
             tifo = runCatching { TifoApi.match(tid, m.state == "in") }.getOrNull() ?: tifo
             tifoChecked = true
             if (m.state == "post") break
@@ -185,6 +189,7 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
     // Channels and commentators: merged from two sources and refreshed every 15 minutes (the last good value stays on an error).
     LaunchedEffect(m.id) {
         while (true) {
+            com.alyoushw.watchhub.AppVisible.waitShown()
             chans = runCatching { MatchTv.channels(m) }.getOrDefault(chans)
             tifoChecked = true
             if (m.state == "post") break

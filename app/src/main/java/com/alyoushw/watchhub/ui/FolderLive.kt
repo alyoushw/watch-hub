@@ -308,9 +308,13 @@ fun warmFolderCache(api: XtreamApi, accounts: List<XtreamAccount>, scope: kotlin
     if (!folderWarming.compareAndSet(false, true)) return
     scope.launch {
         try {
-            val disk = withContext(Dispatchers.IO) { loadFolderDisk(cacheFile, key) }
-            val fresh = disk != null && System.currentTimeMillis() - disk.at < FOLDER_FRESH_MS
-            if (!fresh) loadFolderTree(api, accounts, cacheFile)
+            // Not at every start: the saved tree is kept up to 12 hours (opening «المباشر» refreshes it anyway), and the
+            // file's date is checked without reading the few MB. When it is rebuilt, it waits for the home page first.
+            val age = withContext(Dispatchers.IO) { cacheFile?.takeIf { it.exists() }?.let { System.currentTimeMillis() - it.lastModified() } }
+            if (age != null && age in 0 until 12 * 3600_000L) return@launch
+            kotlinx.coroutines.delay(30_000)
+            com.alyoushw.watchhub.AppVisible.waitShown()
+            loadFolderTree(api, accounts, cacheFile)
         } catch (_: Exception) { /* keep the old tree */ }
         finally { folderWarming.set(false) }
     }

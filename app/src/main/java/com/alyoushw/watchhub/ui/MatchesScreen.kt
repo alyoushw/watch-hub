@@ -158,6 +158,7 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit, initialSub: Int = 0, showStri
         val store = java.util.concurrent.ConcurrentHashMap<String, LiveMatch>()
         var round = 0
         while (true) {
+            com.alyoushw.watchhub.AppVisible.waitShown()
             // The leagues' boards and your clubs' own fixtures at the same time; the list shows as soon as the boards come.
             coroutineScope {
                 if (round % 5 == 0) launch {
@@ -343,6 +344,7 @@ private fun MatchRow(m: LiveMatch, favIds: Set<String>, onDetails: () -> Unit, o
         LaunchedEffect(m.id) {
             // Refreshed every 15 minutes; the last good value stays if a refresh fails.
             while (true) {
+                com.alyoushw.watchhub.AppVisible.waitShown()
                 val fresh = MatchTv.line(m)
                 if (fresh != null) line = fresh
                 kotlinx.coroutines.delay(15 * 60_000L)

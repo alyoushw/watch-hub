@@ -127,7 +127,16 @@ class CloudSync(
     // ---------- start-up and configuration ----------
 
     /** Called once when the app starts: hooks the local stores and connects if possible. */
-    fun start() {
+    @Volatile private var started = false
+
+    /** Ten minutes unused: the live link to the account closes; changes made meanwhile are kept and sent on [wake]. */
+    fun sleep() { runCatching { db?.disableNetwork() } }
+    fun wake() { runCatching { db?.enableNetwork() } }
+
+    /** Connects the account (once): when the app is first opened, or by the owner's report check. */
+    @Synchronized fun start() {
+        if (started) return
+        started = true
         history.onChange = { entry, key, removedAt, important -> pushHistory(entry, key, removedAt, important) }
         history.onHidden = { key, at -> pushHidden(mapOf(key to at)) }
         store.onWatchChanged = { item, key, removedAt -> pushWatch(item, key, removedAt) }
@@ -842,6 +851,7 @@ class CloudSync(
                 }
             }
             if (isAdmin) {
+                runCatching { AdminReportsWorker.schedule(context) }
                 // The owner is told inside the app when someone sends a problem report.
                 val startedAt = System.currentTimeMillis()
                 listeners += db?.collection("reports")?.whereEqualTo("done", false)?.addSnapshotListener { snap, e ->
