@@ -86,6 +86,7 @@ class AppContainer(context: Context) {
     val titleAlerts = com.alyoushw.watchhub.data.TitleAlerts(File(context.filesDir, "title_alerts.json")).also { alerts ->
         val app = context.applicationContext
         alerts.onChange = { com.alyoushw.watchhub.data.TitleAlertsWorker.sync(app, alerts.all().isNotEmpty()) }
+        cloud.alerts = alerts
         xtream.onListChanged = { account, kind, added ->
             alerts.onNewItems(account.id, account.label, kind, added).forEach { com.alyoushw.watchhub.data.TitleAlertsWorker.notify(app, it) }
         }

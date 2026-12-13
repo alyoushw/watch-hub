@@ -776,6 +776,9 @@ private fun TitleBell(info: DetailInfo, size: androidx.compose.ui.unit.Dp) {
     val ctx = LocalContext.current
     val type = info.type.path
     var on by remember(info.id) { mutableStateOf(container.titleAlerts.isOn(type, info.id)) }
+    // A bell switched on/off on another device (through the Google account) shows here too.
+    val changed by container.titleAlerts.changes.collectAsState()
+    LaunchedEffect(changed, info.id) { on = container.titleAlerts.isOn(type, info.id) }
     val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { }
     OutlinedIconButton(
         onClick = {

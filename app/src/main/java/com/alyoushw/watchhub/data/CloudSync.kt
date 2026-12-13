@@ -817,6 +817,8 @@ class CloudSync(
                 val q = if (since > 0) base.collection("history").whereGreaterThan("updatedAt", since - HIST_MARGIN_MS) else base.collection("history")
                 mergeHistory(q.get().await().documents, since)
                 mergeWatchlist(base.collection("watchlist").get().await().documents)
+                if (alerts != null) runCatching { mergeAlerts(base.collection("alerts").get().await().documents) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; Log.w(TAG, "alerts sync failed", it) }
                 mergeXtream(base.collection("meta").document("xtream").get().await())
                 mergeKora(base.collection("meta").document("kora").get().await())
                 mergeMatchPrefs(base.collection("meta").document("matches").get().await())
@@ -912,6 +914,10 @@ class CloudSync(
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
                 scope.launch { snap.documentChanges.forEach { applyWatchDoc(it.document) } }
                 _lastSync.value = System.currentTimeMillis()
+            }
+            listeners += base.collection("alerts").addSnapshotListener { snap, e ->
+                if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
+                scope.launch(Dispatchers.IO) { snap.documentChanges.forEach { runCatching { applyAlertDoc(it.document) } } }
             }
             listeners += base.collection("meta").document("xtream").addSnapshotListener { snap, e ->
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
@@ -1067,6 +1073,42 @@ class CloudSync(
             field = value
             value?.onDismiss = { key -> pushDismissed(setOf(key)) }
         }
+
+    /** Set once the «نبّهني» bells exist: switching a bell on/off follows the account on every device. */
+    var alerts: TitleAlerts? = null
+        set(value) {
+            field = value
+            value?.onPush = { key, alert, at -> pushAlert(key, alert, at) }
+        }
+
+    private fun pushAlert(key: String, alert: TitleAlerts.Alert?, at: Long) {
+        val ref = userDoc()?.collection("alerts")?.document(docId(key)) ?: return
+        val data = if (alert == null) mapOf("key" to key, "deleted" to true, "updatedAt" to at)
+        else mapOf("key" to key, "type" to alert.type, "id" to alert.tmdbId, "title" to alert.title, "updatedAt" to at, "deleted" to false,
+            "android" to json.encodeToString(TitleAlerts.Alert.serializer(), alert))
+        ref.set(data).addOnFailureListener { Log.w(TAG, "alert push failed", it) }
+    }
+
+    /** One bell document from the account; anything this device knows that the account lacks is sent back. */
+    private fun applyAlertDoc(doc: DocumentSnapshot) {
+        val a = alerts ?: return
+        val key = doc.getString("key") ?: return
+        val at = doc.getLong("updatedAt") ?: return
+        val remote = if (doc.getBoolean("deleted") == true) null
+        else doc.getString("android")?.let { raw -> runCatching { json.decodeFromString(TitleAlerts.Alert.serializer(), raw) }.getOrNull() } ?: return
+        if (!a.applyRemote(key, remote, at)) return
+        val (on, off) = a.snapshot()
+        on.firstOrNull { it.key == key }?.let { pushAlert(key, it, it.at) } ?: off[key]?.let { pushAlert(key, null, it) }
+    }
+
+    private fun mergeAlerts(remote: List<DocumentSnapshot>) {
+        val a = alerts ?: return
+        val seen = remote.mapNotNull { it.getString("key") }.toSet()
+        remote.forEach { applyAlertDoc(it) }
+        val (on, off) = a.snapshot()
+        on.filter { it.key !in seen }.forEach { pushAlert(it.key, it, it.at) }
+        off.filterKeys { it !in seen }.forEach { (key, at) -> pushAlert(key, null, at) }
+    }
 
     /** Set once the player's learned marks exist, so intro/credits sync across devices. */
     var marks: com.alyoushw.watchhub.player.SeriesMarks? = null

@@ -34,7 +34,7 @@ class TitleAlerts(private val file: File) {
     }
 
     @Serializable
-    private data class Saved(val version: Int = 1, val alerts: List<Alert> = emptyList())
+    private data class Saved(val version: Int = 1, val alerts: List<Alert> = emptyList(), val removed: Map<String, Long> = emptyMap())
 
     /** What to tell: the title, what changed, and where. */
     data class Notice(val alert: Alert, val text: String)
@@ -42,6 +42,12 @@ class TitleAlerts(private val file: File) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val lock = Any()
     @Volatile private var cache: Map<String, Alert>? = null
+    /** Bells turned off, and when (synced like «قائمتي» removals, so another device can't bring them back). */
+    @Volatile private var removed: Map<String, Long> = emptyMap()
+    /** Ticks on every change, so an open title page follows a bell switched on another device. */
+    val changes = kotlinx.coroutines.flow.MutableStateFlow(0)
+    /** Sends a bell (or its removal: null) to the Google account; set by CloudSync. */
+    @Volatile var onPush: ((key: String, alert: Alert?, at: Long) -> Unit)? = null
     /** Called after every change (the page's bell and the background check follow it). */
     @Volatile var onChange: (() -> Unit)? = null
 
@@ -53,10 +59,11 @@ class TitleAlerts(private val file: File) {
         cache?.let { return it }
         synchronized(lock) {
             cache?.let { return it }
-            val read = runCatching { json.decodeFromString(Saved.serializer(), file.readText()).alerts.associateBy { it.key } }.getOrNull()
+            val saved = runCatching { json.decodeFromString(Saved.serializer(), file.readText()) }.getOrNull()
                 // A cut-off or damaged file: the side copy of the last good save, if any.
-                ?: runCatching { json.decodeFromString(Saved.serializer(), File(file.parentFile, file.name + ".bak").readText()).alerts.associateBy { it.key } }.getOrNull()
-                ?: emptyMap()
+                ?: runCatching { json.decodeFromString(Saved.serializer(), File(file.parentFile, file.name + ".bak").readText()) }.getOrNull()
+            val read = saved?.alerts.orEmpty().associateBy { it.key }
+            removed = saved?.removed.orEmpty()
             cache = read
             return read
         }
@@ -68,25 +75,79 @@ class TitleAlerts(private val file: File) {
             runCatching {
                 file.parentFile?.mkdirs()
                 val tmp = File(file.parentFile, file.name + ".tmp")
-                tmp.writeText(json.encodeToString(Saved.serializer(), Saved(alerts = map.values.toList())))
+                tmp.writeText(json.encodeToString(Saved.serializer(), Saved(alerts = map.values.toList(), removed = removed)))
                 if (file.exists()) runCatching { file.copyTo(File(file.parentFile, file.name + ".bak"), overwrite = true) }
                 if (!tmp.renameTo(file)) { file.delete(); if (!tmp.renameTo(file)) tmp.delete() }
             }
         }
+        changes.value++
         runCatching { onChange?.invoke() }
     }
 
-    private fun update(block: (MutableMap<String, Alert>) -> Unit) {
+    /** Changes the bells; the ones whose versions or episodes grew are sent to the account (when [push]). */
+    private fun update(push: Boolean = true, block: (MutableMap<String, Alert>) -> Unit) {
+        val sent = ArrayList<Alert>()
         synchronized(lock) {
-            val m = load().toMutableMap()
+            val old = load()
+            val m = old.toMutableMap()
             block(m)
+            if (m == old) return
             save(m)
+            if (push) m.values.forEach { a -> if (old[a.key] != a) sent += a }
         }
+        sent.forEach { a -> runCatching { onPush?.invoke(a.key, a, a.at) } }
     }
 
     /** Turns the bell on, with the versions the page already found (so they are not «new»). */
-    fun turnOn(alert: Alert) = update { it[alert.key] = alert }
-    fun turnOff(type: String, tmdbId: Int) = update { it.remove("$type:$tmdbId") }
+    fun turnOn(alert: Alert) = update {
+        val a = alert.copy(at = maxOf(alert.at, System.currentTimeMillis()))
+        synchronized(lock) { removed = removed - a.key }
+        it[a.key] = a
+    }
+
+    fun turnOff(type: String, tmdbId: Int) {
+        val key = "$type:$tmdbId"
+        val at = System.currentTimeMillis()
+        update(push = false) { m ->
+            synchronized(lock) { removed = (removed + (key to at)).entries.sortedByDescending { it.value }.take(300).associate { it.toPair() } }
+            m.remove(key)
+        }
+        runCatching { onPush?.invoke(key, null, at) }
+    }
+
+    /** Everything to compare with the account on first sync: the bells on, and the ones turned off (with when). */
+    fun snapshot(): Pair<List<Alert>, Map<String, Long>> = synchronized(lock) { load().values.toList() to removed }
+
+    /**
+     * A bell from the account (another device). Switching on/off: the newest wins. Known versions and episodes are
+     * joined, so what one device already told about (or found at the start) is never «new» on the other.
+     * Returns true when this device has something the account lacks (send it back).
+     */
+    fun applyRemote(key: String, remote: Alert?, at: Long): Boolean {
+        var sendBack = false
+        update(push = false) { m ->
+            val local = m[key]
+            if (remote == null) {
+                if (local != null && local.at < at) {
+                    m.remove(key)
+                    synchronized(lock) { removed = removed + (key to at) }
+                } else if (local != null) sendBack = true
+                return@update
+            }
+            if (local == null) {
+                if ((removed[key] ?: 0L) >= at) { sendBack = true; return@update }
+                synchronized(lock) { removed = removed - key }
+                m[key] = remote.copy(at = at)
+                return@update
+            }
+            val eps = (local.episodes.keys + remote.episodes.keys).associateWith { (local.episodes[it] ?: emptySet()) + (remote.episodes[it] ?: emptySet()) }
+            val base = if (at >= local.at) remote.copy(at = at) else local
+            val merged = base.copy(known = local.known + remote.known, episodes = eps)
+            m[key] = merged
+            sendBack = merged.known != remote.known || merged.episodes != remote.episodes || local.at > at
+        }
+        return sendBack
+    }
 
     /** Adds versions found later (e.g. the page's search answered after the bell was turned on), without telling. */
     fun addKnown(type: String, tmdbId: Int, versions: Collection<String>, episodes: Map<String, Set<String>> = emptyMap()) = update { m ->
