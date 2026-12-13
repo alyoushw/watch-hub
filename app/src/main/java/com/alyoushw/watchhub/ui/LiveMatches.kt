@@ -1,5 +1,7 @@
 package com.alyoushw.watchhub.ui
 
+import kotlinx.coroutines.flow.first
+
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -134,6 +136,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
     // The channel(s) that really carry this match (Tifo / Kooora / Yallakora): the search goes by that channel's number, automatically.
     var carriers by remember { mutableStateOf<List<String>>(emptyList()) }
     var exact by remember { mutableStateOf<String?>(null) }
+    var carriersDone by remember { mutableStateOf(false) }
     LaunchedEffect(m.id) {
         val list = runCatching { com.alyoushw.watchhub.data.MatchTv.channels(m) }.getOrDefault(emptyList())
             .map { it.channel.trim() }.filter { it.isNotEmpty() && !it.startsWith("تطبيق") && !it.contains("app", true) && !it.contains("tv", true) || it.contains("beIN", true) }
@@ -141,6 +144,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
             .let { l -> l.filter { c -> l.none { o -> o !== c && matchKey(o).length > matchKey(c).length && matchKey(o).startsWith(matchKey(c)) } } }
         carriers = list
         if (list.isNotEmpty() && exact == null && query == keywords.firstOrNull().orEmpty()) exact = list.first()
+        carriersDone = true
     }
     var all by remember { mutableStateOf<List<Source>?>(null) }
     var openKey by remember { mutableStateOf<String?>(null) }
@@ -153,6 +157,8 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
         MatchPrefs.get(context, m.leagueSlug)?.let { openKey = it }
         val quick = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SportsSnapshot.load(context, accounts) }
         if (all == null && quick.isNotEmpty()) all = quick
+        // Wait for the carrier lookup (at most 12 s): the carrying channel opens from the saved live folders, which is instant.
+        kotlinx.coroutines.withTimeoutOrNull(12_000) { androidx.compose.runtime.snapshotFlow { carriersDone }.first { it } }
         val out = ArrayList<Source>()
         val done = HashSet<String>()
         for (acc in accounts) {

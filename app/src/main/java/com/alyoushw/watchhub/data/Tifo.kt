@@ -1,5 +1,6 @@
 package com.alyoushw.watchhub.data
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -74,7 +75,10 @@ object TifoApi {
     /** The Tifo match id of an ESPN match: same kick-off (±25 min) and the same teams (English or Arabic names). */
     suspend fun find(m: LiveMatch): Long? {
         val day = Instant.ofEpochMilli(m.startMs).atZone(uae).toLocalDate()
-        val rows = (listOf(day, day.minusDays(1)).mapNotNull { d -> get("day/" + d.format(DateTimeFormatter.BASIC_ISO_DATE) + ".json", 60_000L)?.optJSONArray("matches") })
+        val rows = kotlinx.coroutines.coroutineScope {
+            listOf(day, day.minusDays(1)).map { d -> async { get("day/" + d.format(DateTimeFormatter.BASIC_ISO_DATE) + ".json", 60_000L)?.optJSONArray("matches") } }
+                .mapNotNull { it.await() }
+        }
         val he = norm(m.homeEn); val ae = norm(m.awayEn)
         for (arr in rows) for (i in 0 until arr.length()) {
             val x = arr.optJSONObject(i) ?: continue

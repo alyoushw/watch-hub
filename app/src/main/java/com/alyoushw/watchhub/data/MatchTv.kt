@@ -1,6 +1,7 @@
 package com.alyoushw.watchhub.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -81,7 +82,7 @@ object MatchTv {
     private suspend fun fromServer(m: LiveMatch): Found {
         val zone = ZoneId.of("Asia/Riyadh")
         val d = Instant.ofEpochMilli(m.startMs).atZone(zone).toLocalDate()
-        val ds = listOf(d, d.minusDays(1), d.plusDays(1)).mapNotNull { day(it) }
+        val ds = kotlinx.coroutines.coroutineScope { listOf(d, d.minusDays(1), d.plusDays(1)).map { async { day(it) } }.mapNotNull { it.await() } }
         fun score(h: String, a: String) = (if (sameTeam(h, m.home)) 1 else 0) + (if (sameTeam(a, m.away)) 1 else 0)
         val y = ds.flatMap { it.rows }.filter { kotlin.math.abs(it.kickoff - m.startMs) <= 30 * 60_000L }
             .map { it to score(it.home, it.away) }.filter { it.second >= 1 }.maxByOrNull { it.second }?.first
@@ -95,6 +96,7 @@ object MatchTv {
         .replace(ReHd, "").replace(ReNotAr, "")
 
     private val memo = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<TChannel>>>()
+    private val side = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
     /** The last answer for a match, if any (shown at once while a fresh one is asked). */
     fun known(m: LiveMatch): List<TChannel> = memo["${m.leagueSlug}|${m.id}"]?.second.orEmpty()
@@ -107,9 +109,18 @@ object MatchTv {
     }
 
     private suspend fun fetchChannels(m: LiveMatch): List<TChannel> {
-        val tifoId = runCatching { TifoApi.find(m) }.getOrNull()
-        val fromTifo = tifoId?.let { runCatching { TifoApi.channels(it) }.getOrDefault(emptyList()) }.orEmpty().distinct()
-        val f = runCatching { fromServer(m) }.getOrDefault(Found(emptyList(), emptyList()))
+        // Tifo and our server at the same time (they used to wait for each other, and a sleeping server took up to 90 s).
+        val (fromTifo, f) = kotlinx.coroutines.coroutineScope {
+            val tifo = async {
+                val tifoId = runCatching { TifoApi.find(m) }.getOrNull()
+                tifoId?.let { runCatching { TifoApi.channels(it) }.getOrDefault(emptyList()) }.orEmpty().distinct()
+            }
+            // Its own scope: a server reply still on its way is not waited for here (it fills the day cache for next time).
+            val server = side.async { runCatching { fromServer(m) }.getOrDefault(Found(emptyList(), emptyList())) }
+            val t = tifo.await()
+            // With Tifo's answer in hand, the server gets a few more seconds, not its full wait.
+            t to (if (t.isEmpty()) server.await() else kotlinx.coroutines.withTimeoutOrNull(6_000) { server.await() } ?: Found(emptyList(), emptyList()))
+        }
         val out = ArrayList<TChannel>(fromTifo)
         fun add(c: TChannel) {
             val i = out.indexOfFirst { chanKey(it.channel) == chanKey(c.channel) && (it.commentator == c.commentator || it.commentator.isBlank() || c.commentator.isBlank()) }

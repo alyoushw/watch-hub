@@ -565,12 +565,13 @@ class XtreamApi(private val settings: SettingsStore) {
         year: String?,
         account: XtreamAccount = active,
     ): List<XtreamItem> {
-        val index = matchIndex(kind, account)
         val wanted = titles.map { normalizeTitle(it) }.filter { it.length >= 2 }.toSet()
         val id = tmdbId.toString()
         // Exact name; else the Arabic part of bilingual names; else the name without «مسلسل», «الموسم …».
         val arabic = titles.map(::arabicTitle).filter { it.length >= 3 }.toSet()
         val core = (wanted + arabic).map(::coreTitle).filter { it.length >= 3 }.toSet()
+        // TVs: the saved finder (names cleaned once) instead of cleaning every name of the list again.
+        val index = (if (lowRam) finderIndex(kind, account, id, wanted, arabic, core) else null) ?: matchIndex(kind, account)
         // Series: every version together (Arabic shows often come as one entry per season: «بطن وظهر», «بطن وظهر 3»).
         val loose = if (kind == XtreamKind.SERIES)
             (wanted.flatMap { index.byName[it].orEmpty() } + arabic.flatMap { index.byArabic[it].orEmpty() } + core.flatMap { index.byCore[it].orEmpty() })
@@ -627,6 +628,10 @@ class XtreamApi(private val settings: SettingsStore) {
                     .groupBy({ it.first }, { it.second }),
             )
         }
+        // TVs keep only two indexes in memory: the finder is saved so the next lookups need no rebuilding.
+        if (lowRam) diskFile(key)?.let { lf -> finderFile(key)?.let { ff ->
+            if (!XtreamFinder.fresh(ff, lf)) refreshScope.launch { writeFinder(ff, list) }
+        } }
         matchLock.withLock {
             matchIndexes.remove(key)
             matchIndexes[key] = index
@@ -634,6 +639,31 @@ class XtreamApi(private val settings: SettingsStore) {
             while (matchIndexes.size > cap) matchIndexes.remove(matchIndexes.keys.first())
         }
         return index
+    }
+
+    private fun finderFile(key: String): java.io.File? = diskDir?.let { java.io.File(it, "f-" + Integer.toHexString(key.hashCode()) + ".txt.gz") }
+
+    private fun writeFinder(file: java.io.File, list: List<XtreamItem>) = XtreamFinder.write(file, list,
+        { json.encodeToString(XtreamItem.serializer(), it) }, { XtreamFinder.keysOf(it, ::normalizeTitle, ::arabicTitle, ::coreTitle) })
+
+    /** Only the items that can match, from the saved finder, as a small index; null when there is no fresh finder. */
+    private suspend fun finderIndex(kind: XtreamKind, account: XtreamAccount, id: String, wanted: Set<String>, arabic: Set<String>, core: Set<String>): MatchIndex? {
+        val key = "${account.host}|${account.username}|$kind"
+        matchLock.withLock { matchIndexes[key]?.let { return it } }
+        val ff = finderFile(key) ?: return null
+        if (!XtreamFinder.fresh(ff, diskFile(key))) return null
+        val wantedWords = (wanted + arabic + core).map(::titleWords).filter { it.isNotEmpty() }
+        val rows = withContext(Dispatchers.IO) {
+            XtreamFinder.scan(ff, id, wanted, arabic, core, wantedWords, ::titleWords) { line ->
+                runCatching { json.decodeFromString(XtreamItem.serializer(), line) }.getOrNull()
+            }
+        } ?: return null
+        return MatchIndex(
+            rows.filter { it.second.tmdb.isNotBlank() }.groupBy({ it.second.tmdb }, { it.first }),
+            rows.groupBy({ it.second.name }, { it.first }),
+            rows.filter { it.second.arabic.length >= 3 }.groupBy({ it.second.arabic }, { it.first }),
+            rows.flatMap { r -> r.second.cores.map { it to r.first } }.groupBy({ it.first }, { it.second }),
+        )
     }
 
     /**
