@@ -18,6 +18,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,6 +68,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -794,7 +796,9 @@ private val foundListSerializer = kotlinx.serialization.builtins.ListSerializer(
 /** What each title page found in my accounts, while the app runs: scrolling away and back (or reopening) needs no new search. */
 private object FoundNow {
     val map = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<XtreamWatchChoice>>>()
-    val live = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.flow.MutableStateFlow<Pair<Boolean, List<XtreamWatchChoice>>>>()
+    /** busy: still searching; unsure: an account could not be checked (its server or the internet failed). */
+    data class State(val busy: Boolean, val list: List<XtreamWatchChoice>, val unsure: Boolean = false)
+    val live = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.flow.MutableStateFlow<State>>()
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     init { com.alyoushw.watchhub.data.MemoryTrim.register { map.clear() } }
 }
@@ -821,10 +825,14 @@ fun XtreamWatchButton(
     var searching by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(now0 == null) }
     var matches by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(now0.orEmpty()) }
     var chooseVersion by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(false) }
+    // An account that could not be checked is not «not there»: the page says so and offers to try again.
+    var unsure by remember(isSeries, tmdbId, titles, year, usable) { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
     // What was found last time is shown at once (kept on the phone), then checked again quietly.
     val memo = remember { context.getSharedPreferences("xtream_found", android.content.Context.MODE_PRIVATE) }
     val memoKey = "${if (isSeries) "s" else "m"}:$tmdbId:${usable.joinToString(",") { it.id }}"
-    LaunchedEffect(isSeries, tmdbId, titles, year, usable) {
+    LaunchedEffect(isSeries, tmdbId, titles, year, usable, retry) {
+        if (retry > 0) { FoundNow.map.remove(memoKey); memo.edit().remove("$memoKey@at").apply(); unsure = false; searching = true }
         // Found a moment ago (this page, scrolled away and back): nothing to search.
         if (FoundNow.map[memoKey]?.let { System.currentTimeMillis() - it.first < FOUND_FRESH_MS } == true) { searching = false; return@LaunchedEffect }
         // Searched on this device in the last hours: shown at once and not searched again.
@@ -841,11 +849,12 @@ fun XtreamWatchButton(
         if (!saved.isNullOrEmpty()) { matches = saved; searching = false }
         // The search itself runs apart from the page: scrolling it out of sight no longer stops it and starts it over.
         val flow = FoundNow.live.getOrPut(memoKey) {
-            kotlinx.coroutines.flow.MutableStateFlow(true to saved.orEmpty()).also { f ->
+            kotlinx.coroutines.flow.MutableStateFlow(FoundNow.State(true, saved.orEmpty())).also { f ->
                 FoundNow.scope.launch {
                     val kind = if (isSeries) XtreamKind.SERIES else XtreamKind.MOVIE
                     // Each account shows its result as soon as it has it (a slow account no longer holds up the others).
                     val parts = arrayOfNulls<List<XtreamWatchChoice>>(usable.size)
+                    val failed = BooleanArray(usable.size)
                     try {
                         coroutineScope {
                             usable.forEachIndexed { i, acc ->
@@ -856,29 +865,34 @@ fun XtreamWatchButton(
                                             container.xtream.categoryNames(kind, acc)
                                         } catch (_: XtreamException) { emptyMap() } else emptyMap()
                                         found.map { XtreamWatchChoice(acc, it, categories[it.categoryId]) }
-                                    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                                    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { failed[i] = true; emptyList() }
                                     // While checking, the kept result stays on screen until every account has answered.
-                                    if (parts.all { it != null } || saved.isNullOrEmpty()) f.value = true to parts.filterNotNull().flatten()
+                                    if (parts.all { it != null } || saved.isNullOrEmpty()) f.value = FoundNow.State(true, parts.filterNotNull().flatten())
                                 }
                             }
                         }
                         val all = parts.filterNotNull().flatten()
-                        FoundNow.map[memoKey] = System.currentTimeMillis() to all
-                        runCatching {
-                            memo.edit().putString(memoKey, kotlinx.serialization.json.Json.encodeToString(foundListSerializer,
-                                all.map { FoundMemo(it.account.id, it.item, it.category) })).putLong("$memoKey@at", System.currentTimeMillis()).apply()
+                        val doubt = failed.any { it }
+                        // Kept only when every account really answered: a failed check is never saved as «not there».
+                        if (!doubt) {
+                            FoundNow.map[memoKey] = System.currentTimeMillis() to all
+                            runCatching {
+                                memo.edit().putString(memoKey, kotlinx.serialization.json.Json.encodeToString(foundListSerializer,
+                                    all.map { FoundMemo(it.account.id, it.item, it.category) })).putLong("$memoKey@at", System.currentTimeMillis()).apply()
+                            }
                         }
-                        f.value = false to all
+                        f.value = FoundNow.State(false, all.ifEmpty { if (doubt) saved.orEmpty() else all }, doubt)
                     } finally {
-                        if (f.value.first) f.value = false to (parts.filterNotNull().flatten().ifEmpty { saved.orEmpty() })
+                        if (f.value.busy) f.value = FoundNow.State(false, parts.filterNotNull().flatten().ifEmpty { saved.orEmpty() }, true)
                         FoundNow.live.remove(memoKey)
                     }
                 }
             }
         }
-        flow.collect { (busy, list) ->
-            if (list.isNotEmpty() || !busy) matches = list
-            searching = busy && matches.isEmpty()
+        flow.collect { st ->
+            if (st.list.isNotEmpty() || !st.busy) matches = st.list
+            searching = st.busy && matches.isEmpty()
+            unsure = !st.busy && st.unsure
         }
     }
 
@@ -964,6 +978,11 @@ fun XtreamWatchButton(
             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(8.dp))
             Text(if (usable.size > 1) "نبحث في حساباتك…" else "نبحث في حسابك…")
+        }
+        matches.isEmpty() && unsure -> OutlinedButton(onClick = { retry++ }, modifier = Modifier.height(44.dp).focusFrame()) {
+            Icon(Icons.Filled.Refresh, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("تعذّر التحقق من حساباتك · أعد المحاولة")
         }
         matches.isEmpty() -> Button(onClick = {}, enabled = false, colors = colors, modifier = Modifier.height(44.dp)) {
             Text(if (usable.size > 1) "مو موجود في حساباتك" else "مو موجود في حسابك")

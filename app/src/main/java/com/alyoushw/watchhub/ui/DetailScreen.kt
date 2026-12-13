@@ -379,7 +379,8 @@ class DetailViewModel(
                     val ar = async { container.api.details(type, id) }
                     val en = async { runCatching { container.api.englishDetails(type, id) }.getOrNull() }
                     val alt = async { try { container.api.alternativeTitles(type, id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { emptyList() } }
-                    var info = DetailInfo.from(type, ar.await(), en.await(), container.settings.region.value)
+                    // The English details only fill in gaps: a slow answer no longer holds the page.
+                    var info = DetailInfo.from(type, ar.await(), kotlinx.coroutines.withTimeoutOrNull(3000) { en.await() }, container.settings.region.value)
                     info = info.copy(altTitles = kotlinx.coroutines.withTimeoutOrNull(4000) { alt.await() }.orEmpty())
                     // A title only in Korean / Japanese / Chinese: show its Arabic form first (the original stays under it).
                     if (com.alyoushw.watchhub.data.ArabicTranslator.isForeignScript(info.title) && info.searchTitle.isNotBlank() && info.searchTitle != info.title) {
