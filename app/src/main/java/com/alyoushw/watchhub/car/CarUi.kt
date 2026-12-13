@@ -1086,17 +1086,19 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
         s.message.value?.let {
             Text(it, color = TextMain, fontSize = 18.sp, modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp)).background(Color(0xCC000000)).padding(18.dp))
         }
+        // The car's own buttons (search, menu) sit over the top corner: the top buttons go below them, as on the pages.
+        val carTop = with(LocalDensity.current) { (s.visible.value?.top ?: 0).toDp() }
         // Back is always there, small and see-through while the controls are hidden.
-        if (!controls) Box(Modifier.align(Alignment.TopStart).padding(14.dp).alpha(0.55f)) {
+        // On the left corner: the car's own buttons are on the right one.
+        if (!controls) Box(Modifier.align(androidx.compose.ui.AbsoluteAlignment.TopLeft).padding(start = 14.dp, end = 14.dp, top = 14.dp + carTop).alpha(0.55f)) {
             RoundButton(Icons.Filled.ArrowBack, gold, size = 44, mirror = true) { s.back() }
         }
         if (controls) {
             fun touch() { touched = System.currentTimeMillis() }
             Box(Modifier.fillMaxSize().background(Color(0x66000000)))
             // Top: close, title.
-            Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                RoundButton(Icons.Filled.ArrowBack, gold, size = 50, mirror = true) { s.back() }
-                Spacer(Modifier.width(12.dp))
+            Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(start = 14.dp, end = 14.dp, bottom = 14.dp, top = 14.dp + carTop),
+                verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(item?.entry?.title.orEmpty(), color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     item?.entry?.subtitle?.let { Text(it, color = TextDim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -1106,6 +1108,9 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
                 if (audio.size > 1) { RoundButton(PlayerIcons.Audio, gold, size = 50) { touch(); s.panel.value = C.TRACK_TYPE_AUDIO }; Spacer(Modifier.width(10.dp)) }
                 if (text.isNotEmpty()) { RoundButton(PlayerIcons.Subtitles, gold, size = 50) { touch(); s.panel.value = C.TRACK_TYPE_TEXT }; Spacer(Modifier.width(10.dp)) }
                 RoundButton(PlayerIcons.Aspect, gold, size = 50, filled = s.fit.value != VideoFit()) { touch(); s.fitPanel.value = true }
+                // Back on the left end, where nothing of the car's covers it.
+                Spacer(Modifier.width(10.dp))
+                RoundButton(Icons.Filled.ArrowBack, gold, size = 50, mirror = true) { s.back() }
             }
             // Middle: previous, back 10, play / pause, forward 10, next.
             Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically) {
