@@ -10,6 +10,7 @@ import java.io.File
  * One line per item: tmdb \t name \t arabic \t cores (joined by \u0001) \t the item as JSON.
  */
 internal object XtreamFinder {
+    const val VERSION = 1
     private const val SEP = '\u0001'
 
     private fun clean(s: String) = s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').replace(SEP, ' ')

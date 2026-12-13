@@ -483,7 +483,11 @@ class XtreamApi(private val settings: SettingsStore) {
                     refreshScope.launch {
                         try {
                             val fresh = gated { items(kind, null, account) }
-                            if (fresh.isNotEmpty()) { cacheLock.withLock { putCache(key, fresh) }; writeDisk(key, fresh) }
+                            if (fresh == saved.first) {
+                                // The account's list did not change: the saved list and its finder stay as they are (only marked checked).
+                                val now = System.currentTimeMillis()
+                                diskFile(key)?.setLastModified(now); finderFile(key)?.takeIf { it.exists() }?.setLastModified(now)
+                            } else if (fresh.isNotEmpty()) { cacheLock.withLock { putCache(key, fresh) }; writeDisk(key, fresh) }
                         } catch (_: Exception) { /* keep the saved copy */ } finally { refreshing.remove(key) }
                     }
                 }
@@ -639,7 +643,8 @@ class XtreamApi(private val settings: SettingsStore) {
         return index
     }
 
-    private fun finderFile(key: String): java.io.File? = diskDir?.let { java.io.File(it, "f-" + Integer.toHexString(key.hashCode()) + ".txt.gz") }
+    /** The finder's layout version is in its name: a later layout makes new files and never misreads old ones. */
+    private fun finderFile(key: String): java.io.File? = diskDir?.let { java.io.File(it, "f${XtreamFinder.VERSION}-" + Integer.toHexString(key.hashCode()) + ".txt.gz") }
 
     private fun writeFinder(file: java.io.File, list: List<XtreamItem>) = XtreamFinder.write(file, list,
         { json.encodeToString(XtreamItem.serializer(), it) }, { XtreamFinder.keysOf(it, ::normalizeTitle, ::arabicTitle, ::coreTitle) })
@@ -677,7 +682,7 @@ class XtreamApi(private val settings: SettingsStore) {
             XtreamFinder.scan(ff, id, wanted, arabic, core, wantedWords, ::titleWords) { line ->
                 runCatching { json.decodeFromString(XtreamItem.serializer(), line) }.getOrNull()
             }
-        } ?: return null
+        } ?: run { ff.delete(); return null } // damaged (e.g. cut off): removed, so it is made again
         return MatchIndex(
             rows.filter { it.second.tmdb.isNotBlank() }.groupBy({ it.second.tmdb }, { it.first }),
             rows.groupBy({ it.second.name }, { it.first }),
