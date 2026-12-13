@@ -243,11 +243,44 @@ private fun loadFolderDisk(file: java.io.File?, key: String): FolderCache? {
             if (b.size > 2 && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte()) java.util.zip.GZIPInputStream(b.inputStream()).use { it.readBytes() }.decodeToString() else b.decodeToString()
         })
         if (disk.key != key || disk.sections.isEmpty()) return null
-        FolderCache(disk.key, disk.at, disk.sections, rebuildAll(disk.sections)).also { folderCache = it }
+        FolderCache(disk.key, disk.at, disk.sections, rebuildAll(disk.sections)).also {
+            folderCache = it
+            // Saved before the sports part existed: make it now, so the next restart reads only that.
+            if (sportsFile(file)?.exists() != true) writeSportsDisk(file, it)
+        }
     }.getOrNull()
 }
 
+/** The sports part of the tree on its own (a small file): what a match's «اختر المصدر» needs, read fast after a restart. */
+private class SportsCache(val key: String, val all: Map<String, ChannelNode>)
+@Volatile private var sportsCache: SportsCache? = null
+private fun sportsFile(file: java.io.File?) = file?.let { java.io.File(it.parentFile, it.name.removeSuffix(".json") + "_sports.json.gz") }
+
+private fun writeSportsDisk(file: java.io.File?, cache: FolderCache) {
+    val f = sportsFile(file) ?: return
+    val sports = cache.sections.filter { it.label == "رياضة" }
+    if (sports.isEmpty()) return
+    runCatching {
+        val tmp = java.io.File(f.parentFile, f.name + ".tmp")
+        java.util.zip.GZIPOutputStream(tmp.outputStream().buffered(64 * 1024)).use { it.write(folderJson.encodeToString(FolderDisk.serializer(), FolderDisk(cache.key, cache.at, sports)).encodeToByteArray()) }
+        if (!tmp.renameTo(f)) tmp.delete()
+    }
+    sportsCache = SportsCache(cache.key, rebuildAll(sports))
+}
+
+private fun loadSportsDisk(file: java.io.File?, key: String): Map<String, ChannelNode>? {
+    if (key.isBlank()) return null
+    sportsCache?.takeIf { it.key == key }?.let { return it.all }
+    val f = sportsFile(file)?.takeIf { it.exists() } ?: return null
+    return runCatching {
+        val disk = folderJson.decodeFromString(FolderDisk.serializer(), java.util.zip.GZIPInputStream(f.inputStream().buffered(64 * 1024)).use { it.readBytes() }.decodeToString())
+        if (disk.key != key || disk.sections.isEmpty()) return null
+        rebuildAll(disk.sections).also { sportsCache = SportsCache(key, it) }
+    }.getOrElse { f.delete(); null }
+}
+
 private fun writeFolderDisk(file: java.io.File?, cache: FolderCache) {
+    writeSportsDisk(file, cache)
     if (file == null) return
     runCatching {
         val tmp = java.io.File(file.parentFile, file.name + ".tmp")
@@ -268,6 +301,7 @@ internal fun prewarmLiveFolders(api: XtreamApi, accounts: List<XtreamAccount>, c
     if (key.isBlank() || folderCache?.key == key || folderPrewarm?.isActive == true) return
     folderPrewarm = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).async {
         try {
+            if (loadSportsDisk(cacheFile, key) != null) return@async
             if (loadFolderDisk(cacheFile, key) == null) loadFolderTree(api, accounts, cacheFile)
         } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
         Unit
@@ -711,16 +745,23 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
 
     LaunchedEffect(carrier, accounts) {
         val key = accountsKey(accounts)
-        // Being read ahead already: wait for it instead of reading the same file a second time.
-        if (folderCache?.key != key) try { folderPrewarm?.await() } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
-        val tree = folderCache?.takeIf { it.key == key }?.all
-            ?: withContext(Dispatchers.IO) { loadFolderDisk(container.liveFolderCache, key) }?.all
-            ?: runCatching { loadFolderTree(container.xtream, accounts, container.liveFolderCache)?.second }.getOrNull()
         val num = numberOf(stripFeedPrefix(deSuper(carrier)))
         val brand = canonicalBrand(carrier)
-        val same = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == brand }.orEmpty()
-        node = (same.filter { it.key.startsWith("رياضة\u0001") }.ifEmpty { same })
-            .maxByOrNull { n -> n.qualities.sumOf { it.hits.size } }
+        fun pick(tree: Map<String, ChannelNode>?): ChannelNode? {
+            val same = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == brand }.orEmpty()
+            return (same.filter { it.key.startsWith("رياضة\u0001") }.ifEmpty { same }).maxByOrNull { n -> n.qualities.sumOf { it.hits.size } }
+        }
+        // After the app was closed: the small saved sports part opens at once (the whole tree took ~6 s on a TV).
+        val quick = folderCache?.takeIf { it.key == key }?.all ?: withContext(Dispatchers.IO) { loadSportsDisk(container.liveFolderCache, key) }
+        node = pick(quick)
+        if (node == null) {
+            // Being read ahead already: wait for it instead of reading the same file a second time.
+            if (folderCache?.key != key) try { folderPrewarm?.await() } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
+            val tree = folderCache?.takeIf { it.key == key }?.all
+                ?: withContext(Dispatchers.IO) { loadFolderDisk(container.liveFolderCache, key) }?.all
+                ?: runCatching { loadFolderTree(container.xtream, accounts, container.liveFolderCache)?.second }.getOrNull()
+            node = pick(tree)
+        }
         loaded = true
     }
 
