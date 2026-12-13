@@ -150,6 +150,11 @@ enum class CarTab(val label: String) { HOME("الرئيسية"), CHANNELS("ال�
 sealed interface CarPage
 class CarSeriesPage(val account: XtreamAccount, val seriesId: String, val name: String, val cover: String?) : CarPage
 object CarPlayerPage : CarPage
+/** All the films or all the series of my subscriptions, by category; the chosen account and category stay when coming back. */
+class CarBrowsePage(val kind: XtreamKind) : CarPage {
+    val accountId = mutableStateOf<String?>(null)
+    val categoryId = mutableStateOf<String?>(null)
+}
 
 /** Everything the car's screen shows, kept while the car app runs (the drawing comes and goes with the screen). */
 @OptIn(UnstableApi::class)
@@ -434,6 +439,8 @@ private object CarIcons {
     val Shrink = icon("Shrink", "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z")
     val YouTube = icon("YouTube", "M21.58 7.19c-.23-.86-.91-1.54-1.77-1.77C18.25 5 12 5 12 5s-6.25 0-7.81.42c-.86.23-1.54.91-1.77 1.77C2 8.75 2 12 2 12s0 3.25.42 4.81c.23.86.91 1.54 1.77 1.77C5.75 19 12 19 12 19s6.25 0 7.81-.42c.86-.23 1.54-.91 1.77-1.77C22 15.25 22 12 22 12s0-3.25-.42-4.81zM10 15V9l5.2 3L10 15z")
     val Minus = icon("Minus", "M19 13H5v-2h14v2z")
+    val Movie = icon("Movie", "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z")
+    val Series = icon("Series", "M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12zM9 8v6l5.5-3L9 8z")
     val History = icon("History", "M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z")
     val Subscriptions = icon("Subscriptions", "M20 8H4V6h16v2zm-2-6H6v2h12V2zm4 10v8c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2v-8c0-1.1.9-2 2-2h16c1.1 0 2 .9 2 2zm-6 4-6-3.27v6.53L16 16z")
     val Library = icon("Library", "M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z")
@@ -477,6 +484,7 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         when (top) {
                             is CarSeriesPage -> SeriesPage(s, top, gold)
+                            is CarBrowsePage -> ChannelsPage(s, gold, top.kind, top)
                             else -> when (s.tab.value) {
                                 CarTab.HOME -> HomePage(s, gold)
                                 CarTab.CHANNELS -> ChannelsPage(s, gold)
@@ -620,9 +628,19 @@ private fun HomePage(s: CarUiState, gold: Color) {
     val live = remember(hist) { hist.filter { it.isLive }.take(30) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    if (cont.isEmpty() && series.isEmpty() && live.isEmpty()) return Centered("ما فيه شي من اشتراكاتك للحين.\nشغّل مسلسل أو قناة من التطبيق في الجوال، أو دوّر عليه من «بحث».")
     Box(Modifier.fillMaxSize()) {
         LazyColumn(state = list, contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp, end = 60.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // All the films and all the series of my subscriptions.
+            item {
+                Row(Modifier.padding(start = 16.dp, end = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    BrowseCard("الأفلام", CarIcons.Movie, gold, Modifier.weight(1f)) { s.open(CarBrowsePage(XtreamKind.MOVIE)) }
+                    BrowseCard("المسلسلات", CarIcons.Series, gold, Modifier.weight(1f)) { s.open(CarBrowsePage(XtreamKind.SERIES)) }
+                }
+            }
+            if (cont.isEmpty() && series.isEmpty() && live.isEmpty()) item {
+                Text("ما فيه شي تكمّله من اشتراكاتك للحين.\nاختر فيلم أو مسلسل من فوق، أو دوّر عليه من «بحث».", color = TextDim, fontSize = 16.sp,
+                    textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 30.dp))
+            }
             if (cont.isNotEmpty()) item {
                 Shelf("كمّل المشاهدة", gold, cont) { e ->
                     Column(Modifier.width(210.dp).clickable { s.playEntry(e) }) {
@@ -664,6 +682,21 @@ private fun HomePage(s: CarUiState, gold: Color) {
     }
 }
 
+/** A big button on the home page: an icon and a name, in the app's colours. */
+@Composable
+private fun BrowseCard(label: String, icon: ImageVector, gold: Color, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.height(64.dp).clip(RoundedCornerShape(16.dp)).background(CardBg).border(1.dp, Line, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick).padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = gold, modifier = Modifier.size(28.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(label, color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Icon(Icons.Filled.KeyboardArrowLeft, null, tint = TextDim, modifier = Modifier.size(24.dp))
+    }
+}
+
 /** The density in use, for scrolling by dp outside composition. */
 private object LocalDensityValue { var value = 1f }
 
@@ -693,27 +726,37 @@ private fun <T> Shelf(title: String, gold: Color, items: List<T>, card: @Composa
 // ---------------------------------------------------------------------------------------------
 
 @Composable
-private fun ChannelsPage(s: CarUiState, gold: Color) {
+private fun ChannelsPage(s: CarUiState, gold: Color, kind: XtreamKind = XtreamKind.LIVE, page: CarBrowsePage? = null) {
     val accounts = remember { s.accounts() }
     if (accounts.isEmpty()) return Centered("أضف حساب IPTV من التطبيق في الجوال")
-    var account by remember { mutableStateOf(accounts.first()) }
+    var account by remember { mutableStateOf(accounts.firstOrNull { it.id == page?.accountId?.value } ?: accounts.first()) }
     var cats by remember(account) { mutableStateOf<List<XtreamCategory>?>(null) }
     var all by remember(account) { mutableStateOf<List<XtreamItem>?>(null) }
     var cat by remember(account) { mutableStateOf<XtreamCategory?>(null) }
     var error by remember(account) { mutableStateOf<String?>(null) }
     LaunchedEffect(account) {
+        page?.accountId?.value = account.id
         try {
-            cats = s.container.xtream.categories(XtreamKind.LIVE, account)
-            all = s.container.xtream.all(XtreamKind.LIVE, account)
-            if (cat == null) cat = cats?.firstOrNull()
+            cats = s.container.xtream.categories(kind, account)
+            all = s.container.xtream.all(kind, account)
+            if (cat == null) cat = cats?.firstOrNull { it.id == page?.categoryId?.value } ?: cats?.firstOrNull()
         } catch (c: CancellationException) { throw c } catch (e: Exception) { error = e.message ?: "تعذّر التحميل" }
     }
+    LaunchedEffect(cat) { cat?.let { page?.categoryId?.value = it.id } }
     Row(Modifier.fillMaxSize()) {
         // Categories down the side.
         val catList = rememberLazyListState()
         val scope = rememberCoroutineScope()
         Box(Modifier.width(220.dp).fillMaxHeight().background(Color(0xFF12100E))) {
             LazyColumn(state = catList, contentPadding = PaddingValues(top = 8.dp, bottom = 70.dp, start = 8.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Films / series: back to the home page, and the page's name.
+                if (page != null) item {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RoundButton(Icons.Filled.ArrowBack, gold, size = 40, mirror = true) { s.back() }
+                        Spacer(Modifier.width(10.dp))
+                        Text(kind.label, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
                 if (accounts.size > 1) item {
                     Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         accounts.forEach { a ->
@@ -741,10 +784,31 @@ private fun ChannelsPage(s: CarUiState, gold: Color) {
             when {
                 error != null -> Centered(error.orEmpty())
                 channels == null -> Loading(gold)
-                channels.isEmpty() -> Centered("ما فيه قنوات هنا")
-                else -> LogoGrid(channels, gold) { i -> s.play(channels.map { CarItem(s.container.xtream.playUrls(it, account), WatchEntry.live(it, account)) }, i) }
+                channels.isEmpty() -> Centered(when (kind) { XtreamKind.MOVIE -> "ما فيه أفلام هنا"; XtreamKind.SERIES -> "ما فيه مسلسلات هنا"; else -> "ما فيه قنوات هنا" })
+                kind == XtreamKind.LIVE -> LogoGrid(channels, gold) { i -> s.play(channels.map { CarItem(s.container.xtream.playUrls(it, account), WatchEntry.live(it, account)) }, i) }
+                // A film plays on its own; a series opens its seasons and episodes.
+                else -> PosterGrid(channels, gold) { i -> s.openHit(CarHit(channels[i], account)) }
             }
         }
+    }
+}
+
+/** Film and series posters (tall), with arrows to move down the page. */
+@Composable
+private fun PosterGrid(items: List<XtreamItem>, gold: Color, onPick: (Int) -> Unit) {
+    val grid = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
+    Box(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(GridCells.Adaptive(112.dp), state = grid, contentPadding = PaddingValues(start = 12.dp, end = 64.dp, top = 12.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            itemsIndexed(items) { i, it ->
+                Column(Modifier.clickable { onPick(i) }) {
+                    Poster(it.image, Modifier.fillMaxWidth().aspectRatio(2f / 3f), fallback = Icons.Filled.PlayArrow)
+                    Text(it.name, color = TextMain, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+        PageArrows(gold, up = { scope.launch { grid.animateScrollBy(-300f * LocalDensityValue.value) } }, down = { scope.launch { grid.animateScrollBy(300f * LocalDensityValue.value) } })
     }
 }
 
