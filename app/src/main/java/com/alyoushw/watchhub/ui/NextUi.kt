@@ -78,6 +78,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1117,9 +1118,9 @@ private fun CatalogScreen(type: MediaType, nav: NavHostController) {
 @Composable
 private fun MultiFilterSheet(title: String, options: List<String>, chosen: Set<Int>, onChange: (Set<Int>) -> Unit, onClose: () -> Unit) {
     var now by remember { mutableStateOf(chosen) }
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = { onChange(now); onClose() }, containerColor = Color(0xFF1D1A17),
-        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val first = remember { androidx.compose.ui.focus.FocusRequester() }
+    val firstIndex = remember { chosen.minOrNull() ?: 0 }
+    FilterPanel(onClose = { onChange(now); onClose() }, focus = first) {
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             androidx.compose.foundation.layout.FlowRow(
                 Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
@@ -1129,7 +1130,7 @@ private fun MultiFilterSheet(title: String, options: List<String>, chosen: Set<I
                     val on = i in now
                     val shape = RoundedCornerShape(18.dp)
                     Text(if (on) "✓ $o" else o, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, color = if (on) Gold else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.focusFrame(shape).clip(shape).background(Color(0xFF221F1B))
+                        modifier = (if (i == firstIndex) Modifier.focusRequester(first) else Modifier).focusFrame(shape).clip(shape).background(Color(0xFF221F1B))
                             .border(1.dp, if (on) Gold else Color(0xFF2C2823), shape).clickable { now = if (on) now - i else now + i }
                             .padding(horizontal = 14.dp, vertical = 8.dp))
                 }
@@ -1140,7 +1141,31 @@ private fun MultiFilterSheet(title: String, options: List<String>, chosen: Set<I
                     modifier = Modifier.focusFrame(shape).clip(shape).background(Gold).clickable { onChange(now); onClose() }.padding(horizontal = 28.dp, vertical = 9.dp))
                 if (now.isNotEmpty()) Text("مسح", fontSize = 14.sp, modifier = Modifier.focusFrame(shape).clip(shape).clickable { now = emptySet() }.padding(horizontal = 18.dp, vertical = 9.dp))
             }
+    }
+}
+
+/**
+ * A filter's options in a fixed panel at the bottom of the screen. Not a ModalBottomSheet: on a TV the remote moving to the
+ * next line of chips scrolls the list, and the sheet took what was left of that scroll as a drag down — it slid off the screen.
+ * This panel can't be dragged; the dim area around it closes it on a tap (pointerInput, so it never takes the remote's focus),
+ * Back closes it, and the remote starts on [focus] (the chosen option).
+ */
+@Composable
+private fun FilterPanel(onClose: () -> Unit, focus: androidx.compose.ui.focus.FocusRequester, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onClose, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f))
+            .pointerInput(Unit) { androidx.compose.foundation.gestures.detectTapGestures { onClose() } },
+            contentAlignment = Alignment.BottomCenter) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(Color(0xFF1D1A17))
+                .pointerInput(Unit) { androidx.compose.foundation.gestures.detectTapGestures { } }
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Bottom + androidx.compose.foundation.layout.WindowInsetsSides.Horizontal))
+                .padding(horizontal = 16.dp).padding(top = 18.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
         }
+    }
+    LaunchedEffect(Unit) {
+        // The dialog's window needs a frame before anything in it can take focus.
+        repeat(5) { androidx.compose.runtime.withFrameNanos { }; if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect }
     }
 }
 
@@ -1907,9 +1932,9 @@ private fun AnimeEpisodesBanner(items: List<com.alyoushw.watchhub.data.AnimeifyU
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun FilterSheet(title: String, options: List<String>, selected: Int, onPick: (Int) -> Unit, onClose: () -> Unit) {
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onClose, containerColor = Color(0xFF1D1A17),
-        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val chosen = remember { androidx.compose.ui.focus.FocusRequester() }
+    val focusAt = selected.coerceIn(0, (options.size - 1).coerceAtLeast(0))
+    FilterPanel(onClose = onClose, focus = chosen) {
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             androidx.compose.foundation.layout.FlowRow(
                 Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
@@ -1919,12 +1944,11 @@ private fun FilterSheet(title: String, options: List<String>, selected: Int, onP
                     val on = i == selected
                     val shape = RoundedCornerShape(18.dp)
                     Text(o, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, color = if (on) Gold else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.focusFrame(shape).clip(shape).background(Color(0xFF221F1B))
+                        modifier = (if (i == focusAt) Modifier.focusRequester(chosen) else Modifier).focusFrame(shape).clip(shape).background(Color(0xFF221F1B))
                             .border(1.dp, if (on) Gold else Color(0xFF2C2823), shape).clickable { onPick(i); onClose() }
                             .padding(horizontal = 14.dp, vertical = 8.dp))
                 }
             }
-        }
     }
 }
 
