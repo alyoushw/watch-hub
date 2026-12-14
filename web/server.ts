@@ -263,17 +263,21 @@ function sourceStatus(name: string, ok: boolean, count: number, error?: string) 
   if (!ok) storeNote(`source ${name} unavailable (${error ?? "no data"}); stored items kept`);
 }
 let storeReady: Promise<void> | null = null;
+/** True once the saved clips are read back: nothing is saved before that (a save then would overwrite them with a few). */
+let storeLoaded = false;
 let remoteTimer: number | undefined;
 function ensureStore(): Promise<void> {
   return storeReady ??= (async () => {
     const f = await loadFile(clipStore);
     const r = await loadRemote(clipStore);
     storeNote(`store loaded: ${f} from file, ${r} from firestore (${remoteEnabled ? "on" : "off"}); ${clipStore.size} total`);
+    storeLoaded = true;
     const off = await loadDoc("clipSwitches").catch(() => null) as string[] | null;
     for (const n of off ?? (Deno.env.get("CLIPS_DISABLED") ?? "").split(",").filter(Boolean)) setEnabled(n, false);
   })();
 }
 function saveStore() {
+  if (!storeLoaded) { storeNote("save skipped: the saved clips are not read back yet"); return; }
   prune(clipStore);
   saveFile(clipStore);
   if (remoteEnabled && remoteTimer === undefined) remoteTimer = setTimeout(() => { remoteTimer = undefined; saveRemote(clipStore); }, 20_000);
@@ -597,6 +601,8 @@ function refreshClips(): Promise<void> {
 }
 
 async function refreshBody(timed: <T>(name: string, p: () => Promise<T>) => Promise<T>): Promise<void> {
+  // The saved clips first: a refresh merged into an empty store and saved would overwrite them.
+  await ensureStore();
   try {
     const get = (p: string) => sfetch("korascore", "https://korascore.net/videos/" + p, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 90 s)", "accept-language": "ar" } }).then((r) => r.ok ? r.text() : "").catch(() => "");
     // Fixtures first: what is on now decides how often each list is read (data is limited on the free plan).
@@ -681,7 +687,7 @@ async function clipsDiag(): Promise<Response> {
   const byKind: Record<string, number> = {};
   for (const c of clipStore.values()) byKind[c.kind + (c.source ? "/" + c.source : "")] = (byKind[c.kind + (c.source ? "/" + c.source : "")] ?? 0) + 1;
   const refresh = { running: !!clipsBusy, runningFor: clipsBusy ? Math.round((Date.now() - refreshSince) / 1000) : 0, lastDone: clipsCache?.at ?? 0, recent: refreshLog.slice(0, 8) };
-  return new Response(JSON.stringify({ version: "clips-2", stored: clipStore.size, byKind, refresh, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, stats: allStats().map((x) => ({ name: x.name, status: x.status, requests: x.requests, lastOk: x.lastOk, lastError: x.lastError, probed: x.probed, probeOk: x.probeOk })), log: storeLog.slice(0, 60) }, null, 1), {
+  return new Response(JSON.stringify({ version: "clips-3", stored: clipStore.size, byKind, refresh, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, stats: allStats().map((x) => ({ name: x.name, status: x.status, requests: x.requests, lastOk: x.lastOk, lastError: x.lastError, probed: x.probed, probeOk: x.probeOk })), log: storeLog.slice(0, 60) }, null, 1), {
     headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" },
   });
 }
