@@ -173,6 +173,11 @@ class AnimeifyApi(
     suspend fun resolve(ref: AnimeEpisodeRef): String {
         val server = servers(ref).firstOrNull { it.key == ref.server }
             ?: throw AnimeifyException("السيرفر المختار غير متاح لهذه الحلقة؛ اختر سيرفراً آخر من صفحة الأنمي")
+        return resolveServer(server)
+    }
+
+    /** One server already read from [servers]: its playable HTTPS link. */
+    suspend fun resolveServer(server: AnimeifyServer): String {
         val value = server.value
         val url = when {
             value.toHttpUrlOrNull()?.encodedPath?.endsWith(".mp4", true) == true -> value

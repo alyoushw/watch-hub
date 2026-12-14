@@ -295,16 +295,27 @@ class CarUiState(
 
     val query = mutableStateOf("")
     val hits = mutableStateOf<List<CarHit>?>(emptyList())
+    /** Animeify's anime and anime films for the same search. */
+    val animeHits = mutableStateOf<List<com.alyoushw.watchhub.data.AnimeifyTitle>>(emptyList())
     private var searchJob: Job? = null
+    private var animeSearchJob: Job? = null
 
     fun search(text: String) {
         query.value = text
         tab.value = CarTab.SEARCH
         stack.clear()
         searchJob?.cancel()
+        animeSearchJob?.cancel()
+        animeHits.value = emptyList()
         if (text.isBlank()) { hits.value = emptyList(); return }
         addRecent("home", text.trim(), recentHome)
         hits.value = null
+        animeSearchJob = scope.launch {
+            val t = text.trim()
+            val series = try { container.animeify.search(t, false) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyList() }
+            val films = try { container.animeify.search(t, true) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyList() }
+            animeHits.value = (series + films).distinctBy { it.id }.take(30)
+        }
         searchJob = scope.launch {
             val q = XtreamApi.normalizeTitle(text)
             hits.value = try {
@@ -359,6 +370,7 @@ class CarUiState(
                 override fun onIsPlayingChanged(isPlaying: Boolean) { playing.value = isPlaying; if (!isPlaying) save() }
                 override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksVersion.intValue++ }
                 override fun onPlayerError(error: PlaybackException) {
+                    if (nextAnimeServer()) return
                     val urls = current()?.urls.orEmpty()
                     if (urlIndex + 1 < urls.size) { urlIndex++; start(resume = false) } else message.value = "تعذّر التشغيل، جرّب بعد شوي"
                 }
@@ -389,12 +401,14 @@ class CarUiState(
         if (!force && i == index.intValue) return
         if (!force) save()
         index.intValue = i; urlIndex = 0; message.value = null; position.longValue = 0; duration.longValue = 0
+        if (force) animeFor = null
         fit.value = VideoFit.decode(fitKey()?.let { k -> runCatching { fitPrefs.getString(k, null) }.getOrNull() })
         start(resume = true)
     }
 
     private fun start(resume: Boolean) {
         val item = current() ?: return
+        if (item.entry.animeRef != null) { startAnime(item, resume); return }
         val url = item.urls.getOrNull(urlIndex) ?: run { message.value = "ما فيه رابط لهذا"; return }
         val e = item.entry
         val saved = container.history.get(e.key)
@@ -403,6 +417,63 @@ class CarUiState(
         p.setMediaItem(MediaItem.fromUri(url), from)
         p.prepare()
         p.playWhenReady = true
+    }
+
+    // --- Animeify: the episode's link is fetched when it starts (links expire), trying its servers in turn ---
+    private var animeJob: Job? = null
+    private var animeServers: List<com.alyoushw.watchhub.data.AnimeifyServer>? = null
+    private var animeFor: String? = null
+    private var animeIndex = 0
+    private var animeAt = 0L
+
+    private fun startAnime(item: CarItem, resume: Boolean) {
+        val e = item.entry
+        val ref = e.animeRef ?: return
+        val saved = container.history.get(e.key)
+        val from = when {
+            !resume -> animeAt
+            saved != null && !saved.finished && saved.positionMs > 10_000 -> saved.positionMs
+            else -> 0L
+        }
+        if (animeFor != e.key) { animeFor = e.key; animeServers = null; animeIndex = 0 }
+        animeJob?.cancel()
+        // Downloaded on the phone: played from there.
+        container.downloads.localUrl(e.key)?.let { local ->
+            val p = player(); p.setMediaItem(MediaItem.fromUri(local), from); p.prepare(); p.playWhenReady = true
+            return
+        }
+        player().stop()
+        buffering.value = true
+        message.value = null
+        animeJob = scope.launch {
+            try {
+                val list = animeServers ?: animeServerOrder(container.animeify.servers(ref.copy(server = ""))).also { animeServers = it }
+                while (animeIndex < list.size) {
+                    val url = try { container.animeify.resolveServer(list[animeIndex]) }
+                        catch (c: CancellationException) { throw c } catch (_: Exception) { null }
+                    if (current()?.entry?.key != e.key) return@launch
+                    if (url != null) {
+                        val p = player(); p.setMediaItem(MediaItem.fromUri(url), from); p.prepare(); p.playWhenReady = true
+                        return@launch
+                    }
+                    animeIndex++
+                }
+                buffering.value = false
+                message.value = if (list.isEmpty()) "ما فيه سيرفرات لهذي الحلقة للحين" else "ما اشتغل أي سيرفر لهذي الحلقة، جرّب بعد شوي"
+            } catch (c: CancellationException) { throw c } catch (_: Exception) {
+                if (current()?.entry?.key == e.key) { buffering.value = false; message.value = "تعذّر جلب الحلقة، تأكد من النت" }
+            }
+        }
+    }
+
+    /** The anime server playing failed: the next one, from the same spot. */
+    private fun nextAnimeServer(): Boolean {
+        val list = animeServers ?: return false
+        if (current()?.entry?.animeRef == null || animeIndex >= list.lastIndex) return false
+        animeIndex++
+        animeAt = player?.currentPosition?.coerceAtLeast(0) ?: 0L
+        start(resume = false)
+        return true
     }
 
     fun toggle() { player?.let { if (it.playbackState == Player.STATE_ENDED || it.playbackState == Player.STATE_IDLE) start(false) else it.playWhenReady = !it.playWhenReady } }
@@ -423,6 +494,7 @@ class CarUiState(
     fun stopPlayer() {
         save()
         ticker?.cancel()
+        animeJob?.cancel()
         panel.value = null
         fitPanel.value = false
         player?.stop()
@@ -450,6 +522,18 @@ class CarUiState(
 
     /** Plays a history entry: a series as a queue from that episode (the next one if it was finished). */
     fun playEntry(e: WatchEntry) {
+        // An anime episode: its anime's episodes as a queue, from that one (the next one if it was finished).
+        e.animeRef?.let { ref ->
+            scope.launch {
+                val t = com.alyoushw.watchhub.data.AnimeifyTitle(ref.animeId, ref.malId.takeIf { it > 0 }, e.title, ref.type, ref.season, "", e.image)
+                val q = try { container.animeify.episodes(ref.animeId).map { CarItem(emptyList(), animeEntry(t, it)) } }
+                    catch (c: CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                val at = q.indexOfFirst { it.entry.key == e.key }
+                if (at < 0) play(listOf(CarItem(emptyList(), e)), 0)
+                else play(q, if (e.finished && at < q.lastIndex) at + 1 else at)
+            }
+            return
+        }
         val account = container.settings.xtreamAccount(e.accountId)
         val seriesId = e.seriesId
         if (e.kind == WatchEntry.EPISODE && seriesId != null && account != null) {
@@ -500,6 +584,7 @@ private object CarIcons {
     val Subscriptions = icon("Subscriptions", "M20 8H4V6h16v2zm-2-6H6v2h12V2zm4 10v8c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2v-8c0-1.1.9-2 2-2h16c1.1 0 2 .9 2 2zm-6 4-6-3.27v6.53L16 16z")
     val Library = icon("Library", "M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z")
     val Remote = icon("Remote", "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 4 3 3H9l3-3zm-6 6 3-3v6l-3-3zm6 6-3-3h6l-3 3zm6-6-3 3V9l3 3z")
+    val Anime = icon("Anime", "M15 2c-2.71 0-5.05 1.54-6.22 3.78-1.28.67-2.34 1.72-3 3C3.54 9.95 2 12.29 2 15c0 3.87 3.13 7 7 7 2.71 0 5.05-1.54 6.22-3.78 1.28-.67 2.34-1.72 3-3C20.46 14.05 22 11.71 22 9c0-3.87-3.13-7-7-7zM9 20c-2.76 0-5-2.24-5-5 0-1.12.37-2.16 1-3 0 3.87 3.13 7 7 7-.84.63-1.88 1-3 1zm3-3c-2.76 0-5-2.24-5-5 0-1.12.37-2.16 1-3 0 3.86 3.13 6.99 7 7-.84.63-1.88 1-3 1zm4.7-3.3c-.53.19-1.1.3-1.7.3-2.76 0-5-2.24-5-5 0-.6.11-1.17.3-1.7.53-.19 1.1-.3 1.7-.3 2.76 0 5 2.24 5 5 0 .6-.11 1.17-.3 1.7zM19 12c0-3.86-3.13-6.99-7-7 .84-.63 1.88-1 3-1 2.76 0 5 2.24 5 5 0 1.12-.37 2.16-1 3z")
     val Ok = icon("Ok", "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-13c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5z")
 }
 
@@ -541,6 +626,8 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                         when (top) {
                             is CarSeriesPage -> SeriesPage(s, top, gold)
                             is CarBrowsePage -> ChannelsPage(s, gold, top.kind, top)
+                            is CarAnimePage -> AnimePage(s, top, gold)
+                            is CarAnimeTitlePage -> AnimeTitlePage(s, top, gold)
                             else -> when (s.tab.value) {
                                 CarTab.HOME -> HomePage(s, gold)
                                 CarTab.CHANNELS -> ChannelsPage(s, gold)
@@ -713,7 +800,7 @@ private fun HomePage(s: CarUiState, gold: Color) {
     val entries by s.container.history.entries.collectAsState()
     val ids = remember(entries) { s.accounts().map { it.id }.toSet() }
     val now = remember(entries) { System.currentTimeMillis() }
-    val cont = remember(entries) { continueNow(s.container.history.continueList(), ids, now) }
+    val cont = remember(entries) { continueNow(s.container.history.continueList(), ids, now, anime = true) }
     val hist = remember(entries) { iptvHistory(entries, ids) }
     val series = remember(hist) { hist.filter { it.kind == WatchEntry.EPISODE && it.seriesId != null }.take(30) }
     val live = remember(hist) { hist.filter { it.isLive }.take(30) }
@@ -727,6 +814,7 @@ private fun HomePage(s: CarUiState, gold: Color) {
                 Row(Modifier.padding(start = 16.dp, end = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     BrowseCard("الأفلام", CarIcons.Movie, gold, Modifier.weight(1f)) { s.open(CarBrowsePage(XtreamKind.MOVIE)) }
                     BrowseCard("المسلسلات", CarIcons.Series, gold, Modifier.weight(1f)) { s.open(CarBrowsePage(XtreamKind.SERIES)) }
+                    BrowseCard("الأنمي", CarIcons.Anime, gold, Modifier.weight(1f)) { s.open(CarAnimePage()) }
                 }
             }
             if (cont.isEmpty() && series.isEmpty() && live.isEmpty()) item {
@@ -1004,6 +1092,163 @@ private fun SeriesPage(s: CarUiState, page: CarSeriesPage, gold: Color) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Anime (Animeify, as in the phone app)
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun AnimePage(s: CarUiState, page: CarAnimePage, gold: Color) {
+    val tab = page.tab.intValue
+    val api = s.container.animeify
+    /** The anime, each with a line under it (the new episode's number on «آخر الحلقات»). */
+    var items by remember(tab) { mutableStateOf<List<Pair<com.alyoushw.watchhub.data.AnimeifyTitle, String?>>?>(null) }
+    var error by remember(tab) { mutableStateOf<String?>(null) }
+    val paging = remember(tab) { object { var next = 0; var more = false; var busy = false } }
+    suspend fun load() {
+        if (paging.busy) return
+        paging.busy = true
+        try {
+            when (tab) {
+                0 -> { val pg = api.latestEpisodes(paging.next); items = items.orEmpty() + pg.items.map { it.title to "الحلقة ${it.episode.number}" }; paging.next = pg.nextFrom; paging.more = pg.hasMore }
+                1 -> { val pg = api.currentSeason(paging.next); items = (items.orEmpty() + pg.items.map { it to null }).distinctBy { it.first.id }; paging.next = pg.nextFrom; paging.more = pg.hasMore }
+                2 -> { items = api.mostWatched(false).map { it to null }; paging.more = false }
+                else -> { items = api.mostWatched(true).map { it to null }; paging.more = false }
+            }
+        } catch (c: CancellationException) { throw c } catch (e: Exception) {
+            paging.more = false
+            if (items == null) error = e.message ?: "تعذّر التحميل، تأكد من النت"
+        } finally { paging.busy = false }
+    }
+    val grid = rememberLazyGridState()
+    LaunchedEffect(tab) {
+        load()
+        // A short first page (this season keeps only what is airing): a little more, so the page is not empty.
+        var n = 0
+        while (paging.more && (items?.size ?: 0) < 18 && n++ < 3) load()
+        // Near the end of the list: the next page.
+        androidx.compose.runtime.snapshotFlow { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last ->
+            if (paging.more && last >= (items?.size ?: 0) - 6) load()
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            RoundButton(Icons.Filled.ArrowBack, gold, size = 44, mirror = true) { s.back() }
+            Spacer(Modifier.width(10.dp))
+            Text("الأنمي", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.width(14.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(AnimeTabs) { i, name ->
+                    val on = i == tab
+                    Text(name, color = if (on) Color(0xFF1C1206) else TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) gold else CardBg).clickable { page.tab.intValue = i }
+                            .padding(horizontal = 16.dp, vertical = 9.dp))
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            val list = items
+            val scope = rememberCoroutineScope()
+            when {
+                error != null -> Centered(error.orEmpty())
+                list == null -> Loading(gold)
+                list.isEmpty() -> Centered("ما فيه شي هنا للحين")
+                else -> {
+                    LazyVerticalGrid(GridCells.Adaptive(112.dp), Modifier.carDrag(s) { scope.launch { grid.animateScrollBy(it) } }, state = grid,
+                        contentPadding = PaddingValues(start = 38.dp, end = 64.dp, top = 10.dp, bottom = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        itemsIndexed(list) { _, (t, line) ->
+                            Column(Modifier.clickable { s.open(CarAnimeTitlePage(t)) }) {
+                                Poster(t.poster, Modifier.fillMaxWidth().aspectRatio(2f / 3f), fallback = CarIcons.Anime)
+                                Text(t.carName(), color = TextMain, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                                if (line != null) Text(line, color = gold, fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                    GridTrack(grid, gold)
+                }
+            }
+        }
+    }
+}
+
+/** One anime: its seasons and films (Animeify's related works) and the chosen one's episodes. */
+@Composable
+private fun AnimeTitlePage(s: CarUiState, page: CarAnimeTitlePage, gold: Color) {
+    val api = s.container.animeify
+    var related by remember(page) { mutableStateOf(listOf(page.title)) }
+    var chosen by remember(page) { mutableStateOf(page.title) }
+    var eps by remember(page, chosen) { mutableStateOf<List<com.alyoushw.watchhub.data.AnimeifyEpisode>?>(null) }
+    var error by remember(page, chosen) { mutableStateOf<String?>(null) }
+    LaunchedEffect(page) {
+        try { related = api.related(page.title).filter { it.type == "SERIES" || it.type == "MOVIE" }.ifEmpty { listOf(page.title) } }
+        catch (c: CancellationException) { throw c } catch (_: Exception) { }
+    }
+    LaunchedEffect(page, chosen) {
+        try { eps = api.episodes(chosen.id) }
+        catch (c: CancellationException) { throw c } catch (e: Exception) { error = e.message ?: "تعذّر التحميل، تأكد من النت" }
+    }
+    val entries by s.container.history.entries.collectAsState()
+    Row(Modifier.fillMaxSize()) {
+        Column(Modifier.width(200.dp).fillMaxHeight().padding(12.dp)) {
+            RoundButton(Icons.Filled.ArrowBack, gold, size = 44, mirror = true) { s.back() }
+            Spacer(Modifier.height(10.dp))
+            Poster(chosen.poster ?: page.title.poster, Modifier.fillMaxWidth().aspectRatio(2f / 3f), fallback = CarIcons.Anime)
+        }
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            Text(chosen.carName(), color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 6.dp, top = 14.dp, end = 12.dp))
+            if (related.size > 1) LazyRow(contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(related) { t ->
+                    val on = t.id == chosen.id
+                    Text(if (t.type == "MOVIE") "فيلم: " + t.carName() else "الموسم ${t.season}", color = if (on) Color(0xFF1C1206) else TextMain,
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 260.dp).clip(RoundedCornerShape(50)).background(if (on) gold else CardBg).clickable { chosen = t }
+                            .padding(horizontal = 16.dp, vertical = 9.dp))
+                }
+            }
+            val list = eps
+            when {
+                error != null -> Centered(error.orEmpty())
+                list == null -> Loading(gold)
+                list.isEmpty() -> Centered("ما فيه حلقات للحين")
+                else -> Box(Modifier.weight(1f)) {
+                    val t = chosen
+                    // Open on the last episode I watched of this one.
+                    val lastSeen = remember(list, t) {
+                        list.mapNotNull { ep -> s.container.history.get(animeEntry(t, ep).key)?.let { ep to it } }.maxByOrNull { it.second.updatedAt }?.first
+                    }
+                    val state = rememberLazyListState(initialFirstVisibleItemIndex = lastSeen?.let { list.indexOf(it) }?.coerceAtLeast(0) ?: 0)
+                    val scope = rememberCoroutineScope()
+                    LazyColumn(Modifier.carDrag(s) { scope.launch { state.animateScrollBy(it) } }, state = state,
+                        contentPadding = PaddingValues(start = 34.dp, end = 64.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(list) { i, ep ->
+                            val key = remember(t, ep) { animeEntry(t, ep).key }
+                            val seen = remember(entries, key) { s.container.history.get(key) }
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CardBg)
+                                .border(1.dp, if (ep == lastSeen) gold.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(12.dp))
+                                .clickable { s.play(list.map { CarItem(emptyList(), animeEntry(t, it)) }, i) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(40.dp).clip(CircleShape).background(if (seen?.finished == true) gold.copy(alpha = 0.2f) else Color(0xFF26231F)), contentAlignment = Alignment.Center) {
+                                    if (seen?.finished == true) Icon(Icons.Filled.Check, null, tint = gold, modifier = Modifier.size(22.dp))
+                                    else Text(ep.number, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                    Text(if (t.type == "MOVIE") "الفيلم" else "الحلقة ${ep.number}", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                    val sub = listOfNotNull(ep.extra.takeIf { it.isNotBlank() },
+                                        seen?.takeIf { !it.finished && it.positionMs > 0 }?.let { "وقفت عند ${(it.progress * 100).toInt()}٪" }).joinToString(" · ")
+                                    if (sub.isNotBlank()) Text(sub, color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Icon(Icons.Filled.PlayArrow, null, tint = gold, modifier = Modifier.size(28.dp))
+                            }
+                        }
+                    }
+                    ListTrack(state, gold)
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Search
 // ---------------------------------------------------------------------------------------------
 
@@ -1022,11 +1267,12 @@ private fun SearchPage(s: CarUiState, gold: Color) {
         // The last searches: one tap searches again (no typing while driving).
         RecentChips(s.recentHome.value, gold) { s.search(it) }
         val hits = s.hits.value
+        val anime = s.animeHits.value
         Box(Modifier.weight(1f)) {
             when {
                 hits == null -> Loading(gold)
-                hits.isEmpty() && s.query.value.isNotBlank() -> Centered("ما لقيت «${s.query.value}» في اشتراكاتك")
-                hits.isEmpty() -> Centered("النتائج تطلع هنا")
+                hits.isEmpty() && anime.isEmpty() && s.query.value.isNotBlank() -> Centered("ما لقيت «${s.query.value}» في اشتراكاتك")
+                hits.isEmpty() && anime.isEmpty() -> Centered("النتائج تطلع هنا")
                 else -> {
                     val grid = rememberLazyGridState()
                     val scope = rememberCoroutineScope()
@@ -1039,6 +1285,14 @@ private fun SearchPage(s: CarUiState, gold: Color) {
                                     fallback = if (live) CarIcons.Live else Icons.Filled.PlayArrow)
                                 Text(h.item.name, color = TextMain, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
                                 Text(when (h.item.kind) { XtreamKind.SERIES -> "مسلسل"; XtreamKind.MOVIE -> "فيلم"; XtreamKind.LIVE -> "قناة" }, color = gold, fontSize = 12.sp)
+                            }
+                        }
+                        // Animeify's anime after my subscriptions' results.
+                        itemsIndexed(anime) { _, t ->
+                            Column(Modifier.clickable { s.open(CarAnimeTitlePage(t)) }) {
+                                Poster(t.poster, Modifier.fillMaxWidth().aspectRatio(2f / 3f), fallback = CarIcons.Anime)
+                                Text(t.carName(), color = TextMain, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                                Text(if (t.type == "MOVIE") "فيلم أنمي" else "أنمي", color = gold, fontSize = 12.sp)
                             }
                         }
                     }

@@ -196,11 +196,13 @@ internal fun iptvHistory(entries: List<WatchEntry>, accountIds: Set<String>): Li
  * «كمّل المشاهدة» like the app's row (one card a show, what I removed stays out), only what the car can play from my
  * accounts, and only what I am still watching: touched in the last [days] days.
  */
-internal fun continueNow(list: List<WatchEntry>, accountIds: Set<String>, now: Long, days: Int = 30): List<WatchEntry> =
+internal fun continueNow(list: List<WatchEntry>, accountIds: Set<String>, now: Long, days: Int = 30, anime: Boolean = false): List<WatchEntry> =
     list.filter {
-        it.accountId in accountIds && it.sourceRef == null && it.animeRef == null && it.fourURef == null &&
-            (it.kind == WatchEntry.EPISODE || (it.kind == WatchEntry.MOVIE && !it.finished)) &&
-            now - it.updatedAt < days * 86_400_000L
+        val iptv = it.accountId in accountIds && it.sourceRef == null && it.animeRef == null && it.fourURef == null &&
+            (it.kind == WatchEntry.EPISODE || (it.kind == WatchEntry.MOVIE && !it.finished))
+        // Anime from Animeify (the car's own page plays it), where the page asks for it.
+        val fromAnime = anime && it.kind == WatchEntry.ANIME && it.animeRef != null && !(it.animeRef?.type == "MOVIE" && it.finished)
+        (iptv || fromAnime) && now - it.updatedAt < days * 86_400_000L
     }.take(20)
 
 /** Series and films I stopped in (channels have their own page). */
