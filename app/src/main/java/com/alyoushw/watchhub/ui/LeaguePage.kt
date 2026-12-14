@@ -284,7 +284,7 @@ private fun TablePane(standings: JSONObject?, teams: Map<Int, LTeam>, marks: Set
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TeamLogo(t.logo, t.nameAr, 24.dp)
                             Text(t.nameAr, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = if (marked || row.live != null) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f, fill = false))
-                            row.live?.let { m -> Text((if (m.state == "post") "انتهت " else "● ") + "${m.homeScore}-${m.awayScore}", fontSize = 11.sp, color = liveColor, fontWeight = FontWeight.Bold, maxLines = 1) }
+                            row.live?.let { m -> Text((if (m.state == "post") "انتهت " else "● ") + "${m.homeScore} - ${m.awayScore}", fontSize = 11.sp, color = liveColor, fontWeight = FontWeight.Bold, maxLines = 1) }
                             if (marked && row.live == null) Text("● المباراة", fontSize = 10.sp, color = markColor)
                         }
                         val gdv = row.gf - row.ga

@@ -132,8 +132,10 @@ export function playerPos(title: string, player: string): number {
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     if (/[\u0600-\u06FF]/.test(w)) {
-      const sk = skeleton(ar(w).replace(/^(لل|ل|ب|و)/, ""));
-      if (sk.length >= 3 && keys.some((k) => k.sk.length >= 3 && (sk === k.sk || (sk.length >= 4 && k.sk.length >= 4 && (sk.startsWith(k.sk) || k.sk.startsWith(sk)))))) return i;
+      // The word as written and without a joined «و/ل/ب» in front: «بوتر» is Potter, «لويس» is Lewis (stripping alone lost them).
+      const a = ar(w); const forms = new Set([skeleton(a), skeleton(a.replace(/^(لل|ل|ب|و)/, ""))]);
+      const same = (sk: string) => sk.length >= 3 && keys.some((k) => k.sk.length >= 3 && (sk === k.sk || (sk.length >= 4 && k.sk.length >= 4 && (sk.startsWith(k.sk) || k.sk.startsWith(sk)))));
+      if ([...forms].some(same)) return i;
     } else {
       const e = en(w);
       if (e.length >= 4 && keys.some((k) => k.en === e)) return i;
@@ -173,7 +175,33 @@ export function goalsFrom(keyEvents: any[], f: Fixture): Goal[] {
  * post time); the minute it gives; the score it gives; and only for a post that carries its own time and names no other
  * scorer, the goal just before it was posted. Null when none of that holds (it is never guessed).
  */
-export function goalFor(title: string, at: number | null, goals: Goal[], used: Set<number> = new Set()): Goal | null {
+/**
+ * «هدف النصر الأول» / «الهدف الثاني للهلال» / «ثالث أهداف الاتحاد»: which club's how-manyth goal a title names, or null.
+ * The club must be named right by the ordinal, so «الشوط الأول» or a club only named elsewhere never counts.
+ */
+export function ordinalGoal(title: string, f: Fixture): { side: Side; nth: number } | null {
+  const a = " " + foldAr(ar(title)).replace(/[^\u0621-\u064A\s]/g, " ").replace(/\s+/g, " ") + " ";
+  const w = ["اول", "ثاني", "ثالث", "رابع", "خامس", "سادس", "سابع"];
+  const o = "(اول|ثاني|ثالث|رابع|خامس|سادس|سابع)";
+  const pats = [
+    new RegExp(` هدف (\\S+(?: \\S+)?) ال${o}(?:ه)? `),          // هدف النصر الأول
+    new RegExp(` الهدف ال${o}(?:ه)? (?:ل|لل)(\\S+(?: \\S+)?) `),  // الهدف الثاني للهلال
+    new RegExp(` (?:ال)?${o} اهداف (\\S+(?: \\S+)?) `),           // ثالث أهداف الاتحاد
+  ];
+  for (const [i, re] of pats.entries()) {
+    const m = re.exec(a); if (!m) continue;
+    const [club, ord] = i === 0 ? [m[1], m[2]] : [m[2], m[1]];
+    const words = club.split(" ");
+    for (const n of [club, words[0]]) {
+      const h = mention("ال" + n.replace(/^ال/, ""), f.home) >= 0 || mention(n, f.home) >= 0;
+      const aw = mention("ال" + n.replace(/^ال/, ""), f.away) >= 0 || mention(n, f.away) >= 0;
+      if (h !== aw) return { side: h ? "home" : "away", nth: w.indexOf(ord) + 1 };
+    }
+  }
+  return null;
+}
+
+export function goalFor(title: string, at: number | null, goals: Goal[], used: Set<number> = new Set(), f?: Fixture): Goal | null {
   if (!goals.length) return null;
   const free = goals.filter((g) => !used.has(g.idx));
   const minute = titleMinute(title);
@@ -198,6 +226,7 @@ export function goalFor(title: string, at: number | null, goals: Goal[], used: S
   // A title that names a scorer of this match who is not among the free goals is about a goal already tied.
   if (goals.some((g) => g.player && namesPlayer(title, g.player))) return null;
   if (minute != null) { const m = free.filter((g) => Math.abs(g.min - minute) <= 1); if (m.length === 1) return m[0]; }
+  if (f) { const o = ordinalGoal(title, f); if (o) return free.find((g) => g.side === o.side && g.nth === o.nth) ?? null; }
   const s = byScore(free); if (s.length === 1) return s[0];
   if (at != null) {
     const near = free.filter((g) => at >= g.approxAt - 5 * 60_000 && at <= g.approxAt + 30 * 60_000);

@@ -283,7 +283,7 @@ private fun TodayTab(month: List<LiveMatch>) {
                             Box(Modifier.fillMaxWidth().height(118.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                     TeamLogo(m.homeLogo, m.home, 44.dp)
-                                    Text("${m.homeScore}-${m.awayScore}", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text("${m.homeScore} - ${m.awayScore}", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                                     TeamLogo(m.awayLogo, m.away, 44.dp)
                                 }
                                 Box(Modifier.align(Alignment.BottomStart).padding(8.dp).size(30.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {

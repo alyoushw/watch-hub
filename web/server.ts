@@ -193,14 +193,14 @@ function parseKooora(lines: string[], date: string): KoRow[] {
 async function koooraAll(): Promise<Record<string, KoRow[]>> {
   if (koCache && Date.now() - koCache.at < 15 * 60_000) return koCache.byDate;
   try {
-    const home = await (await fetch("https://www.kooora.com/", { headers: KO_HEADERS })).text();
+    const home = await (await fetch("https://www.kooora.com/", { headers: KO_HEADERS, signal: AbortSignal.timeout(20_000) })).text();
     const links = new Set<string>();
     for (const m of home.matchAll(/<a class="fco-card" href="([^"]+)"[\s\S]{0,3000}?fco-card__headline-text">([^<]+)</g)) {
       if (m[2].includes("جدول مباريات اليوم")) links.add(m[1]);
     }
     const byDate: Record<string, KoRow[]> = {};
     for (const l of links) {
-      const html = await (await fetch(new URL(l, "https://www.kooora.com").toString(), { headers: KO_HEADERS })).text();
+      const html = await (await fetch(new URL(l, "https://www.kooora.com").toString(), { headers: KO_HEADERS, signal: AbortSignal.timeout(20_000) })).text();
       const lines = koText(html);
       const head = lines.find((x) => x.startsWith("جدول مباريات اليوم") && /\d{4}/.test(x)) || "";
       const dm = head.match(/(\d{1,2}) (\S+) (\d{4})/);
@@ -225,7 +225,7 @@ async function tvDay(url: URL): Promise<Response> {
   if (hit && Date.now() - hit.at < 15 * 60_000) return new Response(JSON.stringify({ source: "yallakora.com + kooora.com", updated: hit.at, rows: hit.rows, kooora }), { headers: hdr });
   try {
     const [y, m, d] = day.split("-");
-    const r = await fetch(`https://www.yallakora.com/matches-center?date=${m}/${d}/${y}`, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 15 min)", "accept-language": "ar" } });
+    const r = await fetch(`https://www.yallakora.com/matches-center?date=${m}/${d}/${y}`, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 15 min)", "accept-language": "ar" }, signal: AbortSignal.timeout(20_000) });
     if (!r.ok) throw new Error("HTTP " + r.status);
     const html = await r.text();
     const rows: TvRow[] = [];
@@ -300,7 +300,7 @@ function xVideo(j: any): string[] {
 async function xPost(id: string): Promise<{ user: string; text: string; at: number; video: string[] } | null> {
   if (thmTweet.has(id)) return thmTweet.get(id)!;
   // X's public embed data for one post (what the official embed reads): who posted it, its words, when, its video files.
-  const j = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&lang=ar&token=4`, { headers: UA_HDR }).then((r) => r.ok ? r.json() : null).catch(() => null);
+  const j = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&lang=ar&token=4`, { headers: UA_HDR, signal: AbortSignal.timeout(15_000) }).then((r) => r.ok ? r.json() : null).catch(() => null);
   const v = j ? { user: String(j.user?.screen_name || ""), text: String(j.text || ""), at: Date.parse(j.created_at), video: xVideo(j) } : null;
   if (v || thmTweet.size > 3000) thmTweet.set(id, v);
   return v;
@@ -332,14 +332,14 @@ async function thmanyahItems(): Promise<ClipItem[]> {
   if (thmCache && Date.now() - thmCache.at < 75_000) return thmCache.items;
   const items: ClipItem[] = [];
   try {
-    const list = await fetch("https://www.btolat.com/league/videos/1368/saudi-professional-league", { headers: UA_HDR }).then((r) => r.ok ? r.text() : "");
+    const list = await fetch("https://www.btolat.com/league/videos/1368/saudi-professional-league", { headers: UA_HDR, signal: AbortSignal.timeout(20_000) }).then((r) => r.ok ? r.text() : "");
     if (!list) throw new Error("btolat gave no answer");
     const cards = [...list.matchAll(/<a href='\/video\/(\d+)'>[\s\S]*?<h3>([^<]*)<\/h3>/g)].map((m) => ({ id: m[1], title: m[2].trim() }));
     let fetched = 0;
     for (const c of cards) {
       if (!thmPage.has(c.id) && fetched < 12) {
         fetched++;
-        const page = await fetch("https://www.btolat.com/video/" + c.id, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+        const page = await fetch("https://www.btolat.com/video/" + c.id, { headers: UA_HDR, signal: AbortSignal.timeout(15_000) }).then((r) => r.ok ? r.text() : "").catch(() => "");
         thmPage.set(c.id, { tweet: (page.match(/Tweet\.html\?id=(\d+)/) || [])[1] || null, yt: (page.match(/youtube\.com\/embed\/([A-Za-z0-9_-]{11})/) || [])[1] || null });
       }
       const e = thmPage.get(c.id); if (!e?.tweet) continue;
@@ -363,7 +363,7 @@ async function thmanyahItems(): Promise<ClipItem[]> {
         video: tw.video, nth: kind === "goal" ? goalNumber(plain) : 0 });
     }
     // Thmanyah's YouTube: «أهداف المباراة: الأهلي ضد التعاون 3-1» / «ملخص المباراة: …» shortly after the match.
-    const feed = await fetch("https://www.youtube.com/feeds/videos.xml?channel_id=UCj-2hfXdYPPNcLqcBeW3y8g", { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    const feed = await fetch("https://www.youtube.com/feeds/videos.xml?channel_id=UCj-2hfXdYPPNcLqcBeW3y8g", { headers: UA_HDR, signal: AbortSignal.timeout(20_000) }).then((r) => r.ok ? r.text() : "").catch(() => "");
     for (const m of feed.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
       const title = ((m[1].match(/<title>([^<]*)<\/title>/) || [])[1] || "").replace(/&amp;/g, "&");
       const t = title.match(/^(أهداف|ملخص) المباراة:\s*(.+?)\s+ضد\s+(.+?)\s+\d+\s*-\s*\d+/);
@@ -383,7 +383,7 @@ const YT_SUMMARY_CHANNELS = [{ id: "UCJUCcJUeh0Cz2xyKwkw5Q1w", name: "beIN SPORT
 async function ytSummaryItems(): Promise<ClipItem[]> {
   const out: ClipItem[] = [];
   for (const ch of YT_SUMMARY_CHANNELS) {
-    const feed = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${ch.id}`, { headers: UA_HDR }).then((r) => r.ok ? r.text() : "").catch(() => "");
+    const feed = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${ch.id}`, { headers: UA_HDR, signal: AbortSignal.timeout(20_000) }).then((r) => r.ok ? r.text() : "").catch(() => "");
     if (!feed) { sourceStatus("youtube:" + ch.name, false, 0, "no answer"); continue; }
     let n = 0;
     for (const m of feed.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
@@ -418,7 +418,7 @@ const enKey = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
 async function espnGames(league: string, day: string): Promise<{ id: string; home: string; away: string }[]> {
   const k = league + day; const c = espnDay.get(k);
   if (c && Date.now() - c.at < 10 * 60_000) return c.games;
-  const j = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${league}/scoreboard?dates=${day.replace(/-/g, "")}`, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 10 min)" } }).then((r) => r.ok ? r.json() : null).catch(() => null);
+  const j = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${league}/scoreboard?dates=${day.replace(/-/g, "")}`, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 10 min)" }, signal: AbortSignal.timeout(20_000) }).then((r) => r.ok ? r.json() : null).catch(() => null);
   const games = (j?.events || []).map((e: any) => {
     const cs = e?.competitions?.[0]?.competitors || [];
     const n = (side: string) => enKey(cs.find((x: any) => x.homeAway === side)?.team?.displayName || "");
@@ -551,27 +551,61 @@ setInterval(async () => {
     const fx = await fixtures(0).catch(() => [] as Fixture[]);
     const every = hot(fx).length ? 60_000 : 10 * 60_000;
     if (Date.now() - lastBg < every - 5_000) return;
-    lastBg = Date.now(); clipsCache = null;
-    await clipsList();
+    lastBg = Date.now();
+    await refreshClips();
   } catch (_e) { /* the next tick tries again */ }
 }, 60_000);
 
+/**
+ * The clips list for the apps. It never waits for the sources: it answers at once with what is stored and, when that is
+ * older than 75 s, starts a refresh in the background (only the very first answer after a start waits, up to 25 s).
+ * Before, a request joined a running refresh, and one source that never answered held every request forever.
+ */
 async function clipsList(): Promise<Response> {
   const hdr = { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" };
   await ensureStore();
-  if (clipsCache && Date.now() - clipsCache.at < 75_000) return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, sources: clipSources, items: clipsCache.items }), { headers: hdr });
-  // One refresh at a time: two requests never race on the store.
-  if (clipsBusy) return clipsBusy.then(() => clipsList());
-  let release!: () => void; clipsBusy = new Promise<void>((r) => release = r);
+  if (!clipsCache || Date.now() - clipsCache.at >= 75_000) {
+    const run = refreshClips();
+    if (!clipStore.size) await Promise.race([run, new Promise((r) => setTimeout(r, 25_000))]);
+  }
+  const all = [...clipStore.values()];
+  if (!all.length) return new Response(JSON.stringify({ error: "no clips yet", sources: clipSources }), { status: 502, headers: hdr });
+  return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache?.at ?? 0, sources: clipSources, items: all }), { headers: hdr });
+}
+
+/** When the running refresh started, and how the last ones went (shown in /clips/diag). */
+let refreshSince = 0;
+const refreshLog: { at: number; ms: number; result: string; steps: Record<string, number> }[] = [];
+/** The longest a refresh may hold the lock: after that a new one may start (the slow one still ends on its own). */
+const REFRESH_MAX_MS = 150_000;
+
+/** One pass over every source: one at a time, each step timed, a failed or slow step never stops the others. */
+function refreshClips(): Promise<void> {
+  if (clipsBusy && Date.now() - refreshSince < REFRESH_MAX_MS) return clipsBusy;
+  if (clipsBusy) storeNote(`refresh still running after ${Math.round((Date.now() - refreshSince) / 1000)} s: a new one starts`);
+  const started = Date.now(); refreshSince = started;
+  const steps: Record<string, number> = {};
+  const timed = async <T,>(name: string, p: () => Promise<T>): Promise<T> => { const t = Date.now(); try { return await p(); } finally { steps[name] = Date.now() - t; } };
+  const run = refreshBody(timed).then(() => "ok", (e) => "failed: " + String(e).slice(0, 80)).then((result) => {
+    refreshLog.unshift({ at: started, ms: Date.now() - started, result, steps }); refreshLog.length = Math.min(refreshLog.length, 20);
+    clipsCache = { at: Date.now(), items: [] };
+    if (refreshSince === started) clipsBusy = null;
+  });
+  // The lock is let go after REFRESH_MAX_MS even if a step hangs, so the next minute's refresh is not held up.
+  clipsBusy = Promise.race([run, new Promise<void>((r) => setTimeout(r, REFRESH_MAX_MS))]);
+  return clipsBusy;
+}
+
+async function refreshBody(timed: <T>(name: string, p: () => Promise<T>) => Promise<T>): Promise<void> {
   try {
     const get = (p: string) => sfetch("korascore", "https://korascore.net/videos/" + p, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 90 s)", "accept-language": "ar" } }).then((r) => r.ok ? r.text() : "").catch(() => "");
     // Fixtures first: what is on now decides how often each list is read (data is limited on the free plan).
-    const fx = await fixtures(2).catch(() => [] as Fixture[]);
+    const fx = await timed("espn fixtures", () => fixtures(2).catch(() => [] as Fixture[]));
     const hotFx = hot(fx);
     const busy = hotFx.length > 0;
     const hotLeagues = new Set(hotFx.map((f) => f.league));
     const koraOn = stat("korascore").enabled && (busy || !koraPages || Date.now() - koraPages.at > 10 * 60_000);
-    const fresh = koraOn ? await Promise.all(["", "page/2/", "page/3/"].map(get)) : (koraPages?.pages ?? []);
+    const fresh = koraOn ? await timed("korascore", () => Promise.all(["", "page/2/", "page/3/"].map(get))) : (koraPages?.pages ?? []);
     if (koraOn && fresh.some((h) => h)) koraPages = { at: Date.now(), pages: fresh };
     if (koraOn) sourceStatus("korascore", fresh.some((h) => h), 0, fresh.some((h) => h) ? undefined : "no page answered");
     if (koraOn && (!clipsOld || Date.now() - clipsOld.at > 2 * 3600_000)) {
@@ -614,15 +648,15 @@ async function clipsList(): Promise<Response> {
     }
     // beIN's goal posts: the same official video files, read a few posts at a time (kept once read).
     const need = items.filter((c) => c.platform === "x" && c.kind === "goal" && !thmTweet.has(c.id)).slice(0, 24);
-    for (let i = 0; i < need.length; i += 6) await Promise.all(need.slice(i, i + 6).map((c) => xPost(c.id)));
+    await timed("beIN posts", async () => { for (let i = 0; i < need.length; i += 6) await Promise.all(need.slice(i, i + 6).map((c) => xPost(c.id))); });
     for (const c of items) if (c.platform === "x") { const p = thmTweet.get(c.id); if (p?.video.length) c.video = p.video; }
     if (clipSources.korascore) clipSources.korascore.count = items.length;
-    const thm = !stat("thmanyah").enabled ? [] : await thmanyahItems().then((x) => { sourceStatus("thmanyah", true, x.length); return x; }).catch((e) => { sourceStatus("thmanyah", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
-    const yts = !stat("youtube:beIN SPORTS").enabled ? [] : await ytSummaryItems().catch((e) => { sourceStatus("youtube", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
-    const bts = !stat("btolat:bein").enabled ? [] : await btolatBeinItems(hotLeagues).then((x) => { sourceStatus("btolat:bein", true, x.length); return x; }).catch((e) => { sourceStatus("btolat:bein", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    const thm = !stat("thmanyah").enabled ? [] : await timed("thmanyah", () => thmanyahItems()).then((x) => { sourceStatus("thmanyah", true, x.length); return x; }).catch((e) => { sourceStatus("thmanyah", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    const yts = !stat("youtube:beIN SPORTS").enabled ? [] : await timed("youtube summaries", () => ytSummaryItems()).catch((e) => { sourceStatus("youtube", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
+    const bts = !stat("btolat:bein").enabled ? [] : await timed("btolat", () => btolatBeinItems(hotLeagues)).then((x) => { sourceStatus("btolat:bein", true, x.length); return x; }).catch((e) => { sourceStatus("btolat:bein", false, 0, String(e).slice(0, 60)); return [] as ClipItem[]; });
     // The new sources: official YouTube channels and the keyed APIs, more often while a match is on or just over.
     const extra: ClipItem[] = [];
-    for (const ch of YT_CHANNELS) extra.push(...await runSource("yt:" + ch.name, busy ? 2 * 60_000 : 20 * 60_000, () => youtubeChannel(ch, fx)));
+    await timed("league channels", async () => { for (const ch of YT_CHANNELS) extra.push(...await runSource("yt:" + ch.name, busy ? 2 * 60_000 : 20 * 60_000, () => youtubeChannel(ch, fx))); });
     extra.push(...await runSource("x:beINSPORTS", busy ? 2 * 60_000 : 15 * 60_000, () => xTimeline("x:beINSPORTS", "beINSPORTS", xPost), "beIN SPORTS (X)"));
     extra.push(...await runSource("highlightly", busy ? 15 * 60_000 : 60 * 60_000, () => highlightly(fx)));
     extra.push(...await runSource("goalise", busy ? 5 * 60_000 : 30 * 60_000, () => goalise(fx)));
@@ -630,18 +664,15 @@ async function clipsList(): Promise<Response> {
     const r = mergeClips(clipStore, [...items, ...thm, ...yts, ...bts, ...extra]);
     // Every recent clip tied to its ESPN match and, for a goal clip, to its very goal (never re-tied once tied).
     const recent = [...clipStore.values()].filter((c) => (c.at ?? (c.date ? Date.parse(c.date) : 0)) > Date.now() - 3 * 86400_000);
-    const tied = fx.length ? await tieClips(recent, fx).catch((e) => { storeNote("tie failed: " + String(e).slice(0, 60)); return 0; }) : 0;
+    const tied = fx.length ? await timed("tie", () => tieClips(recent, fx)).catch((e) => { storeNote("tie failed: " + String(e).slice(0, 60)); return 0; }) : 0;
     // Direct links checked (a real video answer); a dead one is renewed from its official post, else marked, never dropped.
-    const relinked = await checkLinks(recent);
+    const relinked = await timed("link check", () => checkLinks(recent));
     if (r.added || r.updated || tied || relinked) { storeNote(`merged: +${r.added} new, ${r.updated} updated, ${tied} tied, ${relinked} relinked, ${clipStore.size} stored`); saveStore(); }
   } catch (e) {
     // Whatever went wrong, the stored clips are still answered.
     storeNote("refresh failed: " + String(e).slice(0, 80));
-  } finally { release(); clipsBusy = null; }
-  const all = [...clipStore.values()];
-  if (!all.length) return new Response(JSON.stringify({ error: "no clips yet", sources: clipSources }), { status: 502, headers: hdr });
-  clipsCache = { at: Date.now(), items: all };
-  return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache.at, sources: clipSources, items: all }), { headers: hdr });
+    throw e;
+  }
 }
 
 /** Diagnostics: the state of every source and the latest store log (no keys, no secrets). */
@@ -649,7 +680,8 @@ async function clipsDiag(): Promise<Response> {
   await ensureStore();
   const byKind: Record<string, number> = {};
   for (const c of clipStore.values()) byKind[c.kind + (c.source ? "/" + c.source : "")] = (byKind[c.kind + (c.source ? "/" + c.source : "")] ?? 0) + 1;
-  return new Response(JSON.stringify({ stored: clipStore.size, byKind, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, stats: allStats().map((x) => ({ name: x.name, status: x.status, requests: x.requests, lastOk: x.lastOk, lastError: x.lastError, probed: x.probed, probeOk: x.probeOk })), log: storeLog.slice(0, 60) }, null, 1), {
+  const refresh = { running: !!clipsBusy, runningFor: clipsBusy ? Math.round((Date.now() - refreshSince) / 1000) : 0, lastDone: clipsCache?.at ?? 0, recent: refreshLog.slice(0, 8) };
+  return new Response(JSON.stringify({ version: "clips-2", stored: clipStore.size, byKind, refresh, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, stats: allStats().map((x) => ({ name: x.name, status: x.status, requests: x.requests, lastOk: x.lastOk, lastError: x.lastError, probed: x.probed, probeOk: x.probeOk })), log: storeLog.slice(0, 60) }, null, 1), {
     headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" },
   });
 }

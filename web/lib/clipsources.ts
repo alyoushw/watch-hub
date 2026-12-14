@@ -148,7 +148,9 @@ export async function tieClips(items: ClipItem[], fx: Fixture[]): Promise<number
     for (const c of list) if (c.kind === "goal" && c.goalIdx != null) used.add(c.goalIdx);
     // Clips that carry their own time first, oldest first: the order goals were scored in.
     for (const c of list.filter((x) => x.kind === "goal" && x.goalIdx == null).sort((a, b) => (a.at ?? 9e15) - (b.at ?? 9e15))) {
-      const g = goalFor(c.title, c.at, gs, used);
+      // A source that already says whose how-manyth goal it is (Thmanyah's «هدف التعاون الأول») is taken at its word.
+      const g = goalFor(c.title, c.at, gs, used, f)
+        ?? ((c.team === "home" || c.team === "away") && c.nth ? gs.find((x) => !used.has(x.idx) && x.side === c.team && x.nth === c.nth) ?? null : null);
       if (!g) continue;
       used.add(g.idx);
       c.goalIdx = g.idx; c.goalMinute = g.minute; c.player = g.player;
