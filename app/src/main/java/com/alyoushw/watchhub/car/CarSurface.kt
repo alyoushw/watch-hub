@@ -160,6 +160,14 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
 
     private fun tap(x: Float, y: Float) {
         finishDrag()
+        // The floating tools and their panels: pressed here, by where they are (over a video the tap may not reach them).
+        val press = runCatching { ui.hitAt(x, y)?.action?.invoke() }.getOrNull()
+        if (press != null) {
+            ui.touched(x, y)
+            ui.touchAt.longValue = System.currentTimeMillis()
+            runCatching { press() }
+            return
+        }
         val down = SystemClock.uptimeMillis()
         send(MotionEvent.ACTION_DOWN, x, y, down)
         main.postDelayed({ send(MotionEvent.ACTION_UP, x, y, down) }, 40)

@@ -216,6 +216,10 @@ class CarUiState(
     /** An open panel that takes the car's swipes, while it is shown. */
     var modal: Pair<android.graphics.RectF, (Float) -> Unit>? = null
     var modalKey: Any? = null
+    /** The tools' and panels' buttons a car tap presses straight away (see carHit). */
+    internal val pressAreas = HashMap<Any, CarPress>()
+    /** What a car tap at (x, y) does without going through the screen: null when nothing takes it there. */
+    internal fun hitAt(x: Float, y: Float): CarPress? = hitPick(pressAreas.values, x, y)
     /** YouTube's picture shape and zoom (one choice for every video), here so its panel can show over a full-screen video. */
     private val ytPrefs get() = ctx.getSharedPreferences("youtube", android.content.Context.MODE_PRIVATE)
     val ytFit = mutableStateOf(VideoFit.decode(runCatching { ytPrefs.getString("car_fit", null) }.getOrNull()))
@@ -604,7 +608,7 @@ fun CarApp(s: CarUiState, heightPx: Int) {
     // The car's screen is wide and low: size everything for about 400 dp of height, so text and buttons are big.
     val density = Density((heightPx / 400f).coerceAtLeast(base.density), 1f)
     LocalDensityValue.value = density.density
-    CompositionLocalProvider(LocalDensity provides density, LocalLayoutDirection provides LayoutDirection.Rtl) {
+    CompositionLocalProvider(LocalDensity provides density, LocalLayoutDirection provides LayoutDirection.Rtl, LocalCarUi provides s) {
         val gold = Gold()
         val top = s.stack.lastOrNull()
         // A link shared from the phone («شغّل في السيارة») opens in the YouTube / web page.
@@ -1737,16 +1741,16 @@ internal const val CarStepJs = """function(next){
 @Composable
 private fun FitPanel(f: VideoFit, gold: Color, onChange: (VideoFit) -> Unit, onClose: () -> Unit) {
     // The dim background closes on a tap (a tap, not a clickable: it must not take the focus).
-    Box(Modifier.fillMaxSize().background(Color(0x55000000)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
+    Box(Modifier.fillMaxSize().background(Color(0x55000000)).carHit(onClose).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
             Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp).width(600.dp).clip(RoundedCornerShape(20.dp))
                 .background(Color(0xF01A1815)).border(1.dp, Line, RoundedCornerShape(20.dp))
-                .pointerInput(Unit) { detectTapGestures { } }.padding(16.dp),
+                .carHit(null).pointerInput(Unit) { detectTapGestures { } }.padding(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("أبعاد الصورة", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
                 Text("رجوع للأصل", color = gold, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, gold, RoundedCornerShape(50)).clickable { onChange(VideoFit()) }
+                    modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, gold, RoundedCornerShape(50)).carHit { onChange(VideoFit()) }.clickable { onChange(VideoFit()) }
                         .padding(horizontal = 14.dp, vertical = 6.dp))
             }
             Spacer(Modifier.height(12.dp))
@@ -1756,7 +1760,7 @@ private fun FitPanel(f: VideoFit, gold: Color, onChange: (VideoFit) -> Unit, onC
                     Column(
                         Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (on) gold.copy(alpha = 0.16f) else CardBg)
                             .border(if (on) 2.dp else 1.dp, if (on) gold else Line, RoundedCornerShape(14.dp))
-                            .clickable { onChange(f.copy(mode = i)) }.padding(vertical = 10.dp),
+                            .carHit { onChange(f.copy(mode = i)) }.clickable { onChange(f.copy(mode = i)) }.padding(vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         // The shape, drawn: a frame of that shape (dashed for «stretch»).
@@ -2263,7 +2267,7 @@ internal fun ytPageUrl(look: Int, page: String, q: String = ""): String {
 private fun YtChip(label: String, icon: ImageVector, gold: Color, on: Boolean = false, band: Boolean = false, onClick: () -> Unit) {
     // [band]: on its own beside the TV picture, framed like a button.
     Row(Modifier.clip(RoundedCornerShape(50)).background(if (on) gold else if (band) Color(0xE014120F) else Color.Transparent)
-        .then(if (band && !on) Modifier.border(1.dp, Line, RoundedCornerShape(50)) else Modifier).clickable(onClick = onClick)
+        .then(if (band && !on) Modifier.border(1.dp, Line, RoundedCornerShape(50)) else Modifier).carHit(onClick).clickable(onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = if (on) Color(0xFF1C1206) else TextMain, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(5.dp))

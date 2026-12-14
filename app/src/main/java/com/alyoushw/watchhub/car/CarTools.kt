@@ -56,6 +56,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -238,7 +241,7 @@ private fun ToolButton(icon: ImageVector, description: String, size: Dp, gold: C
     Box(
         Modifier.size(size).onFocusChanged { focused = it.isFocused }.focusFrame(CircleShape).clip(CircleShape)
             .background(if (focused) gold else Color.Transparent)
-            .clickable(onClickLabel = description, onClick = onClick),
+            .carHit(onClick).clickable(onClickLabel = description, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, description, tint = if (focused) OnGold else PanelText,
@@ -257,10 +260,10 @@ internal fun CarToolSettings(s: CarUiState, gold: Color, onClose: () -> Unit) {
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     // The dim background closes on a tap (a tap, not a clickable: it must not take the remote's focus).
-    Box(Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { onClose() } }, contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(Color(0x99000000)).carHit(onClose).pointerInput(Unit) { detectTapGestures { onClose() } }, contentAlignment = Alignment.Center) {
         Column(
             Modifier.padding(12.dp).widthIn(max = 720.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(PanelBg)
-                .border(1.dp, PanelLine, RoundedCornerShape(20.dp)).pointerInput(Unit) { detectTapGestures { } }
+                .border(1.dp, PanelLine, RoundedCornerShape(20.dp)).carHit(null).pointerInput(Unit) { detectTapGestures { } }
                 // The car's swipes scroll this panel while it is open.
                 .carModalDrag(s) { d -> scope.launch { scroll.animateScrollBy(d) } }
                 .verticalScroll(scroll).padding(16.dp),
@@ -296,7 +299,7 @@ internal fun CarToolSettings(s: CarUiState, gold: Color, onClose: () -> Unit) {
             Text(
                 "تم", color = OnGold, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.CenterHorizontally).focusFrame().clip(RoundedCornerShape(50)).background(gold)
-                    .clickable(onClick = onClose).padding(horizontal = 40.dp, vertical = 10.dp),
+                    .carHit(onClose).clickable(onClick = onClose).padding(horizontal = 40.dp, vertical = 10.dp),
             )
         }
     }
@@ -319,7 +322,7 @@ private fun Chip(text: String, on: Boolean, gold: Color, onClick: () -> Unit) {
         modifier = Modifier.focusFrame().clip(RoundedCornerShape(50))
             .background(if (on) gold.copy(alpha = 0.14f) else PanelCard)
             .border(1.dp, if (on) gold else PanelLine, RoundedCornerShape(50))
-            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+            .carHit(onClick).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
     )
 }
 
@@ -327,7 +330,7 @@ private fun Chip(text: String, on: Boolean, gold: Color, onClick: () -> Unit) {
 private fun SwitchRow(title: String, sub: String, on: Boolean, gold: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
         modifier.fillMaxWidth().focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)).background(PanelCard)
-            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
+            .carHit(onClick).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -339,6 +342,33 @@ private fun SwitchRow(title: String, sub: String, on: Boolean, gold: Color, modi
             contentAlignment = if (on) Alignment.CenterStart else Alignment.CenterEnd) {
             Box(Modifier.size(20.dp).clip(CircleShape).background(if (on) OnGold else PanelDim))
         }
+    }
+}
+
+/** A button for the car's tap: where it is on the screen, and what it does now (null: the tap goes on to the screen). */
+internal class CarPress(val rect: android.graphics.RectF, val action: () -> (() -> Unit)?)
+
+/** The button under a car tap: the smallest one there (a panel's button before the panel, the panel before its dim). */
+internal fun hitPick(hits: Collection<CarPress>, x: Float, y: Float): CarPress? =
+    hits.filter { it.rect.contains(x, y) }.minByOrNull { it.rect.width() * it.rect.height() }
+
+/** The car screen's state, for [carHit]. */
+internal val LocalCarUi = staticCompositionLocalOf<CarUiState?> { null }
+
+/**
+ * A button the car's tap presses straight away, by where it is on the screen: over a playing video or a web page the
+ * tap passed on to the screen may never reach it. [onClick] null: a panel's own area, where the tap goes on as usual
+ * (its sliders), and not to what lies under the panel. The smallest one under the finger wins.
+ */
+internal fun Modifier.carHit(onClick: (() -> Unit)?): Modifier = composed {
+    val s = LocalCarUi.current ?: return@composed Modifier
+    val key = remember { Any() }
+    val act = rememberUpdatedState(onClick)
+    DisposableEffect(key) { onDispose { s.pressAreas.remove(key) } }
+    Modifier.onGloballyPositioned { c ->
+        val b = c.boundsInWindow()
+        if (b.width > 1f && b.height > 1f) s.pressAreas[key] = CarPress(android.graphics.RectF(b.left, b.top, b.right, b.bottom)) { act.value }
+        else s.pressAreas.remove(key)
     }
 }
 
