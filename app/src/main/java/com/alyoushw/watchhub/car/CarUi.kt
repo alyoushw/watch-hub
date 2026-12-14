@@ -93,6 +93,8 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalContext
@@ -179,11 +181,11 @@ class CarUiState(
 
     /** One step back; false when there is nowhere to go back to (the car app closes). */
     fun back(): Boolean {
+        if (toolSettings.value) { toolSettings.value = false; return true }
         val top = stack.lastOrNull()
         if (top == CarPlayerPage) { if (fitPanel.value) { fitPanel.value = false; return true }; if (panel.value != null) { panel.value = null; return true }; stopPlayer(); stack.removeAt(stack.lastIndex); return true }
         if (top != null) { stack.removeAt(stack.lastIndex); return true }
         if (tab.value == CarTab.YOUTUBE && fitPanel.value) { fitPanel.value = false; return true }
-        if (tab.value == CarTab.YOUTUBE && ytSettings.value) { ytSettings.value = false; return true }
         if (tab.value == CarTab.YOUTUBE) { youtubeBack?.invoke()?.let { if (it) return true } }
         if (tab.value == CarTab.PHONE && mirrorFull.value) { mirrorFull.value = false; return true }
         if (tab.value != CarTab.HOME) { tab.value = CarTab.HOME; return true }
@@ -201,8 +203,23 @@ class CarUiState(
     /** YouTube's own full-screen video, drawn over everything while it is on. */
     val ytFull = mutableStateOf<android.view.View?>(null)
     var ytFullDone: WebChromeClient.CustomViewCallback? = null
-    /** YouTube's tool settings (full screen on play, seeking). */
-    val ytSettings = mutableStateOf(false)
+    /** The floating tools and their settings (on every page), with YouTube's full screen and the seeking choices. */
+    val tools = CarTools(ctx.getSharedPreferences("youtube", android.content.Context.MODE_PRIVATE))
+    val toolSettings = mutableStateOf(false)
+    /** YouTube's TV look shows its buttons in a band beside the picture: the tools lie across its free middle. */
+    val ytBand = mutableStateOf(false)
+    /** The last touch anywhere on the screen: it brings hidden tools back. */
+    val touchAt = mutableLongStateOf(0L)
+    /** The tools' bar on the screen (a swipe never starts on it) and its move handle (a swipe from it moves the bar). */
+    var toolArea: android.graphics.RectF? = null
+    var grab: android.graphics.RectF? = null
+    /** An open panel that takes the car's swipes, while it is shown. */
+    var modal: Pair<android.graphics.RectF, (Float) -> Unit>? = null
+    var modalKey: Any? = null
+    /** YouTube's picture shape and zoom (one choice for every video), here so its panel can show over a full-screen video. */
+    private val ytPrefs get() = ctx.getSharedPreferences("youtube", android.content.Context.MODE_PRIVATE)
+    val ytFit = mutableStateOf(VideoFit.decode(runCatching { ytPrefs.getString("car_fit", null) }.getOrNull()))
+    fun setYtFit(f: VideoFit) { ytFit.value = f; runCatching { ytPrefs.edit().putString("car_fit", f.encode()).apply() } }
     /** The last touch on the YouTube page or its full-screen video: it brings hidden buttons back. */
     val ytTouch = mutableLongStateOf(0L)
 
@@ -227,23 +244,38 @@ class CarUiState(
     var fling: ((Float, Float) -> Unit)? = null
     /** Side lists (categories) a swipe can move too, when the last touch was on them; each with its quick-swipe scroll. */
     val dragSides = mutableMapOf<Any, Pair<android.graphics.RectF, (Float) -> Unit>>()
+    /** The side list the swipes move now (the one last touched); null: the page's main list. */
+    val activeSide = mutableStateOf<Any?>(null)
     /** Where the last swipe started. */
     var dragFrom: Pair<Float, Float>? = null
-    /** Where a swipe starts: on the list last touched, else on the page's main list. */
+
+    /** A tap from the car at [x], [y]: the list it lands on takes the swipes from now on (even when it picks a category). */
+    fun touched(x: Float, y: Float) {
+        lastTouch = x to y
+        if (modal != null || toolArea?.contains(x, y) == true) return
+        val side = dragSides.entries.firstOrNull { it.value.first.contains(x, y) }?.key
+        if (side != null) activeSide.value = side
+        else if (dragArea?.contains(x, y) == true) activeSide.value = null
+    }
+
+    /** Where a swipe starts: an open panel; the tools' move handle; else the list that takes the swipes (where the finger was on it, or its middle). */
     fun dragStart(): Pair<Float, Float> {
         val t = lastTouch
-        val main = dragArea ?: return t
-        if (main.contains(t.first, t.second) || dragSides.values.any { it.first.contains(t.first, t.second) }) return t
-        return main.centerX() to main.centerY()
+        modal?.first?.let { m -> return if (m.contains(t.first, t.second)) t else m.centerX() to m.centerY() }
+        if (grab?.contains(t.first, t.second) == true) return t
+        val area = activeSide.value?.let { dragSides[it]?.first } ?: dragArea ?: return t
+        val onTools = toolArea?.contains(t.first, t.second) == true
+        return if (!onTools && area.contains(t.first, t.second)) t else area.centerX() to area.centerY()
     }
-    /** A quick swipe: the side list it started on keeps moving, else the page's main list. */
+
+    /** A quick swipe keeps moving the same list (none for the tools' bar). */
     fun flingNow(vx: Float, vy: Float) {
+        modal?.let { it.second(-vy * 0.35f); return }
         val p = dragFrom
-        val side = p?.let { q -> dragSides.values.firstOrNull { it.first.contains(q.first, q.second) } }
+        if (p != null && grab?.contains(p.first, p.second) == true) return
+        val side = activeSide.value?.let { dragSides[it] }
         if (side != null) side.second(-vy * 0.35f) else fling?.invoke(vx, vy)
     }
-    /** A choice that changes the main list (a category): the next swipe moves that list. */
-    fun swipeToMain() { dragArea?.let { lastTouch = it.centerX() to it.centerY() } }
 
     fun searchHome() = openKeyboard(query.value, "مسلسل، فيلم أو قناة") { search(it) }
     fun searchYouTube() = openKeyboard(ytQuery.value, "ابحث في يوتيوب") { youTubeSearch(it) }
@@ -376,6 +408,9 @@ class CarUiState(
     fun toggle() { player?.let { if (it.playbackState == Player.STATE_ENDED || it.playbackState == Player.STATE_IDLE) start(false) else it.playWhenReady = !it.playWhenReady } }
     fun seekBy(ms: Long) { player?.let { it.seekTo((it.currentPosition + ms).coerceAtLeast(0)); position.longValue = it.currentPosition } }
     fun seekTo(ms: Long) { player?.seekTo(ms); position.longValue = ms }
+    /** Where the video is now and how long it is (0 when not known yet). */
+    fun positionNow(): Long = player?.currentPosition?.coerceAtLeast(0) ?: position.longValue
+    fun durationNow(): Long = player?.duration?.takeIf { it != C.TIME_UNSET && it > 0 } ?: duration.longValue
 
     fun save() {
         val p = player ?: return
@@ -490,7 +525,8 @@ fun CarApp(s: CarUiState, heightPx: Int) {
         // A link shared from the phone («شغّل في السيارة») opens in the YouTube / web page.
         val shared = CarLink.shared.value
         LaunchedEffect(shared) { if (shared != null) s.select(CarTab.YOUTUBE) }
-        Box(Modifier.fillMaxSize().background(Bg)) {
+        // Any touch brings hidden tools back.
+        Box(Modifier.fillMaxSize().background(Bg).anyTouch { s.touchAt.longValue = System.currentTimeMillis() }) {
             if (top == CarPlayerPage) CarPlayer(s, gold)
             else if (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value) PhonePage(s, gold)
             else {
@@ -519,23 +555,29 @@ fun CarApp(s: CarUiState, heightPx: Int) {
             // YouTube's own full-screen video, drawn over everything.
             val full = s.ytFull.value
             if (full != null && top == null && s.tab.value == CarTab.YOUTUBE) {
-                // The buttons hide by themselves; any touch on the video brings them back.
-                var shown by remember { mutableStateOf(true) }
-                val touch = s.ytTouch.longValue
-                LaunchedEffect(touch, full) { shown = true; delay(4500); shown = false }
                 Box(Modifier.fillMaxSize().background(Color.Black).anyTouch { s.ytTouch.longValue = System.currentTimeMillis() }) {
                     androidx.compose.runtime.key(full) {
                         AndroidView(factory = { (full.parent as? ViewGroup)?.removeView(full); full }, modifier = Modifier.fillMaxSize())
                     }
-                    // Back to the page (and YouTube's home), over the video.
-                    if (shown) CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Row(Modifier.align(androidx.compose.ui.AbsoluteAlignment.TopLeft).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            RoundButton(Icons.Filled.ArrowBack, gold, size = 48) { s.back() }
-                            RoundButton(Icons.Filled.Home, gold, size = 48) { s.youtubeHome?.invoke() }
-                        }
-                    }
                 }
             }
+            // YouTube's picture panel, over the page and over its full-screen video.
+            if (s.fitPanel.value && top == null && s.tab.value == CarTab.YOUTUBE) FitPanel(s.ytFit.value, gold, onChange = s::setYtFit) { s.fitPanel.value = false }
+            // The floating tools, on every page (not over an open panel).
+            val panelOpen = s.fitPanel.value || s.panel.value != null || s.toolSettings.value
+            if (!panelOpen) {
+                val ytOn = top == null && s.tab.value == CarTab.YOUTUBE
+                val fullScreen = top == CarPlayerPage || (ytOn && full != null) || (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value)
+                CarToolBar(
+                    s, gold,
+                    railRight = if (fullScreen) 0.dp else 88.dp,
+                    carTop = with(density) { (s.visible.value?.top ?: 0).toDp() },
+                    hasPicture = top == CarPlayerPage || ytOn,
+                    across = ytOn && full == null && s.ytBand.value,
+                    onHome = { s.select(CarTab.HOME) },
+                )
+            }
+            if (s.toolSettings.value) CarToolSettings(s, gold) { s.toolSettings.value = false }
         }
     }
 }
@@ -617,8 +659,7 @@ private fun Modifier.carDrag(s: CarUiState, fling: (Float) -> Unit): Modifier {
 
 /** A side list (categories) that a swipe moves when the last touch was on it. */
 @Composable
-private fun Modifier.carSideDrag(s: CarUiState, fling: (Float) -> Unit): Modifier {
-    val key = remember { Any() }
+private fun Modifier.carSideDrag(s: CarUiState, key: Any, fling: (Float) -> Unit): Modifier {
     val go = androidx.compose.runtime.rememberUpdatedState(fling)
     DisposableEffect(Unit) { onDispose { s.dragSides.remove(key) } }
     return onGloballyPositioned { c ->
@@ -662,14 +703,6 @@ private fun Loading(gold: Color) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = gold) }
 }
 
-/** Up / down buttons over a long page: the car's screen is tapped, not always swiped. */
-@Composable
-private fun BoxScope.PageArrows(gold: Color, up: () -> Unit, down: () -> Unit) {
-    Column(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        RoundButton(Icons.Filled.KeyboardArrowUp, gold, size = 46, onClick = up)
-        RoundButton(Icons.Filled.KeyboardArrowDown, gold, size = 46, onClick = down)
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // Home: continue watching, my series, my channels
@@ -688,7 +721,7 @@ private fun HomePage(s: CarUiState, gold: Color) {
     val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.carDrag(s) { scope.launch { list.animateScrollBy(it) } }, state = list,
-            contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp, end = 60.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp, start = 26.dp, end = 60.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             // All the films and all the series of my subscriptions.
             item {
                 Row(Modifier.padding(start = 16.dp, end = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -737,7 +770,7 @@ private fun HomePage(s: CarUiState, gold: Color) {
                 }
             }
         }
-        PageArrows(gold, up = { scope.launch { list.animateScrollBy(-260f * LocalDensityValue.value) } }, down = { scope.launch { list.animateScrollBy(260f * LocalDensityValue.value) } })
+        ListTrack(list, gold)
     }
 }
 
@@ -806,6 +839,9 @@ private fun ChannelsPage(s: CarUiState, gold: Color, kind: XtreamKind = XtreamKi
         // Categories down the side.
         val catList = rememberLazyListState()
         val scope = rememberCoroutineScope()
+        // The categories take the swipes once touched (even when one is picked); the posters once they are touched.
+        val catKey = remember { Any() }
+        val catsOn = s.activeSide.value === catKey
         Box(Modifier.width(220.dp).fillMaxHeight().background(Color(0xFF12100E))) {
           Column(Modifier.fillMaxSize()) {
             // Back, and the page's name: always in view, above the categories.
@@ -814,8 +850,9 @@ private fun ChannelsPage(s: CarUiState, gold: Color, kind: XtreamKind = XtreamKi
                 Spacer(Modifier.width(10.dp))
                 Text(if (kind == XtreamKind.LIVE) "القنوات" else kind.label, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
             }
-            LazyColumn(Modifier.weight(1f).carSideDrag(s) { scope.launch { catList.animateScrollBy(it) } }, state = catList,
-                contentPadding = PaddingValues(top = 4.dp, bottom = 70.dp, start = 8.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(Modifier.fillMaxSize().carSideDrag(s, catKey) { scope.launch { catList.animateScrollBy(it) } }, state = catList,
+                contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp, start = 34.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (accounts.size > 1) item {
                     Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         accounts.forEach { a ->
@@ -830,14 +867,13 @@ private fun ChannelsPage(s: CarUiState, gold: Color, kind: XtreamKind = XtreamKi
                     Text(c.name, color = if (on) gold else TextMain, fontSize = 15.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (on) gold.copy(alpha = 0.14f) else Color.Transparent)
-                            .clickable { if (c.id != cat?.id) { cat = c; s.swipeToMain() } }.padding(horizontal = 12.dp, vertical = 11.dp))
+                            .clickable { if (c.id != cat?.id) cat = c }.padding(horizontal = 12.dp, vertical = 11.dp))
                 }
             }
-          }
-            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                RoundButton(Icons.Filled.KeyboardArrowUp, gold, size = 42) { scope.launch { catList.animateScrollBy(-300f * LocalDensityValue.value) } }
-                RoundButton(Icons.Filled.KeyboardArrowDown, gold, size = 42) { scope.launch { catList.animateScrollBy(300f * LocalDensityValue.value) } }
+            ListTrack(catList, gold)
             }
+          }
+            SwipeMark(catsOn, gold)
         }
         Box(Modifier.weight(1f).fillMaxHeight()) {
             val channels = remember(all, cat) { all?.filter { it.categoryId == cat?.id } }
@@ -849,6 +885,7 @@ private fun ChannelsPage(s: CarUiState, gold: Color, kind: XtreamKind = XtreamKi
                 // A film plays on its own; a series opens its seasons and episodes.
                 else -> PosterGrid(s, channels, gold) { i -> s.openHit(CarHit(channels[i], account)) }
             }
+            SwipeMark(!catsOn, gold)
         }
     }
 }
@@ -859,7 +896,7 @@ private fun PosterGrid(s: CarUiState, items: List<XtreamItem>, gold: Color, onPi
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
-        LazyVerticalGrid(GridCells.Adaptive(112.dp), Modifier.carDrag(s) { scope.launch { grid.animateScrollBy(it) } }, state = grid, contentPadding = PaddingValues(start = 12.dp, end = 64.dp, top = 12.dp, bottom = 24.dp),
+        LazyVerticalGrid(GridCells.Adaptive(112.dp), Modifier.carDrag(s) { scope.launch { grid.animateScrollBy(it) } }, state = grid, contentPadding = PaddingValues(start = 38.dp, end = 64.dp, top = 12.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             itemsIndexed(items) { i, it ->
                 Column(Modifier.clickable { onPick(i) }) {
@@ -868,7 +905,7 @@ private fun PosterGrid(s: CarUiState, items: List<XtreamItem>, gold: Color, onPi
                 }
             }
         }
-        PageArrows(gold, up = { scope.launch { grid.animateScrollBy(-300f * LocalDensityValue.value) } }, down = { scope.launch { grid.animateScrollBy(300f * LocalDensityValue.value) } })
+        GridTrack(grid, gold)
     }
 }
 
@@ -877,7 +914,7 @@ private fun LogoGrid(s: CarUiState, items: List<XtreamItem>, gold: Color, onPick
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
-        LazyVerticalGrid(GridCells.Adaptive(132.dp), Modifier.carDrag(s) { scope.launch { grid.animateScrollBy(it) } }, state = grid, contentPadding = PaddingValues(start = 12.dp, end = 64.dp, top = 12.dp, bottom = 24.dp),
+        LazyVerticalGrid(GridCells.Adaptive(132.dp), Modifier.carDrag(s) { scope.launch { grid.animateScrollBy(it) } }, state = grid, contentPadding = PaddingValues(start = 38.dp, end = 64.dp, top = 12.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             itemsIndexed(items) { i, it ->
                 Column(Modifier.clickable { onPick(i) }) {
@@ -886,7 +923,7 @@ private fun LogoGrid(s: CarUiState, items: List<XtreamItem>, gold: Color, onPick
                 }
             }
         }
-        PageArrows(gold, up = { scope.launch { grid.animateScrollBy(-300f * LocalDensityValue.value) } }, down = { scope.launch { grid.animateScrollBy(300f * LocalDensityValue.value) } })
+        GridTrack(grid, gold)
     }
 }
 
@@ -936,7 +973,7 @@ private fun SeriesPage(s: CarUiState, page: CarSeriesPage, gold: Color) {
                 val scope = rememberCoroutineScope()
                             Box(Modifier.weight(1f)) {
                     LazyColumn(Modifier.carDrag(s) { scope.launch { list.animateScrollBy(it) } }, state = list,
-                        contentPadding = PaddingValues(start = 4.dp, end = 64.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        contentPadding = PaddingValues(start = 34.dp, end = 64.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(eps, key = { it.id }) { ep ->
                             val seen = remember(entries) { s.container.history.get(WatchEntry.keyOf(page.account, WatchEntry.EPISODE, ep.id)) }
                             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CardBg)
@@ -959,7 +996,7 @@ private fun SeriesPage(s: CarUiState, page: CarSeriesPage, gold: Color) {
                             }
                         }
                     }
-                    PageArrows(gold, up = { scope.launch { list.animateScrollBy(-260f * LocalDensityValue.value) } }, down = { scope.launch { list.animateScrollBy(260f * LocalDensityValue.value) } })
+                    ListTrack(list, gold)
                 }
             }
         }
@@ -993,7 +1030,7 @@ private fun SearchPage(s: CarUiState, gold: Color) {
                 else -> {
                     val grid = rememberLazyGridState()
                     val scope = rememberCoroutineScope()
-                                    LazyVerticalGrid(GridCells.Adaptive(118.dp), Modifier.carDrag(s) { scope.launch { grid.animateScrollBy(it) } }, state = grid, contentPadding = PaddingValues(start = 16.dp, end = 64.dp, bottom = 20.dp),
+                                    LazyVerticalGrid(GridCells.Adaptive(118.dp), Modifier.carDrag(s) { scope.launch { grid.animateScrollBy(it) } }, state = grid, contentPadding = PaddingValues(start = 38.dp, end = 64.dp, bottom = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         itemsIndexed(hits) { _, h ->
                             val live = h.item.kind == XtreamKind.LIVE
@@ -1005,7 +1042,7 @@ private fun SearchPage(s: CarUiState, gold: Color) {
                             }
                         }
                     }
-                    PageArrows(gold, up = { scope.launch { grid.animateScrollBy(-300f * LocalDensityValue.value) } }, down = { scope.launch { grid.animateScrollBy(300f * LocalDensityValue.value) } })
+                    GridTrack(grid, gold)
                 }
             }
         }
@@ -1052,7 +1089,75 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
     }
     val item = s.current()
     val live = item?.entry?.isLive == true
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    // Seeking as in the phone app: two taps on the right third go forward, on the left third back (each more tap one
+    // more step); a sideways swipe moves along the video (the screen's width is up to 3 minutes). On a channel, a
+    // swipe of a fifth of the screen changes channel (to the left: the next one).
+    var seekLabel by remember { mutableStateOf<String?>(null) }
+    var labelAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(labelAt) { if (labelAt > 0L) { delay(1_000); seekLabel = null } }
+    fun label(t: String) { seekLabel = t; labelAt = System.currentTimeMillis() }
+    val tapScope = rememberCoroutineScope()
+    val taps = remember { object { var side = 0; var at = 0L; var count = 0; var wait: Job? = null } }
+    fun onTap(x: Float, width: Float) {
+        val side = tapSide(x, width)
+        val now = android.os.SystemClock.uptimeMillis()
+        val canSeek = s.tools.seekTap.value && !live && side != 0
+        // The car's taps come a little slower than a finger's: two taps up to half a second apart count as two.
+        if (canSeek && side == taps.side && now - taps.at < 500) {
+            taps.wait?.cancel(); taps.wait = null
+            taps.count++; taps.at = now
+            val step = s.tools.seekStep.intValue * 1000L
+            s.seekBy(side * step)
+            label(seekText(side * step * taps.count))
+            return
+        }
+        taps.side = side; taps.at = now; taps.count = 0
+        taps.wait?.cancel()
+        if (canSeek) {
+            // Wait to see whether a second tap comes before showing or hiding the buttons.
+            taps.wait = tapScope.launch { delay(500); controls = !controls; touched = System.currentTimeMillis() }
+        } else { controls = !controls; touched = System.currentTimeMillis() }
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black)
+        // The car's swipes start on the player itself.
+        .carDrag(s) { }
+        .pointerInput(live) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (s.fitPanel.value || s.panel.value != null || s.toolSettings.value || !s.tools.seekSwipe.value) return@awaitEachGesture
+                val slop = viewConfiguration.touchSlop
+                var swiping = false
+                val start = s.positionNow()
+                val total = s.durationNow()
+                var target = start
+                var dx = 0f
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!c.pressed) break
+                    // A slider (the timeline, the zoom) took it first.
+                    if (!swiping && c.isConsumed) break
+                    dx = c.position.x - down.position.x
+                    val dy = c.position.y - down.position.y
+                    if (!swiping && Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy) * 1.5f) swiping = true
+                    if (swiping) {
+                        c.consume()
+                        if (!live) {
+                            target = swipeTarget(start, dx, size.width.toFloat(), total)
+                            label(seekText(target - start) + "  ·  " + clock(target))
+                        }
+                    }
+                }
+                if (swiping) {
+                    if (!live) s.seekTo(target)
+                    else if (Math.abs(dx) > size.width / 5f) {
+                        val i = s.index.intValue + if (dx < 0) 1 else -1
+                        if (i in s.queue.indices) s.openAt(i)
+                    }
+                    touched = System.currentTimeMillis()
+                }
+            }
+        }) {
         // The picture's box: the whole screen, or the chosen shape (16:9, 4:3, 21:9) fitted in it, made bigger by the zoom.
         val fit = s.fit.value
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
@@ -1078,21 +1183,14 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
                 modifier = Modifier.requiredSize(bw.dp, bh.dp),
             )
         }
-        // A tap anywhere shows or hides the buttons.
-        Box(Modifier.fillMaxSize().clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) {
-            controls = !controls; touched = System.currentTimeMillis()
-        })
+        // A tap shows or hides the buttons; two on a side seek.
+        Box(Modifier.fillMaxSize().pointerInput(live) { detectTapGestures { p -> onTap(p.x, size.width.toFloat()) } })
         if (s.buffering.value && s.message.value == null) CircularProgressIndicator(color = gold, modifier = Modifier.align(Alignment.Center).size(56.dp))
         s.message.value?.let {
             Text(it, color = TextMain, fontSize = 18.sp, modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp)).background(Color(0xCC000000)).padding(18.dp))
         }
         // The car's own buttons (search, menu) sit over the top corner: the top buttons go below them, as on the pages.
         val carTop = with(LocalDensity.current) { (s.visible.value?.top ?: 0).toDp() }
-        // Back is always there, small and see-through while the controls are hidden.
-        // On the left corner: the car's own buttons are on the right one.
-        if (!controls) Box(Modifier.align(androidx.compose.ui.AbsoluteAlignment.TopLeft).padding(start = 14.dp, end = 14.dp, top = 14.dp + carTop).alpha(0.55f)) {
-            RoundButton(Icons.Filled.ArrowBack, gold, size = 44, mirror = true) { s.back() }
-        }
         if (controls) {
             fun touch() { touched = System.currentTimeMillis() }
             Box(Modifier.fillMaxSize().background(Color(0x66000000)))
@@ -1140,6 +1238,11 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
                     }
                 }
             }
+        }
+        // How far a seek goes, in the app's gold.
+        seekLabel?.let {
+            Text(it, color = gold, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center).padding(bottom = 140.dp)
+                .clip(RoundedCornerShape(24.dp)).background(Color(0xB8000000)).padding(horizontal = 20.dp, vertical = 10.dp))
         }
         s.panel.value?.let { type -> TrackPanel(s, type, gold) }
         if (s.fitPanel.value) FitPanel(s.fit.value, gold, onChange = s::setFit) { s.fitPanel.value = false }
@@ -1433,10 +1536,15 @@ private fun FitPanel(f: VideoFit, gold: Color, onChange: (VideoFit) -> Unit, onC
 private fun TrackPanel(s: CarUiState, type: Int, gold: Color) {
     val tracks = remember(s.tracksVersion.intValue, type) { s.tracks(type) }
     val off = type == C.TRACK_TYPE_TEXT && s.textOff()
-    Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { s.panel.value = null }) {
-        Column(Modifier.align(Alignment.CenterStart).width(320.dp).fillMaxHeight().background(Color(0xF01A1815)).padding(14.dp)) {
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    // The dim background closes on a tap (a tap, not a clickable: it must not take the focus).
+    Box(Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { s.panel.value = null } }) {
+        Column(Modifier.align(Alignment.CenterStart).width(320.dp).fillMaxHeight().background(Color(0xF01A1815))
+            .pointerInput(Unit) { detectTapGestures { } }.padding(14.dp)) {
             Text(if (type == C.TRACK_TYPE_AUDIO) "الصوت" else "الترجمة", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 8.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // The car's swipes scroll this list while it is open.
+            LazyColumn(Modifier.carModalDrag(s) { scope.launch { list.animateScrollBy(it) } }, state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (type == C.TRACK_TYPE_TEXT) item { TrackRow("بدون ترجمة", off, gold) { s.pickTrack(type, null) } }
                 items(tracks) { t -> TrackRow(t.label, t.selected && !off, gold) { s.pickTrack(type, t) } }
             }
@@ -1537,13 +1645,13 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         if (pending != null && w != null) { s.ytSearch.value = null; s.ytFull.value = null; w.loadUrl(ytPageUrl(ui, "search", pending)) }
     }
     // The video's shape and zoom (one choice for YouTube, kept for every video and every visit).
-    var ytFit by remember { mutableStateOf(VideoFit.decode(prefs.getString("car_fit", null))) }
+    val ytFit by s.ytFit
     LaunchedEffect(ytFit, web.value) { web.value?.evaluateJavascript(ytFitJs(ytFit), null) }
-    // Full screen on play and seeking on the video (phone and regular looks), kept.
-    val autoFull = remember { mutableStateOf(prefs.getBoolean("car_autoFull", false)) }
-    val seekTap = remember { mutableStateOf(prefs.getBoolean("car_seekTap", true)) }
-    val seekSwipe = remember { mutableStateOf(prefs.getBoolean("car_seekSwipe", true)) }
-    val seekStep = remember { mutableIntStateOf(prefs.getInt("car_seekStep", 10).takeIf { it in listOf(5, 10, 15, 30) } ?: 10) }
+    // Full screen on play and seeking on the video (phone and regular looks): the tools' settings.
+    val autoFull = s.tools.autoFull
+    val seekTap = s.tools.seekTap
+    val seekSwipe = s.tools.seekSwipe
+    val seekStep = s.tools.seekStep
     fun install(w: WebView) {
         w.evaluateJavascript(ytFitJs(ytFit), null)
         if (tv) { if (tvRatio > 0f) w.evaluateJavascript("($CarTvViewportJs)($tvRatio)", null); return }
@@ -1555,9 +1663,11 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
     // The buttons over the page show on a touch and hide by themselves.
     var chrome by remember { mutableStateOf(true) }
     var touched by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(touched, chrome, s.fitPanel.value, s.ytSettings.value) {
-        if (chrome && !s.fitPanel.value && !s.ytSettings.value) { delay(4500); chrome = false }
+    LaunchedEffect(touched, chrome, s.fitPanel.value, s.toolSettings.value) {
+        if (chrome && !s.fitPanel.value && !s.toolSettings.value) { delay(4500); chrome = false }
     }
+    // A changed setting reaches the page at once.
+    LaunchedEffect(autoFull.value, seekTap.value, seekSwipe.value, seekStep.intValue) { web.value?.let { install(it) } }
     fun poke() { touched = System.currentTimeMillis(); chrome = true }
     // Any touch, on the page or on the full-screen video, brings the buttons back.
     LaunchedEffect(s.ytTouch.longValue) { if (s.ytTouch.longValue != 0L) poke() }
@@ -1621,6 +1731,8 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         val stageW = if (tv) minOf(maxWidth, maxHeight * 16f / 9f) else maxWidth
         val stageH = if (tv) minOf(maxHeight, maxWidth * 9f / 16f) else maxHeight
         val tvBand = tv && !tvWatch && maxWidth - stageW >= 250.dp
+        LaunchedEffect(tvBand) { s.ytBand.value = tvBand }
+        DisposableEffect(Unit) { onDispose { s.ytBand.value = false } }
         val fill = !tv || tvWatch || !tvBand
         val ratio = (if (tv && !fill) stageW / stageH else maxWidth / maxHeight).takeIf { it.isFinite() && it > 0f } ?: 0f
         if (tv && tvRatio == 0f) tvRatio = ratio
@@ -1786,7 +1898,7 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                     YtChip("الواجهة: " + YtInterfaces[ui].first, CarIcons.YouTube, gold) {
                         poke(); ui = (ui + 1) % YtInterfaces.size; prefs.edit().putInt("car_ui", ui).apply()
                     }
-                    if (!tv) YtChip("الإعدادات", Icons.Filled.Settings, gold) { poke(); s.ytSettings.value = true }
+                    YtChip("الإعدادات", Icons.Filled.Settings, gold) { poke(); s.toolSettings.value = true }
                 }
                 // The last YouTube searches: one tap, no typing.
                 if (s.recentYt.value.isNotEmpty()) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1798,7 +1910,8 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
                 }
             }
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Row(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft).padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Bottom right: the left side is the floating tools' place.
+                Row(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomRight).padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (tv) {
                         // The remote for the TV look, round like a real one; holding an arrow keeps moving.
                         Box(Modifier.size(168.dp).clip(CircleShape).background(Color(0xE014120F)).border(1.dp, Line, CircleShape)) {
@@ -1823,14 +1936,8 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
             }
         } else {
             // Hidden: one small button brings them back (a touch on the page does too); none over a TV video.
-            if (!tvWatch) Box(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft).padding(12.dp)) { RoundButton(CarIcons.Remote, gold, size = 46) { poke() } }
+            if (!tvWatch) Box(Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomRight).padding(12.dp)) { RoundButton(CarIcons.Remote, gold, size = 46) { poke() } }
         }
-        if (s.fitPanel.value) FitPanel(ytFit, gold, onChange = { ytFit = it; prefs.edit().putString("car_fit", it.encode()).apply() }) { s.fitPanel.value = false }
-        if (s.ytSettings.value) YtSettingsPanel(gold, autoFull.value, seekTap.value, seekSwipe.value, seekStep.intValue, onChange = { a, t, sw, st ->
-            autoFull.value = a; seekTap.value = t; seekSwipe.value = sw; seekStep.intValue = st
-            prefs.edit().putBoolean("car_autoFull", a).putBoolean("car_seekTap", t).putBoolean("car_seekSwipe", sw).putInt("car_seekStep", st).apply()
-            web.value?.let { install(it) }
-        }) { s.ytSettings.value = false }
         if (onGoogle && !tv && !signIn) {
             Text("ما ضبط؟ سجّل بالرمز (واجهة التلفاز)", color = Color(0xFF1C1206), fontSize = 16.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp).clip(RoundedCornerShape(50)).background(gold)
@@ -1895,59 +2002,6 @@ internal fun ytPageUrl(look: Int, page: String, q: String = ""): String {
         "subs" -> "$base/feed/subscriptions"
         "library" -> "$base/feed/library"
         else -> "$base/"
-    }
-}
-
-/** YouTube's tool settings on the car: full screen on play, and seeking with two taps or a swipe. */
-@Composable
-private fun YtSettingsPanel(
-    gold: Color, autoFull: Boolean, seekTap: Boolean, seekSwipe: Boolean, step: Int,
-    onChange: (Boolean, Boolean, Boolean, Int) -> Unit, onClose: () -> Unit,
-) {
-    val first = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Color(0x88000000)).pointerInput(Unit) { detectTapGestures { onClose() } }, contentAlignment = Alignment.Center) {
-        Column(
-            Modifier.widthIn(max = 600.dp).padding(16.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xF01A1815))
-                .border(1.dp, Line, RoundedCornerShape(20.dp)).pointerInput(Unit) { detectTapGestures { } }.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("إعدادات يوتيوب", color = gold, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-            SetRow("الشاشة الكاملة تلقائياً", "أول ما يشتغل الفيديو يملأ الشاشة", autoFull, gold, Modifier.focusRequester(first)) {
-                onChange(!autoFull, seekTap, seekSwipe, step)
-            }
-            SetRow("لمستين للتقديم والترجيع", "يمين الفيديو يقدّم ويساره يرجّع", seekTap, gold) { onChange(autoFull, !seekTap, seekSwipe, step) }
-            SetRow("سحب يمين ويسار", "عرض الشاشة كامل = 90 ثانية", seekSwipe, gold) { onChange(autoFull, seekTap, !seekSwipe, step) }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("كل لمستين", color = TextMain, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                listOf(5, 10, 15, 30).forEach { n ->
-                    val on = n == step
-                    Text("$n ث", color = if (on) Color(0xFF1C1206) else TextMain, fontSize = 15.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                        modifier = Modifier.focusFrame().clip(RoundedCornerShape(50)).background(if (on) gold else Color.Transparent)
-                            .border(1.dp, if (on) gold else Line, RoundedCornerShape(50)).clickable { onChange(autoFull, seekTap, seekSwipe, n) }
-                            .padding(horizontal = 14.dp, vertical = 8.dp))
-                }
-            }
-            Text("تم", color = Color(0xFF1C1206), fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.CenterHorizontally).focusFrame().clip(RoundedCornerShape(50)).background(gold)
-                    .clickable(onClick = onClose).padding(horizontal = 40.dp, vertical = 10.dp))
-        }
-    }
-}
-
-/** One on / off setting: a title, a line under it and a switch drawn in the app's colours. */
-@Composable
-private fun SetRow(title: String, sub: String, on: Boolean, gold: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Row(modifier.focusFrame(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)).background(CardBg).clickable(onClick = onClick)
-        .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Text(sub, color = TextDim, fontSize = 13.sp)
-        }
-        Box(Modifier.size(46.dp, 26.dp).clip(RoundedCornerShape(50)).background(if (on) gold else Line).padding(3.dp),
-            contentAlignment = if (on) Alignment.CenterStart else Alignment.CenterEnd) {
-            Box(Modifier.size(20.dp).clip(CircleShape).background(if (on) Color(0xFF1C1206) else TextDim))
-        }
     }
 }
 

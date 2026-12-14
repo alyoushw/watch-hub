@@ -163,7 +163,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         val down = SystemClock.uptimeMillis()
         send(MotionEvent.ACTION_DOWN, x, y, down)
         main.postDelayed({ send(MotionEvent.ACTION_UP, x, y, down) }, 40)
-        ui.lastTouch = x to y
+        ui.touched(x, y)
     }
 
     /** A drag the car reports as distances: one finger put down where the last tap was, moved, lifted when it stops. */
