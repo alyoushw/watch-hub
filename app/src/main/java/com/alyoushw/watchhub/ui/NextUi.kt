@@ -79,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1154,10 +1155,10 @@ private fun MultiFilterSheet(title: String, options: List<String>, chosen: Set<I
 private fun FilterPanel(onClose: () -> Unit, focus: androidx.compose.ui.focus.FocusRequester, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     androidx.compose.ui.window.Dialog(onDismissRequest = onClose, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f))
-            .pointerInput(Unit) { androidx.compose.foundation.gestures.detectTapGestures { onClose() } },
+            .pointerInput(Unit) { detectTapGestures { onClose() } },
             contentAlignment = Alignment.BottomCenter) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(Color(0xFF1D1A17))
-                .pointerInput(Unit) { androidx.compose.foundation.gestures.detectTapGestures { } }
+                .pointerInput(Unit) { detectTapGestures { } }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Bottom + androidx.compose.foundation.layout.WindowInsetsSides.Horizontal))
                 .padding(horizontal = 16.dp).padding(top = 18.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
