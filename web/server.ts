@@ -577,6 +577,11 @@ async function clipsList(): Promise<Response> {
   return new Response(JSON.stringify({ source: "korascore.net", updated: clipsCache?.at ?? 0, sources: clipSources, items: all }), { headers: hdr });
 }
 
+/** The Saudi accounts read on X (added a few at a time, watching that X does not start refusing the server). */
+const SAUDI_X = [{ user: "SPL", label: "دوري روشن (X)" }, { user: "thmanyahsports", label: "ثمانية (X)" }];
+for (const u of SAUDI_X) stat("x:" + u.user, u.label);
+let saudiRestUntil = 0;
+
 /** When the running refresh started, and how the last ones went (shown in /clips/diag). */
 let refreshSince = 0;
 const refreshLog: { at: number; ms: number; result: string; steps: Record<string, number> }[] = [];
@@ -664,6 +669,19 @@ async function refreshBody(timed: <T>(name: string, p: () => Promise<T>) => Prom
     const extra: ClipItem[] = [];
     await timed("league channels", async () => { for (const ch of YT_CHANNELS) extra.push(...await runSource("yt:" + ch.name, busy ? 2 * 60_000 : 20 * 60_000, () => youtubeChannel(ch, fx))); });
     extra.push(...await runSource("x:beINSPORTS", busy ? 2 * 60_000 : 15 * 60_000, () => xTimeline("x:beINSPORTS", "beINSPORTS", xPost), "beIN SPORTS (X)"));
+    // Saudi accounts (stage 1: the league and Thmanyah): read only while a Saudi match is on or just over, every 3 minutes.
+    // X answers too many requests from one address with 429: then the new accounts rest 30 minutes, so beIN above keeps working.
+    if (hotFx.some((f) => f.league.startsWith("ksa.")) && Date.now() >= saudiRestUntil) {
+      await timed("saudi X", async () => {
+        for (const u of SAUDI_X) {
+          if (Date.now() < saudiRestUntil) break;
+          extra.push(...await runSource("x:" + u.user, 3 * 60_000, () => xTimeline("x:" + u.user, u.user, xPost).catch((e) => {
+            if (/429/.test(String(e))) { saudiRestUntil = Date.now() + 30 * 60_000; storeNote(`X: too many requests on @${u.user}; Saudi accounts rest 30 min`); }
+            throw e;
+          }), u.label));
+        }
+      });
+    }
     extra.push(...await runSource("highlightly", busy ? 15 * 60_000 : 60 * 60_000, () => highlightly(fx)));
     extra.push(...await runSource("goalise", busy ? 5 * 60_000 : 30 * 60_000, () => goalise(fx)));
     extra.push(...await runSource("scorebat", busy ? 10 * 60_000 : 30 * 60_000, () => scorebat(fx)));
@@ -687,7 +705,8 @@ async function clipsDiag(): Promise<Response> {
   const byKind: Record<string, number> = {};
   for (const c of clipStore.values()) byKind[c.kind + (c.source ? "/" + c.source : "")] = (byKind[c.kind + (c.source ? "/" + c.source : "")] ?? 0) + 1;
   const refresh = { running: !!clipsBusy, runningFor: clipsBusy ? Math.round((Date.now() - refreshSince) / 1000) : 0, lastDone: clipsCache?.at ?? 0, recent: refreshLog.slice(0, 8) };
-  return new Response(JSON.stringify({ version: "clips-3", stored: clipStore.size, byKind, refresh, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, stats: allStats().map((x) => ({ name: x.name, status: x.status, requests: x.requests, lastOk: x.lastOk, lastError: x.lastError, probed: x.probed, probeOk: x.probeOk })), log: storeLog.slice(0, 60) }, null, 1), {
+  return new Response(JSON.stringify({ version: "clips-4", stored: clipStore.size, byKind, refresh, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, stats: allStats().map((x) => ({ name: x.name, status: x.status, requests: x.requests, lastOk: x.lastOk, lastError: x.lastError, probed: x.probed, probeOk: x.probeOk,
+    goals: x.goals, summaries: x.summaries, tiedGoals: x.tiedGoals, avgDelayMin: x.delayN ? Math.round(x.delaySum / x.delayN / 60_000) : null })), log: storeLog.slice(0, 60) }, null, 1), {
     headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" },
   });
 }

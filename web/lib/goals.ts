@@ -237,7 +237,8 @@ export function goalFor(title: string, at: number | null, goals: Goal[], used: S
 
 /** What a clip's title says it is. */
 export function kindOf(title: string): "goal" | "summary" | "other" {
-  const t = en(title); const a = ar(title);
+  // «⚽️ | هدف …» / «🎥 ملخص …»: what is in front of the first letter (emoji, bars) says nothing.
+  const t = en(title); const a = ar(title.replace(/^[^\p{L}\p{N}]+/u, ""));
   if (/^(اهداف|ملخص)|ملخص مباراه|اهداف مباراه/.test(a) || /\b(highlights|resumen|sintesi|extended|recap|zusammenfassung|resume)\b/.test(t)) {
     if (/\b(press conference|rueda de prensa|conferenza|reaction|interview|preview|previa)\b/.test(t)) return "other";
     return "summary";
