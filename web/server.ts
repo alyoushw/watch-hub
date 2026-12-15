@@ -685,7 +685,12 @@ async function refreshBody(timed: <T>(name: string, p: () => Promise<T>) => Prom
     extra.push(...await runSource("highlightly", busy ? 15 * 60_000 : 60 * 60_000, () => highlightly(fx)));
     extra.push(...await runSource("goalise", busy ? 5 * 60_000 : 30 * 60_000, () => goalise(fx)));
     extra.push(...await runSource("scorebat", busy ? 10 * 60_000 : 30 * 60_000, () => scorebat(fx)));
-    const r = mergeClips(clipStore, [...items, ...thm, ...yts, ...bts, ...extra]);
+    // Older than what the store keeps (a stale timeline's old posts): left out, so they are not added and pruned again every minute.
+    const keepFrom = Date.now() - 45 * 86400_000;
+    const r = mergeClips(clipStore, [...items, ...thm, ...yts, ...bts, ...extra].filter((c) => {
+      const t = c.at ?? (c.date ? Date.parse(c.date) : null);
+      return t == null || t >= keepFrom;
+    }));
     // Every recent clip tied to its ESPN match and, for a goal clip, to its very goal (never re-tied once tied).
     const recent = [...clipStore.values()].filter((c) => (c.at ?? (c.date ? Date.parse(c.date) : 0)) > Date.now() - 3 * 86400_000);
     const tied = fx.length ? await timed("tie", () => tieClips(recent, fx)).catch((e) => { storeNote("tie failed: " + String(e).slice(0, 60)); return 0; }) : 0;
@@ -705,7 +710,7 @@ async function clipsDiag(): Promise<Response> {
   const byKind: Record<string, number> = {};
   for (const c of clipStore.values()) byKind[c.kind + (c.source ? "/" + c.source : "")] = (byKind[c.kind + (c.source ? "/" + c.source : "")] ?? 0) + 1;
   const refresh = { running: !!clipsBusy, runningFor: clipsBusy ? Math.round((Date.now() - refreshSince) / 1000) : 0, lastDone: clipsCache?.at ?? 0, recent: refreshLog.slice(0, 8) };
-  return new Response(JSON.stringify({ version: "clips-4", stored: clipStore.size, byKind, refresh, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, stats: allStats().map((x) => ({ name: x.name, status: x.status, requests: x.requests, lastOk: x.lastOk, lastError: x.lastError, probed: x.probed, probeOk: x.probeOk,
+  return new Response(JSON.stringify({ version: "clips-5", stored: clipStore.size, byKind, refresh, persistence: { file: true, firestore: remoteEnabled }, sources: clipSources, stats: allStats().map((x) => ({ name: x.name, status: x.status, requests: x.requests, lastOk: x.lastOk, lastError: x.lastError, probed: x.probed, probeOk: x.probeOk,
     goals: x.goals, summaries: x.summaries, tiedGoals: x.tiedGoals, avgDelayMin: x.delayN ? Math.round(x.delaySum / x.delayN / 60_000) : null })), log: storeLog.slice(0, 60) }, null, 1), {
     headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" },
   });
