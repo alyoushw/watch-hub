@@ -167,7 +167,8 @@ fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) 
         Text("العدد: ${list.size}", fontWeight = FontWeight.Bold)
         val updater = appContainer().updater
         // Downloads from version 10 on (GitHub's own count), and the devices of the people on those versions.
-        val downloads by produceState<Map<Int, Int>?>(null, reload) { value = updater.downloadsByVersion(10) }
+        var downloads by remember { mutableStateOf<Map<Int, Int>?>(null) }
+        LaunchedEffect(reload) { downloads = updater.downloadsByVersion(10) }
         Card {
             Text("التحميلات من النسخة 10", fontWeight = FontWeight.Bold)
             val d = downloads
@@ -178,7 +179,8 @@ fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) 
                 Text("يشمل كل تحميل للتطبيق من الرابط أو من التحديث داخل التطبيق، وتحميلات تحديثاتك الصامتة.", fontSize = 11.sp)
             }
             // Who has it: every signed-in device on version 10 or newer, with its person's e-mail (the owner's own included).
-            val devices by produceState<List<CloudSync.AdminDevice>?>(null, list) { value = cloud.adminDevices(list) }
+            var devices by remember { mutableStateOf<List<CloudSync.AdminDevice>?>(null) }
+            LaunchedEffect(list) { devices = cloud.adminDevices(list) }
             fun ver(v: String?) = v?.substringBefore('-')?.trim()?.toIntOrNull() ?: 0
             val others = devices?.filter { ver(it.version) >= 10 }
             Text("مين عنده التطبيق (النسخة 10 وأحدث)", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
