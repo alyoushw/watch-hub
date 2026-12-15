@@ -140,6 +140,10 @@ private val DragIcon = vec(
     "M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
 )
 private val MinusIcon = vec("Minus", "M19 13H5v-2h14v2z")
+private val HistoryIcon = vec(
+    "History",
+    "M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z",
+)
 private val MicIcon = vec(
     "Mic",
     "M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z",
@@ -169,6 +173,7 @@ internal fun BoxScope.ToolBar(
     onRemote: () -> Unit,
     onSettings: () -> Unit,
     onVoice: () -> Unit,
+    onHistory: () -> Unit,
 ) {
     val mode = tools.show.intValue
     var recent by remember { mutableStateOf(true) }
@@ -206,6 +211,7 @@ internal fun BoxScope.ToolBar(
             if (tools.size.value) ToolButton(PlayerIcons.Aspect, "أبعاد الصورة", btn, highlight = sizeChanged, onClick = onSize)
             if (tvInterface && tools.remote.value) ToolButton(RemoteIcon, "ريموت على الشاشة", btn, highlight = remoteOn, onClick = onRemote)
             if (tools.voice.value) ToolButton(MicIcon, "بحث بالصوت", btn, onClick = onVoice)
+            if (!tvInterface) ToolButton(HistoryIcon, "أكمل المشاهدة", btn, onClick = onHistory)
             ToolButton(Icons.Filled.Settings, "إعدادات الأدوات", btn, onClick = onSettings)
             if (place == 5) {
                 Box(

@@ -222,6 +222,7 @@ class YouTubeTvActivity : ComponentActivity() {
                     touches = touches,
                     onAutoFull = { web?.let { autoFull(it) } },
                     onVoice = ::startVoice,
+                    onHistory = ::openHistory,
                     controlsAt = controlsAt.longValue,
                     videoPaused = videoPaused.value,
                     onPrevious = { videoStep(false) },
@@ -278,7 +279,10 @@ class YouTubeTvActivity : ComponentActivity() {
     /** Full screen on play (phone and regular looks), when chosen in the tools' settings. */
     private fun autoFull(view: WebView) {
         view.evaluateJavascript(AutoFullScript, null)
-        if (!tvInterface) view.evaluateJavascript(NextScript, null)
+        if (!tvInterface) {
+            view.evaluateJavascript(AutoplayScript, null)
+            view.evaluateJavascript(NextScript, null)
+        }
         view.evaluateJavascript("window.__whAuto=${tools.autoFull.value && !tvInterface}", null)
         if (!tvInterface) {
             view.evaluateJavascript(VoiceScript, null)
@@ -308,6 +312,14 @@ class YouTubeTvActivity : ComponentActivity() {
     }
 
     /** Opens YouTube's results for [text] in the current look. */
+    /** «أكمل المشاهدة»: the account's watch history (what was watched on the phone too), each video resumes where it stopped. */
+    private fun openHistory() {
+        val w = web ?: return
+        val host = w.url?.let { android.net.Uri.parse(it).host }?.takeIf { it.endsWith("youtube.com") }
+            ?: android.net.Uri.parse(Interfaces[ui.intValue].url).host ?: "m.youtube.com"
+        w.loadUrl("https://$host/feed/history")
+    }
+
     private fun searchFor(text: String) {
         val w = web ?: return
         val q = android.net.Uri.encode(text)
@@ -663,6 +675,31 @@ class YouTubeTvActivity : ComponentActivity() {
             })();
         """.trimIndent().replace("(STEP)", "(" + StepScript + ")")
 
+        /**
+         * YouTube's own autoplay switched on (it is on in the YouTube app, but the site keeps its own switch per device):
+         * then YouTube picks the next video with its own suggestions for the account. Checked once per page, on the first
+         * video: switched on only if it is off, and a switch the viewer turns off afterwards is left off.
+         */
+        internal val AutoplayScript = """
+            (function(){
+              if (window.__whAp) return; window.__whAp = 1;
+              var done = false;
+              var OFF = '.ytp-autonav-toggle-button[aria-checked="false"], button.ytm-autonav-toggle-button-container[aria-pressed="false"], ' +
+                'button[aria-pressed="false"][aria-label*="utoplay" i], button[aria-pressed="false"][aria-label*="التشغيل التلقائي"]';
+              var ON = '.ytp-autonav-toggle-button[aria-checked="true"], button.ytm-autonav-toggle-button-container[aria-pressed="true"], ' +
+                'button[aria-pressed="true"][aria-label*="utoplay" i], button[aria-pressed="true"][aria-label*="التشغيل التلقائي"]';
+              function check(){
+                var off = document.querySelector(OFF);
+                if (off) { (off.closest('button') || off).click(); return true; }
+                return !!document.querySelector(ON);
+              }
+              document.addEventListener('playing', function(e){
+                if (done || !e.target || e.target.tagName !== 'VIDEO' || location.pathname.indexOf('/watch') !== 0) return;
+                setTimeout(function(){ if (!done && check()) done = true; }, 2000);
+              }, true);
+            })();
+        """.trimIndent()
+
         /** YouTube's interfaces, as (name, browser id, address): the regular site first. */
         private val Interfaces = listOf(
             Interface(
@@ -772,6 +809,7 @@ private fun YouTubeScreen(
     touches: androidx.compose.runtime.MutableLongState,
     onAutoFull: (Boolean) -> Unit,
     onVoice: () -> Unit,
+    onHistory: () -> Unit,
     controlsAt: Long,
     videoPaused: Boolean,
     onPrevious: () -> Unit,
@@ -892,6 +930,7 @@ private fun YouTubeScreen(
                     onRemote = { remote = !remote },
                     onSettings = { panel = 2 },
                     onVoice = onVoice,
+                    onHistory = onHistory,
                 )
             }
 
