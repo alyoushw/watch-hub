@@ -1987,6 +1987,7 @@ private fun TrackPanel(s: CarUiState, type: Int, gold: Color) {
 }
 
 /** The details of what is playing, as label and value. */
+@OptIn(UnstableApi::class)
 private fun videoInfo(s: CarUiState): List<Pair<String, String>> {
     val e = s.current()?.entry
     val v = s.videoFormat()
