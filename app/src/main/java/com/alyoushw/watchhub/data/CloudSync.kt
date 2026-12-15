@@ -548,9 +548,16 @@ class CloudSync(
     private fun pushDevice(base: com.google.firebase.firestore.DocumentReference) {
         val pm = context.packageManager
         val tv = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) || !pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
+        val data = mutableMapOf<String, Any>("name" to deviceName, "tv" to tv, "lastSeen" to System.currentTimeMillis(), "since" to mySince(),
+            "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME, "signedOut" to false)
+        // Counts each new build this device opens (a download from the link or an update), once per build.
+        val code = com.alyoushw.watchhub.BuildConfig.VERSION_CODE
+        if (prefs.getInt(KEY_COUNTED_BUILD, 0) != code) {
+            data["installs"] = com.google.firebase.firestore.FieldValue.increment(1)
+            prefs.edit().putInt(KEY_COUNTED_BUILD, code).apply()
+        }
         base.collection("devices").document(myDeviceId).set(
-            mapOf("name" to deviceName, "tv" to tv, "lastSeen" to System.currentTimeMillis(), "since" to mySince(),
-                "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME, "signedOut" to false),
+            data,
             SetOptions.merge(),
         ).addOnFailureListener { Log.w(TAG, "device push failed", it) }
         // Once this device has signed in, it may be signed back in remotely from «أجهزتي».
@@ -665,7 +672,7 @@ class CloudSync(
     }
 
     /** One signed-in device of a person, as it reported itself (name, TV or not, app version, last use). */
-    data class AdminDevice(val email: String?, val person: String?, val device: String, val tv: Boolean, val version: String?, val lastSeen: Long)
+    data class AdminDevice(val email: String?, val person: String?, val device: String, val tv: Boolean, val version: String?, val lastSeen: Long, val installs: Int = 0)
 
     /** Every device of [users] (each person's «أجهزتي» list), for the owner's page. */
     suspend fun adminDevices(users: List<AdminUser>): List<AdminDevice> = kotlinx.coroutines.coroutineScope {
@@ -675,7 +682,7 @@ class CloudSync(
                 try {
                     base.collection("users").document(u.uid).collection("devices").get().await().documents.map { d ->
                         AdminDevice(u.email, u.name, d.getString("name")?.takeIf { it.isNotBlank() } ?: "غير معروف",
-                            d.getBoolean("tv") == true, d.getString("version"), d.getLong("lastSeen") ?: 0)
+                            d.getBoolean("tv") == true, d.getString("version"), d.getLong("lastSeen") ?: 0, d.getLong("installs")?.toInt() ?: 0)
                     }
                 } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
             }
@@ -1500,6 +1507,7 @@ class CloudSync(
         const val HEARTBEAT_MS = 2 * 60_000L
         const val HIST_MARGIN_MS = 60 * 60_000L
         const val KEY_DEVICE_ID = "deviceId"
+        const val KEY_COUNTED_BUILD = "countedBuild"
         const val KEY_DEVICE_NAME = "deviceName"
         const val KEY_SIGNIN_AT = "signedInAt"
         const val KEY_RELOGIN = "reloginArmed"

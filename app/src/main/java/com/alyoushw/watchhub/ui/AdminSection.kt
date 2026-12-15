@@ -15,7 +15,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,6 +101,136 @@ private fun Bar(percent: Int, modifier: Modifier = Modifier) {
     }
 }
 
+private class AdminPerson(val name: String, val devices: List<CloudSync.AdminDevice>) {
+    val lastSeen get() = devices.maxOf { it.lastSeen }
+    val installs get() = devices.sumOf { it.installs }
+}
+
+private fun verOf(v: String?) = v?.substringBefore('-')?.trim()?.toIntOrNull() ?: 0
+
+private fun shortWhen(ms: Long): String {
+    if (ms <= 0) return "—"
+    val day = SimpleDateFormat("yyyyMMdd", Locale.ENGLISH)
+    val time = SimpleDateFormat("HH:mm", Locale.ENGLISH).format(Date(ms))
+    return if (day.format(Date(ms)) == day.format(Date())) "اليوم $time"
+    else SimpleDateFormat("d/M", Locale.ENGLISH).format(Date(ms)) + "  " + time
+}
+
+@Composable
+private fun StatTile(value: String, label: String, modifier: Modifier) {
+    Column(
+        modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(value, color = Gold, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun CountPill(text: String, gold: Boolean) {
+    Text(
+        text, fontSize = 12.sp, color = if (gold) Gold else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 8.dp, vertical = 2.dp),
+    )
+}
+
+/** «التحميلات»: GitHub's download count per version (10 and newer), then every person with the app, newest first, tap to see their devices. */
+@Composable
+private fun AdminDownloads(users: List<CloudSync.AdminUser>?, error: String?) {
+    val cloud = appContainer().cloud
+    val updater = appContainer().updater
+    var downloads by remember { mutableStateOf<Map<Int, Int>?>(null) }
+    LaunchedEffect(Unit) { downloads = updater.downloadsByVersion(10) }
+    var devices by remember { mutableStateOf<List<CloudSync.AdminDevice>?>(null) }
+    LaunchedEffect(users) { if (users != null) devices = cloud.adminDevices(users) }
+    var expanded by remember { mutableStateOf<String?>(null) }
+
+    val onTen = devices?.filter { verOf(it.version) >= 10 }
+    val people = onTen?.groupBy { it.email ?: it.person ?: "بدون إيميل" }
+        ?.map { (k, ds) -> AdminPerson(k, ds.sortedByDescending { it.lastSeen }) }
+        ?.sortedByDescending { it.lastSeen }
+    val dl = downloads
+
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        StatTile(dl?.values?.sum()?.toString() ?: "…", "تحميل", Modifier.weight(1f))
+        StatTile(people?.size?.toString() ?: "…", "شخص", Modifier.weight(1f))
+        StatTile(onTen?.size?.toString() ?: "…", "جهاز", Modifier.weight(1f))
+    }
+
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("التحميلات حسب الإصدار", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Text("من الإصدار 10", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Card {
+        if (dl == null) Text("نحمّل…", fontSize = 13.sp)
+        else if (dl.isEmpty()) Text("ما قدرنا نجيب الأرقام الحين", fontSize = 13.sp)
+        else {
+            val top = dl.values.maxOrNull()?.coerceAtLeast(1) ?: 1
+            dl.entries.sortedByDescending { it.key }.forEach { (v, n) ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("الإصدار $v", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.width(84.dp))
+                    Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                        Box(Modifier.fillMaxWidth((n.toFloat() / top).coerceIn(0.02f, 1f)).height(8.dp).clip(RoundedCornerShape(4.dp)).background(Gold))
+                    }
+                    Text("$n", fontWeight = FontWeight.Bold, modifier = Modifier.width(44.dp))
+                }
+            }
+        }
+    }
+    Text("التحميلات تشمل الرابط والتحديث من داخل التطبيق وتحديثاتك الصامتة.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("الأشخاص اللي عندهم التطبيق", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        people?.let { Text("${it.size} شخص · الأحدث أولاً", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+    Card {
+        if (people == null) Text("نحمّل…", fontSize = 13.sp)
+        else if (people.isEmpty()) Text("ما فيه أحد للحين", fontSize = 13.sp)
+        people?.forEach { p ->
+            val isOpen = expanded == p.name
+            Row(
+                Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))
+                    .clickable { expanded = if (isOpen) null else p.name }.padding(vertical = 8.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                    Text(p.name.take(1).uppercase(), color = Gold, fontWeight = FontWeight.Bold)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(p.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("آخر دخول: ${shortWhen(p.lastSeen)} · إصدار ${p.devices.maxOf { verOf(it.version) }}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (p.installs > 0) CountPill(if (p.installs == 1) "تحميل واحد" else "${p.installs} تحميلات", gold = true)
+                    CountPill(if (p.devices.size == 1) "جهاز واحد" else "${p.devices.size} أجهزة", gold = false)
+                }
+                Icon(
+                    if (isOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null,
+                    tint = if (isOpen) Gold else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp),
+                )
+            }
+            if (isOpen) p.devices.forEach { d ->
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 46.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(if (d.tv) WhIcons.Tv else WhIcons.Phone, contentDescription = null, tint = Gold, modifier = Modifier.size(20.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(d.device, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${if (d.tv) "تلفاز" else "جوال"} · ${shortWhen(d.lastSeen)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    CountPill((if (d.installs > 0) "حمّل ${d.installs} · " else "") + "v${verOf(d.version)}", gold = false)
+                }
+            }
+        }
+    }
+    Text("التحميلات عند كل إيميل تنحسب من هالتحديث وطالع. اللي ما سجّل دخول يدخل في المجموع فوق بس.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 /** Owner only: who is registered, and each person's account laid out like the app, tap a title to open it. */
 @Composable
 fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) -> Unit = { _, _ -> }) {
@@ -121,13 +256,19 @@ fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) 
     }
 
     var reports by remember { mutableStateOf<List<CloudSync.Report>>(emptyList()) }
-    var showReports by remember { mutableStateOf(startOnReports) }
+    var tab by remember { mutableIntStateOf(if (startOnReports) 1 else 0) }
+    val showReports = tab == 1
     val scope = rememberCoroutineScope()
     LaunchedEffect(reload) { runCatching { cloud.adminReports() }.onSuccess { reports = it } }
     val openCount = reports.count { !it.done }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(modifier = Modifier.focusFrame(), selected = !showReports, onClick = { showReports = false }, label = { Text("المسجلين") })
-        FilterChip(modifier = Modifier.focusFrame(), selected = showReports, onClick = { showReports = true }, label = { Text("البلاغات" + if (openCount > 0) " ($openCount)" else "") })
+        FilterChip(modifier = Modifier.focusFrame(), selected = tab == 0, onClick = { tab = 0 }, label = { Text("المسجلين") })
+        FilterChip(modifier = Modifier.focusFrame(), selected = tab == 1, onClick = { tab = 1 }, label = { Text("البلاغات" + if (openCount > 0) " ($openCount)" else "") })
+        FilterChip(modifier = Modifier.focusFrame(), selected = tab == 2, onClick = { tab = 2 }, label = { Text("التحميلات") })
+    }
+    if (tab == 2) {
+        AdminDownloads(users, error)
+        return
     }
     if (showReports) {
         if (reports.isEmpty()) Text("ما فيه بلاغات")
@@ -166,33 +307,6 @@ fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) 
     users?.let { list ->
         Text("العدد: ${list.size}", fontWeight = FontWeight.Bold)
         val updater = appContainer().updater
-        // Downloads from version 10 on (GitHub's own count), and the devices of the people on those versions.
-        var downloads by remember { mutableStateOf<Map<Int, Int>?>(null) }
-        LaunchedEffect(reload) { downloads = updater.downloadsByVersion(10) }
-        Card {
-            Text("التحميلات من النسخة 10", fontWeight = FontWeight.Bold)
-            val d = downloads
-            if (d == null) Text("نحمّل…", fontSize = 13.sp)
-            else {
-                Text("المجموع: ${d.values.sum()}", fontWeight = FontWeight.Bold, color = Gold)
-                Text(d.entries.joinToString(" · ") { "v${it.key}: ${it.value}" }, fontSize = 13.sp)
-                Text("يشمل كل تحميل للتطبيق من الرابط أو من التحديث داخل التطبيق، وتحميلات تحديثاتك الصامتة.", fontSize = 11.sp)
-            }
-            // Who has it: every signed-in device on version 10 or newer, with its person's e-mail (the owner's own included).
-            var devices by remember { mutableStateOf<List<CloudSync.AdminDevice>?>(null) }
-            LaunchedEffect(list) { devices = cloud.adminDevices(list) }
-            fun ver(v: String?) = v?.substringBefore('-')?.trim()?.toIntOrNull() ?: 0
-            val others = devices?.filter { ver(it.version) >= 10 }
-            Text("مين عنده التطبيق (النسخة 10 وأحدث)", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
-            if (others == null) Text("نحمّل…", fontSize = 13.sp)
-            else {
-                Text("${others.size} جهاز عند ${others.map { it.email ?: it.person }.distinct().size} شخص", color = Gold, fontWeight = FontWeight.Bold)
-                others.sortedWith(compareBy<CloudSync.AdminDevice> { it.email ?: "" }.thenByDescending { it.lastSeen }).forEach { d ->
-                    Text("${d.email ?: d.person ?: "بدون إيميل"} · ${d.device} (${if (d.tv) "تلفاز" else "جوال/شاشة"}) · v${ver(d.version)} · ${whenText(d.lastSeen)}", fontSize = 13.sp)
-                }
-            }
-            Text("اللي ما سجّل دخول بحساب قوقل ما يظهر هنا.", fontSize = 11.sp)
-        }
         // Who already runs the newest build (people on builds from before this count show as «نسخة قديمة»).
         // «Newest» is the last official release (a test build only the owner has does not make everyone else «old»).
         val official by produceState<Int?>(null) { value = updater.latestOfficialCode() }
