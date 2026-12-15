@@ -132,6 +132,35 @@ class Updater(private val context: Context) {
         }.getOrNull()
     }
 
+    /**
+     * How many times the app was downloaded from GitHub for each shown version from [from] on (all builds of a version
+     * together: the in-app update, the link and the owner's own silent builds), or null when GitHub did not answer.
+     */
+    suspend fun downloadsByVersion(from: Int): Map<Int, Int>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val out = sortedMapOf<Int, Int>()
+            for (page in 1..6) {
+                val arr = http.newCall(
+                    Request.Builder().url("https://api.github.com/repos/alyoushw/watch-hub/releases?per_page=100&page=$page")
+                        .header("Accept", "application/vnd.github+json").build(),
+                ).execute().use { res ->
+                    if (!res.isSuccessful) throw IllegalStateException("HTTP ${res.code}")
+                    json.parseToJsonElement(res.body?.string().orEmpty()).jsonArray
+                }
+                for (e in arr) {
+                    val o = e.jsonObject
+                    val name = o["name"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+                    val v = Regex("^Watch Hub v(\\d+)$").find(name)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                    if (v < from) continue
+                    val n = runCatching { o["assets"]?.jsonArray?.sumOf { it.jsonObject["download_count"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0 } }.getOrNull() ?: 0
+                    out[v] = (out[v] ?: 0) + n
+                }
+                if (arr.size < 100) break
+            }
+            out.toMap()
+        }.getOrNull()
+    }
+
     /** "لاحقاً": hides this build's card until a newer one comes. */
     fun dismiss(update: AppUpdate) {
         prefs.edit().putInt(KEY_DISMISSED, update.build).apply()

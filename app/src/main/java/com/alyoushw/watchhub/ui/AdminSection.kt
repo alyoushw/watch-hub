@@ -165,9 +165,26 @@ fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) 
     if (users == null && error == null) Text("نحمّل…")
     users?.let { list ->
         Text("العدد: ${list.size}", fontWeight = FontWeight.Bold)
+        val updater = appContainer().updater
+        // Downloads from version 10 on (GitHub's own count), and the devices of the people on those versions.
+        val downloads by produceState<Map<Int, Int>?>(null, reload) { value = updater.downloadsByVersion(10) }
+        Card {
+            Text("التحميلات من النسخة 10", fontWeight = FontWeight.Bold)
+            val d = downloads
+            if (d == null) Text("نحمّل…", fontSize = 13.sp)
+            else {
+                Text("المجموع: ${d.values.sum()}", fontWeight = FontWeight.Bold, color = Gold)
+                Text(d.entries.joinToString(" · ") { "v${it.key}: ${it.value}" }, fontSize = 13.sp)
+                Text("يشمل كل تحميل للتطبيق من الرابط أو من التحديث داخل التطبيق، وتحميلات تحديثاتك الصامتة.", fontSize = 11.sp)
+            }
+            val recent = list.filter { (it.version?.substringBefore('-')?.trim()?.toIntOrNull() ?: 0) >= 10 }
+            Text("أجهزة المسجلين على النسخة 10 وأحدث: ${recent.size}", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
+            recent.groupingBy { it.device?.takeIf { n -> n.isNotBlank() } ?: "غير معروف" }.eachCount()
+                .entries.sortedByDescending { it.value }.forEach { Text("${it.key}: ${it.value}", fontSize = 13.sp) }
+            Text("آخر جهاز دخل منه كل مسجّل. اللي ما سجّل دخول بحساب قوقل ما يظهر هنا.", fontSize = 11.sp)
+        }
         // Who already runs the newest build (people on builds from before this count show as «نسخة قديمة»).
         // «Newest» is the last official release (a test build only the owner has does not make everyone else «old»).
-        val updater = appContainer().updater
         val official by produceState<Int?>(null) { value = updater.latestOfficialCode() }
         val newest = official ?: list.maxOfOrNull { it.build } ?: 0
         if (newest > 0) Text("على آخر نسخة: ${list.count { it.build >= newest }} من ${list.size}", fontWeight = FontWeight.Bold, color = Gold)
