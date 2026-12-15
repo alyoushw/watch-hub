@@ -225,6 +225,7 @@ class YouTubeTvActivity : ComponentActivity() {
                     onHistory = ::openHistory,
                     controlsAt = controlsAt.longValue,
                     videoPaused = videoPaused.value,
+                    videoTitle = videoTitle.value,
                     onPrevious = { videoStep(false) },
                     onNext = { videoStep(true) },
                     onPlayPause = {
@@ -336,7 +337,17 @@ class YouTubeTvActivity : ComponentActivity() {
     private val controlsAt = androidx.compose.runtime.mutableLongStateOf(0L)
     private val videoPaused = androidx.compose.runtime.mutableStateOf(false)
 
+    private val videoTitle = androidx.compose.runtime.mutableStateOf("" to "")
+
     private inner class TapBridge {
+        /** The playing video's name and channel, read from the page with each tap. */
+        @android.webkit.JavascriptInterface
+        fun info(title: String?, channel: String?) {
+            val t = title.orEmpty().take(200)
+            val c = channel.orEmpty().take(100)
+            runOnUiThread { videoTitle.value = t to c }
+        }
+
         @android.webkit.JavascriptInterface
         fun tap(paused: Boolean) {
             runOnUiThread {
@@ -421,9 +432,30 @@ class YouTubeTvActivity : ComponentActivity() {
                 w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE))
                 w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE))
             }
+            // From a video (and the ones played after it), back goes to the page it was opened from, not the videos before.
+            isWatch(w.url) -> {
+                val list = w.copyBackForwardList()
+                val cur = list.currentIndex
+                var i = cur - 1
+                while (i >= 0 && !isYoutubePage(list.getItemAtIndex(i)?.url)) i--
+                if (i >= 0) w.goBackOrForward(i - cur)
+                else w.loadUrl("https://" + (android.net.Uri.parse(w.url).host?.takeIf { it.endsWith("youtube.com") } ?: "www.youtube.com") + "/")
+            }
             w.canGoBack() -> w.goBack()
             else -> leave()
         }
+    }
+
+    private fun isWatch(url: String?): Boolean {
+        val u = url?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() } ?: return false
+        val path = u.path.orEmpty()
+        return u.host.orEmpty().endsWith("youtube.com") && (path.startsWith("/watch") || path.startsWith("/shorts/"))
+    }
+
+    /** A YouTube page that is not a video (home, search, history, a channel…). */
+    private fun isYoutubePage(url: String?): Boolean {
+        val u = url?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() } ?: return false
+        return u.host.orEmpty().endsWith("youtube.com") && !isWatch(url)
     }
 
     /**
@@ -812,6 +844,7 @@ private fun YouTubeScreen(
     onHistory: () -> Unit,
     controlsAt: Long,
     videoPaused: Boolean,
+    videoTitle: Pair<String, String>,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onPlayPause: () -> Unit,
@@ -917,7 +950,7 @@ private fun YouTubeScreen(
             }
 
             if (panel == 0 && !tvInterface) {
-                CenterControls(controlsAt, videoPaused, onPrevious, onPlayPause, onNext, onControlsUsed)
+                CenterControls(controlsAt, videoPaused, onPrevious, onPlayPause, onNext, onControlsUsed, videoTitle.first, videoTitle.second)
             }
 
             // The floating tools (placed, shown and sized as chosen in their settings).

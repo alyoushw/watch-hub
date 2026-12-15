@@ -616,6 +616,13 @@ internal val SeekScript = """
         // One tap in full screen: the app's own buttons (play / pause, next, previous), not YouTube's pause.
         if (fs() && window.WHTap) {
           e.preventDefault(); e.stopImmediatePropagation();
+          try {
+            var md = navigator.mediaSession && navigator.mediaSession.metadata;
+            var tt = (md && md.title) || ((document.querySelector('#movie_player .ytp-title-link, h1.ytd-watch-metadata, .slim-video-information-title') || {}).textContent || '');
+            if (!tt) tt = document.title.replace(/^\(\d+\)\s*/, '').replace(/\s*-\s*YouTube$/, '');
+            var ch = (md && md.artist) || ((document.querySelector('#owner #channel-name a, ytd-channel-name a, .slim-owner-channel-name') || {}).textContent || '');
+            if (WHTap.info) WHTap.info(String(tt).trim(), String(ch).trim());
+          } catch (x) {}
           WHTap.tap(!!v.paused);
         }
       }, {capture: true, passive: false});
@@ -625,8 +632,8 @@ internal val SeekScript = """
         if (!name) return;
         var p = document.getElementById('movie_player') || (e.target && e.target.closest && e.target.closest('.html5-video-player'));
         try {
-          if (p && p.setPlaybackQualityRange) p.setPlaybackQualityRange(name, name);
-          if (p && p.setPlaybackQuality) p.setPlaybackQuality(name);
+          // A ceiling, not a fixed quality: on a slow line YouTube can still step down instead of stopping to load.
+          if (p && p.setPlaybackQualityRange) p.setPlaybackQualityRange('tiny', name);
         } catch (x) {}
       }, true);
     })();
@@ -664,6 +671,8 @@ internal fun BoxScope.CenterControls(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onUsed: () -> Unit,
+    title: String = "",
+    channel: String = "",
 ) {
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(shownAt) {
@@ -677,6 +686,31 @@ internal fun BoxScope.CenterControls(
             RoundControl(PlayerIcons.Previous, "الفيديو السابق", 60.dp) { onPrevious(); onUsed() }
             RoundControl(if (paused) Icons.Filled.PlayArrow else PlayerIcons.Pause, if (paused) "تشغيل" else "إيقاف", 78.dp) { onPlayPause(); onUsed() }
             RoundControl(PlayerIcons.Next, "الفيديو التالي", 60.dp) { onNext(); onUsed() }
+        }
+    }
+    // The video's name and channel on top, as in YouTube's own player, shown and hidden with the buttons.
+    if (title.isNotBlank()) {
+        AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent)))
+                    .padding(start = 84.dp, end = 24.dp, top = 14.dp, bottom = 28.dp),
+            ) {
+                Text(
+                    title, color = Color.White, fontSize = 17.sp, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    style = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Content),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (channel.isNotBlank()) {
+                    Text(
+                        channel, color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        style = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Content),
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    )
+                }
+            }
         }
     }
 }
