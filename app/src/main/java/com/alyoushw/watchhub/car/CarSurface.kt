@@ -61,6 +61,8 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         override fun onClick(x: Float, y: Float) { tap(x, y) }
         override fun onScroll(distanceX: Float, distanceY: Float) { drag(distanceX, distanceY) }
         override fun onFling(velocityX: Float, velocityY: Float) { ui.flingNow(velocityX, velocityY) }
+        // The car turns a quick double tap into a zoom: on a video it is the two taps (seeking).
+        override fun onScale(focusX: Float, focusY: Float, scaleFactor: Float) { scale(focusX, focusY) }
     }
 
     init {
@@ -158,8 +160,31 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         ev.recycle()
     }
 
+    private var tapAt = 0L
+    private var tapX = 0f
+    private var tapY = 0f
+    private var scaleAt = 0L
+
+    /**
+     * A double tap reaches the app as a zoom, not as a second tap. On a video (the player, YouTube) it becomes the two
+     * taps there, so two taps on a side seek: only the second when the first already came as a tap. A pinch sends many
+     * zooms in a row: only its first one counts.
+     */
+    private fun scale(fx: Float, fy: Float) {
+        val now = SystemClock.uptimeMillis()
+        val burst = now - scaleAt < 400
+        scaleAt = now
+        if (burst || !ui.onVideo()) return
+        val (x, y) = if (fx >= 0f && fy >= 0f) fx to fy else ui.lastTouch
+        if (ui.hitAt(x, y) != null) return
+        val near = Math.abs(x - tapX) < (shape?.first ?: 1000) * 0.15f && Math.abs(y - tapY) < (shape?.second ?: 600) * 0.3f
+        if (now - tapAt < 800 && near) tap(x, y)
+        else { tap(x, y); main.postDelayed({ tap(x, y) }, 120) }
+    }
+
     private fun tap(x: Float, y: Float) {
         finishDrag()
+        tapAt = SystemClock.uptimeMillis(); tapX = x; tapY = y
         // The floating tools and their panels: pressed here, by where they are (over a video the tap may not reach them).
         val press = runCatching { ui.hitAt(x, y)?.action?.invoke() }.getOrNull()
         if (press != null) {

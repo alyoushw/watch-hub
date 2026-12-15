@@ -219,6 +219,8 @@ class CarUiState(
     /** The tools' and panels' buttons a car tap presses straight away (see carHit). */
     internal val pressAreas = HashMap<Any, CarPress>()
     /** What a car tap at (x, y) does without going through the screen: null when nothing takes it there. */
+    /** A video is on the screen: the player, or YouTube (its page or its full screen). */
+    fun onVideo(): Boolean = stack.lastOrNull() == CarPlayerPage || (stack.isEmpty() && tab.value == CarTab.YOUTUBE)
     internal fun hitAt(x: Float, y: Float): CarPress? = hitPick(pressAreas.values, x, y)
     /** YouTube's picture shape and zoom (one choice for every video), here so its panel can show over a full-screen video. */
     private val ytPrefs get() = ctx.getSharedPreferences("youtube", android.content.Context.MODE_PRIVATE)
@@ -1360,8 +1362,8 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
         val side = tapSide(x, width)
         val now = android.os.SystemClock.uptimeMillis()
         val canSeek = s.tools.seekTap.value && !live && side != 0
-        // The car's taps come a little slower than a finger's: two taps up to half a second apart count as two.
-        if (canSeek && side == taps.side && now - taps.at < 500) {
+        // The car's taps come slower than a finger's: two taps up to 0.7 seconds apart count as two.
+        if (canSeek && side == taps.side && now - taps.at < 700) {
             taps.wait?.cancel(); taps.wait = null
             taps.count++; taps.at = now
             val step = s.tools.seekStep.intValue * 1000L
@@ -1373,7 +1375,7 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
         taps.wait?.cancel()
         if (canSeek) {
             // Wait to see whether a second tap comes before showing or hiding the buttons.
-            taps.wait = tapScope.launch { delay(500); controls = !controls; touched = System.currentTimeMillis() }
+            taps.wait = tapScope.launch { delay(700); controls = !controls; touched = System.currentTimeMillis() }
         } else { controls = !controls; touched = System.currentTimeMillis() }
     }
     Box(Modifier.fillMaxSize().background(Color.Black)
@@ -1630,7 +1632,7 @@ internal const val CarAutoFullJs = """(function(){
 /**
  * Seeking on the video: two taps on its right side go forward `__whSeek.step` seconds, on its left side back (each
  * more tap one more step); a sideways swipe seeks (the whole width = 90 seconds). A gold label shows how far.
- * The car's taps come a little slower than a finger's, so two taps may be up to half a second apart.
+ * The car's taps come slower than a finger's, so two taps may be up to 0.7 seconds apart.
  */
 internal const val CarSeekJs = """(function(){
   if (window.__whSk) return; window.__whSk = 1;
@@ -1687,7 +1689,7 @@ internal const val CarSeekJs = """(function(){
     var r = (playerOf(e.target) || v).getBoundingClientRect();
     var x = t.clientX - r.left, side = x > r.width * 0.6 ? 1 : (x < r.width * 0.4 ? -1 : 0);
     var now = Date.now();
-    if (side !== 0 && side === lastSide && now - lastT < 500) {
+    if (side !== 0 && side === lastSide && now - lastT < 700) {
       e.preventDefault(); e.stopImmediatePropagation();
       count++;
       var step = cfg().step || 10;
