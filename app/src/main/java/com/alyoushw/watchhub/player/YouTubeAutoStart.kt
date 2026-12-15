@@ -98,7 +98,7 @@ object YouTubeAutoStart {
         val e = early(context)
         if (!e.contains("bootId")) return null
         fun t(k: String) = if (e.contains(k)) "بعد ${e.getLong(k, 0)} ثانية" else "ما وصلت"
-        return "آخر تشغيل للجهاز:\n• وصلت رسالة التشغيل: ${t("t_boot")}\n" +
+        return "آخر تشغيل للجهاز:\n• الرسالة المبكرة: ${t("t_early")}\n• الرسالة العادية: ${t("t_boot")}\n" +
             "• انفتح يوتيوب: ${if (e.contains("t_open")) "بعد ${e.getLong("t_open", 0)} ثانية" else "ما انفتح"}"
     }
 }
@@ -107,22 +107,39 @@ object YouTubeAutoStart {
 class YouTubeBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val what = when (intent.action) {
+            Intent.ACTION_LOCKED_BOOT_COMPLETED -> "early"
             Intent.ACTION_BOOT_COMPLETED, "android.intent.action.QUICKBOOT_POWERON", "com.htc.intent.action.QUICKBOOT_POWERON" -> "boot"
             else -> return
         }
         YouTubeAutoStart.note(context, what)
         if (!YouTubeAutoStart.onBoot(context) || YouTubeAutoStart.openedThisBoot(context)) return
-        YouTubeAutoStart.markOpened(context)
-        val wait = YouTubeAutoStart.delay(context) * 1000L
         val app = context.applicationContext
-        if (wait <= 0) {
-            YouTubeAutoStart.open(app, auto = true)
-            return
-        }
-        // Waiting: the app stays running for it (right after start-up there is plenty of room).
-        val done = goAsync()
+        val um = context.getSystemService(android.os.UserManager::class.java)
+        fun unlocked() = um?.isUserUnlocked != false
+        val wait = YouTubeAutoStart.delay(context) * 1000L
         val main = Handler(Looper.getMainLooper())
-        main.postDelayed({ runCatching { done.finish() } }, minOf(wait, 9_000L))
-        main.postDelayed({ YouTubeAutoStart.open(app, auto = true) }, wait)
+        // The early message (it comes long before the regular one, which waits behind every other app): YouTube
+        // opens as soon as the device unlocks, a moment later on a car box. Not unlocked within 9 s: the regular
+        // message opens it.
+        val done = goAsync()
+        val started = SystemClock.elapsedRealtime()
+        fun tryOpen() {
+            if (!unlocked()) {
+                if (SystemClock.elapsedRealtime() - started < 9_000L) main.postDelayed({ tryOpen() }, 250) else runCatching { done.finish() }
+                return
+            }
+            if (YouTubeAutoStart.openedThisBoot(context)) { runCatching { done.finish() }; return }
+            YouTubeAutoStart.markOpened(context)
+            runCatching { (app as? com.alyoushw.watchhub.WatchHubApp)?.startUnlocked() }
+            if (wait <= 0) {
+                YouTubeAutoStart.open(app, auto = true)
+                runCatching { done.finish() }
+                return
+            }
+            // Waiting: the app stays running for it (right after start-up there is plenty of room).
+            main.postDelayed({ runCatching { done.finish() } }, minOf(wait, 9_000L))
+            main.postDelayed({ YouTubeAutoStart.open(app, auto = true) }, wait)
+        }
+        tryOpen()
     }
 }

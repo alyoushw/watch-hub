@@ -273,6 +273,29 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        // Woken by the early start-up message (car box), before the device is unlocked: the app's files cannot be read
+        // yet, so everything waits for the unlock (a moment later on a box with no lock screen).
+        val um = getSystemService(android.os.UserManager::class.java)
+        if (um != null && !um.isUserUnlocked) {
+            runCatching {
+                registerReceiver(object : android.content.BroadcastReceiver() {
+                    override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+                        runCatching { unregisterReceiver(this) }
+                        startUnlocked()
+                    }
+                }, android.content.IntentFilter(android.content.Intent.ACTION_USER_UNLOCKED))
+            }
+            return
+        }
+        startUnlocked()
+    }
+
+    private var unlockedStarted = false
+
+    /** The app's real start, once the device is unlocked (at once, normally). */
+    fun startUnlocked() {
+        if (unlockedStarted) return
+        unlockedStarted = true
         // Last run's crash goes to the site (once), so it can be fixed without asking for a screenshot.
         // Any link is removed first in case it carried an Xtream user/password.
         Thread { runCatching { uploadLastCrash() } }.start()
