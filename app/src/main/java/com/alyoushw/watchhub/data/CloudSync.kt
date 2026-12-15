@@ -20,6 +20,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -648,6 +650,9 @@ class CloudSync(
 
     data class AdminUser(val uid: String, val email: String?, val name: String?, val lastSeen: Long, val device: String?, val photo: String? = null, val build: Int = 0, val version: String? = null)
 
+    /** Whether [email] is the owner's own (left out of the owner's «who has it» list). */
+    fun isOwner(email: String?) = email.equals(ADMIN_EMAIL, ignoreCase = true)
+
     /** True for the owner's account. The real lock is in firestore.rules; this only shows the page. */
     val isAdmin: Boolean
         get() = (state.value as? State.SignedIn)?.email.equals(ADMIN_EMAIL, ignoreCase = true)
@@ -660,6 +665,24 @@ class CloudSync(
             val (b, v) = newestBuild(d)
             AdminUser(d.id, d.getString("email"), d.getString("name"), d.getLong("lastSeen") ?: 0, d.getString("device"), d.getString("photo"), b, v)
         }.sortedByDescending { it.lastSeen }
+    }
+
+    /** One signed-in device of a person, as it reported itself (name, TV or not, app version, last use). */
+    data class AdminDevice(val email: String?, val person: String?, val device: String, val tv: Boolean, val version: String?, val lastSeen: Long)
+
+    /** Every device of [users] (each person's «أجهزتي» list), for the owner's page. */
+    suspend fun adminDevices(users: List<AdminUser>): List<AdminDevice> = kotlinx.coroutines.coroutineScope {
+        val base = db ?: return@coroutineScope emptyList()
+        users.map { u ->
+            async {
+                try {
+                    base.collection("users").document(u.uid).collection("devices").get().await().documents.map { d ->
+                        AdminDevice(u.email, u.name, d.getString("name")?.takeIf { it.isNotBlank() } ?: "غير معروف",
+                            d.getBoolean("tv") == true, d.getString("version"), d.getLong("lastSeen") ?: 0)
+                    }
+                } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+            }
+        }.awaitAll().flatten()
     }
 
     /** The newest build among a person's devices (and its version name), not just the device that wrote last. */

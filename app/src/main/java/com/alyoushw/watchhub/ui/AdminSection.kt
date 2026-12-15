@@ -177,11 +177,19 @@ fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) 
                 Text(d.entries.joinToString(" · ") { "v${it.key}: ${it.value}" }, fontSize = 13.sp)
                 Text("يشمل كل تحميل للتطبيق من الرابط أو من التحديث داخل التطبيق، وتحميلات تحديثاتك الصامتة.", fontSize = 11.sp)
             }
-            val recent = list.filter { (it.version?.substringBefore('-')?.trim()?.toIntOrNull() ?: 0) >= 10 }
-            Text("أجهزة المسجلين على النسخة 10 وأحدث: ${recent.size}", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
-            recent.groupingBy { it.device?.takeIf { n -> n.isNotBlank() } ?: "غير معروف" }.eachCount()
-                .entries.sortedByDescending { it.value }.forEach { Text("${it.key}: ${it.value}", fontSize = 13.sp) }
-            Text("آخر جهاز دخل منه كل مسجّل. اللي ما سجّل دخول بحساب قوقل ما يظهر هنا.", fontSize = 11.sp)
+            // Who has it: every signed-in device on version 10 or newer, with its person's e-mail (the owner's own left out).
+            val devices by produceState<List<CloudSync.AdminDevice>?>(null, list) { value = cloud.adminDevices(list) }
+            fun ver(v: String?) = v?.substringBefore('-')?.trim()?.toIntOrNull() ?: 0
+            val others = devices?.filter { ver(it.version) >= 10 && !cloud.isOwner(it.email) }
+            Text("مين عنده التطبيق (النسخة 10 وأحدث)", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
+            if (others == null) Text("نحمّل…", fontSize = 13.sp)
+            else {
+                Text("${others.size} جهاز عند ${others.map { it.email ?: it.person }.distinct().size} شخص (غيرك)", color = Gold, fontWeight = FontWeight.Bold)
+                others.sortedWith(compareBy<CloudSync.AdminDevice> { it.email ?: "" }.thenByDescending { it.lastSeen }).forEach { d ->
+                    Text("${d.email ?: d.person ?: "بدون إيميل"} · ${d.device} (${if (d.tv) "تلفاز" else "جوال/شاشة"}) · v${ver(d.version)} · ${whenText(d.lastSeen)}", fontSize = 13.sp)
+                }
+            }
+            Text("اللي ما سجّل دخول بحساب قوقل ما يظهر هنا.", fontSize = 11.sp)
         }
         // Who already runs the newest build (people on builds from before this count show as «نسخة قديمة»).
         // «Newest» is the last official release (a test build only the owner has does not make everyone else «old»).
