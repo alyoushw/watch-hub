@@ -438,7 +438,11 @@ class SettingsStore(context: Context) {
     }
 
     /** The «كوره» site; empty means the built-in address. */
-    private val _koraUrl = MutableStateFlow(prefs.getString("kora_url", "").orEmpty())
+    private val _koraUrl = MutableStateFlow(newVip(prefs.getString("kora_url", "").orEmpty()))
+
+    /** The old VIP address (plain http) becomes the new fixed secure one. */
+    private fun newVip(url: String): String =
+        if (url.trimEnd('/').equals("http://majed-vip.site", ignoreCase = true)) "https://majed-vip.site" else url
     val koraUrl: StateFlow<String> = _koraUrl.asStateFlow()
     val koraUrlUpdatedAt: Long get() = prefs.getLong("kora_url_at", 0)
     /** The account sync: the «كوره» address, and its saved login (cookies), follow the Google account. */
@@ -446,12 +450,14 @@ class SettingsStore(context: Context) {
     fun setKoraUrl(value: String) {
         var url = value.trim()
         if (url.isNotEmpty() && !url.startsWith("http://") && !url.startsWith("https://")) url = "https://$url"
+        url = newVip(url)
         prefs.edit().putString("kora_url", url).putLong("kora_url_at", System.currentTimeMillis()).apply()
         _koraUrl.value = url
         onKoraChanged?.invoke()
     }
-    fun setKoraUrlFromCloud(url: String, at: Long) {
+    fun setKoraUrlFromCloud(cloudUrl: String, at: Long) {
         if (at <= koraUrlUpdatedAt) return
+        val url = newVip(cloudUrl)
         prefs.edit().putString("kora_url", url).putLong("kora_url_at", at).apply()
         _koraUrl.value = url
     }

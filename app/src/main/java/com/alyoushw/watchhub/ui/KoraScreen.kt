@@ -604,7 +604,7 @@ fun KoraScreen(
 
 internal const val KORA_HOME = "https://majed-kooora.com/"
 /** Built-in VIP address, always offered beside the original in every build. */
-internal const val KORA_VIP = "http://majed-vip.site"
+internal const val KORA_VIP = "https://majed-vip.site"
 
 /** Fill the login form (first text field = username, the password field) and submit it once. The
  *  value is set through the native setter so React-style controlled inputs accept it. */
