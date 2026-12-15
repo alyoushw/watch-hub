@@ -368,14 +368,21 @@ class CarUiState(
         .build().also { p ->
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setPreferredAudioLanguages("ar").setPreferredTextLanguages("ar").build()
             applyQuality(p)
+            p.setPlaybackSpeed(speed.floatValue)
             p.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(state: Int) {
                     buffering.value = state == Player.STATE_BUFFERING
                     if (state == Player.STATE_READY) { message.value = null; duration.longValue = p.duration.coerceAtLeast(0) }
-                    if (state == Player.STATE_ENDED && current()?.entry?.isLive != true) { save(); if (index.intValue < queue.lastIndex) openAt(index.intValue + 1) }
+                    if (state == Player.STATE_ENDED && current()?.entry?.isLive != true) {
+                        save()
+                        // The sleep timer «at the end of this episode»: stop here.
+                        if (sleepEnd.value) { cancelSleep(); return }
+                        if (index.intValue < queue.lastIndex) openAt(index.intValue + 1)
+                    }
                 }
                 override fun onIsPlayingChanged(isPlaying: Boolean) { playing.value = isPlaying; if (!isPlaying) save() }
                 override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksVersion.intValue++ }
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { tracksVersion.intValue++ }
                 override fun onPlayerError(error: PlaybackException) {
                     if (nextAnimeServer()) return
                     val urls = current()?.urls.orEmpty()
@@ -504,6 +511,8 @@ class CarUiState(
         animeJob?.cancel()
         panel.value = null
         fitPanel.value = false
+        locked.value = false
+        cancelSleep()
         player?.stop()
         player?.clearMediaItems()
     }
@@ -528,6 +537,66 @@ class CarUiState(
             }.build()
         }
     }
+
+    // --- The player's lists, as on the phone: quality, speed, sleep timer, details, lock ---
+
+    /** The qualities of this video, highest first (one per height). */
+    fun videoTracks(): List<CarTrack> {
+        val p = player ?: return emptyList()
+        val out = ArrayList<CarTrack>()
+        for (g in p.currentTracks.groups) {
+            if (g.type != C.TRACK_TYPE_VIDEO) continue
+            for (i in 0 until g.length) {
+                if (!g.isTrackSupported(i)) continue
+                val f = g.getTrackFormat(i)
+                if (f.height <= 0) continue
+                out += CarTrack(heightLabel(f.width, f.height), g.isTrackSelected(i), g, i)
+            }
+        }
+        return out.sortedByDescending { it.group.getTrackFormat(it.index).height }.distinctBy { it.label }
+    }
+
+    /** No quality chosen for this video: the player picks (within the settings' quality). */
+    fun videoAuto(): Boolean = player?.trackSelectionParameters?.overrides?.keys?.none { it.type == C.TRACK_TYPE_VIDEO } ?: true
+
+    fun pickVideo(t: CarTrack?) {
+        val p = player ?: return
+        runCatching {
+            p.trackSelectionParameters = if (t == null) p.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
+            else p.trackSelectionParameters.buildUpon().setOverrideForType(TrackSelectionOverride(t.group.mediaTrackGroup, t.index)).build()
+        }
+        panel.value = null
+    }
+
+    val speed = mutableFloatStateOf(1f)
+    fun setSpeed(v: Float) { speed.floatValue = v; runCatching { player?.setPlaybackSpeed(v) }; panel.value = null }
+
+    /** The sleep timer: when it stops (0: off), or at the end of this episode. */
+    val sleepAt = mutableLongStateOf(0L)
+    val sleepEnd = mutableStateOf(false)
+    private var sleepJob: Job? = null
+    fun setSleep(minutes: Int) {
+        cancelSleep()
+        if (minutes < 0) sleepEnd.value = true
+        else if (minutes > 0) {
+            sleepAt.longValue = System.currentTimeMillis() + minutes * 60_000L
+            sleepJob = scope.launch {
+                delay(minutes * 60_000L)
+                player?.playWhenReady = false
+                save()
+                sleepAt.longValue = 0L
+            }
+        }
+        panel.value = null
+    }
+    fun cancelSleep() { sleepJob?.cancel(); sleepJob = null; sleepAt.longValue = 0L; sleepEnd.value = false }
+
+    /** The screen is locked against touches (the car's buttons and the steering wheel still work). */
+    val locked = mutableStateOf(false)
+
+    /** What is playing now: its picture and sound, for the details and the badges under the timeline. */
+    fun videoFormat(): androidx.media3.common.Format? = player?.videoFormat
+    fun audioFormat(): androidx.media3.common.Format? = player?.audioFormat
 
     fun textOff(): Boolean = player?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_TEXT) == true
 
@@ -669,7 +738,7 @@ fun CarApp(s: CarUiState, heightPx: Int) {
             // YouTube's picture panel, over the page and over its full-screen video.
             if (s.fitPanel.value && top == null && s.tab.value == CarTab.YOUTUBE) FitPanel(s.ytFit.value, gold, onChange = s::setYtFit) { s.fitPanel.value = false }
             // The floating tools, on every page (not over an open panel).
-            val panelOpen = s.fitPanel.value || s.panel.value != null || s.toolSettings.value
+            val panelOpen = s.fitPanel.value || s.panel.value != null || s.toolSettings.value || (top == CarPlayerPage && s.locked.value)
             if (!panelOpen) {
                 val ytOn = top == null && s.tab.value == CarTab.YOUTUBE
                 val fullScreen = top == CarPlayerPage || (ytOn && full != null) || (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value)
@@ -1368,9 +1437,14 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
     var labelAt by remember { mutableLongStateOf(0L) }
     LaunchedEffect(labelAt) { if (labelAt > 0L) { delay(1_000); seekLabel = null } }
     fun label(t: String) { seekLabel = t; labelAt = System.currentTimeMillis() }
+    // The lock: a touch shows it for a few seconds.
+    var lockHint by remember { mutableLongStateOf(0L) }
+    var showLock by remember { mutableStateOf(false) }
+    LaunchedEffect(lockHint) { if (lockHint > 0L) { showLock = true; delay(3_000); showLock = false } }
     val tapScope = rememberCoroutineScope()
     val taps = remember { object { var side = 0; var at = 0L; var count = 0; var wait: Job? = null } }
     fun onTap(x: Float, width: Float) {
+        if (s.locked.value) { lockHint = System.currentTimeMillis(); return }
         val side = tapSide(x, width)
         val now = android.os.SystemClock.uptimeMillis()
         val canSeek = s.tools.seekTap.value && !live && side != 0
@@ -1396,7 +1470,7 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
         .pointerInput(live) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                if (s.fitPanel.value || s.panel.value != null || s.toolSettings.value || !s.tools.seekSwipe.value) return@awaitEachGesture
+                if (s.locked.value || s.fitPanel.value || s.panel.value != null || s.toolSettings.value || !s.tools.seekSwipe.value) return@awaitEachGesture
                 val slop = viewConfiguration.touchSlop
                 var swiping = false
                 val start = s.positionNow()
@@ -1475,12 +1549,23 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
                 }
                 val audio = remember(s.tracksVersion.intValue) { s.tracks(C.TRACK_TYPE_AUDIO) }
                 val text = remember(s.tracksVersion.intValue) { s.tracks(C.TRACK_TYPE_TEXT) }
-                if (audio.size > 1) { RoundButton(PlayerIcons.Audio, gold, size = 50) { touch(); s.panel.value = C.TRACK_TYPE_AUDIO }; Spacer(Modifier.width(10.dp)) }
-                if (text.isNotEmpty()) { RoundButton(PlayerIcons.Subtitles, gold, size = 50) { touch(); s.panel.value = C.TRACK_TYPE_TEXT }; Spacer(Modifier.width(10.dp)) }
-                RoundButton(PlayerIcons.Aspect, gold, size = 50, filled = s.fit.value != VideoFit()) { touch(); s.fitPanel.value = true }
+                val video = remember(s.tracksVersion.intValue) { s.videoTracks() }
+                val b = 48
+                val gap = 8.dp
+                if (text.isNotEmpty()) { RoundButton(PlayerIcons.Subtitles, gold, size = b) { touch(); s.panel.value = C.TRACK_TYPE_TEXT }; Spacer(Modifier.width(gap)) }
+                if (video.size > 1) { RoundButton(PlayerIcons.Quality, gold, size = b, filled = !s.videoAuto()) { touch(); s.panel.value = C.TRACK_TYPE_VIDEO }; Spacer(Modifier.width(gap)) }
+                if (audio.size > 1) { RoundButton(PlayerIcons.Audio, gold, size = b) { touch(); s.panel.value = C.TRACK_TYPE_AUDIO }; Spacer(Modifier.width(gap)) }
+                RoundButton(PlayerIcons.Aspect, gold, size = b, filled = s.fit.value != VideoFit()) { touch(); s.fitPanel.value = true }
+                Spacer(Modifier.width(gap))
+                if (!live) { RoundButton(PlayerIcons.Speed, gold, size = b, filled = s.speed.floatValue != 1f) { touch(); s.panel.value = PANEL_SPEED }; Spacer(Modifier.width(gap)) }
+                RoundButton(PlayerIcons.Sleep, gold, size = b, filled = s.sleepAt.longValue > 0L || s.sleepEnd.value) { touch(); s.panel.value = PANEL_SLEEP }
+                Spacer(Modifier.width(gap))
+                RoundButton(PlayerIcons.Info, gold, size = b) { touch(); s.panel.value = PANEL_INFO }
+                Spacer(Modifier.width(gap))
+                RoundButton(PlayerIcons.Lock, gold, size = b) { s.locked.value = true; controls = false; lockHint = System.currentTimeMillis() }
                 // Back on the left end, where nothing of the car's covers it.
-                Spacer(Modifier.width(10.dp))
-                RoundButton(Icons.Filled.ArrowBack, gold, size = 50, mirror = true) { s.back() }
+                Spacer(Modifier.width(gap))
+                RoundButton(Icons.Filled.ArrowBack, gold, size = b, mirror = true) { s.back() }
             }
             // Middle: previous, back 10, play / pause, forward 10, next.
             Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1494,19 +1579,27 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
                 if (hasNext) RoundButton(PlayerIcons.Next, gold, size = 56, mirror = true) { touch(); s.openAt(s.index.intValue + 1) }
             }
             // Bottom: the timeline (a tap on it jumps there).
-            if (!live && s.duration.longValue > 0) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            // Under it, as on the phone: where it is, the picture's quality, frames and coding, and the time left.
+            val vod = !live && s.duration.longValue > 0
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
                 var dragging by remember { mutableStateOf<Float?>(null) }
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Slider(
+                    if (vod) Slider(
                         value = dragging ?: (s.position.longValue.toFloat() / s.duration.longValue).coerceIn(0f, 1f),
                         onValueChange = { touch(); dragging = it },
                         onValueChangeFinished = { dragging?.let { s.seekTo((it * s.duration.longValue).toLong()) }; dragging = null },
                         colors = SliderDefaults.colors(thumbColor = gold, activeTrackColor = gold, inactiveTrackColor = Color(0x55FFFFFF)),
                     )
-                    Row(Modifier.fillMaxWidth()) {
-                        Text(clock(s.position.longValue), color = TextMain, fontSize = 14.sp)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (vod) Text(clock(s.position.longValue), color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        val vf = s.videoFormat()
+                        listOfNotNull(
+                            vf?.let { heightLabel(it.width, it.height) }?.takeIf { it.isNotEmpty() },
+                            vf?.let { fpsLabel(it.frameRate) },
+                            codecName(vf?.sampleMimeType),
+                        ).forEach { Badge(it) }
                         Spacer(Modifier.weight(1f))
-                        Text(clock(s.duration.longValue), color = TextMain, fontSize = 14.sp)
+                        if (vod) Text("-" + clock((s.duration.longValue - s.position.longValue).coerceAtLeast(0)), color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1518,8 +1611,32 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
         }
         s.panel.value?.let { type -> TrackPanel(s, type, gold) }
         if (s.fitPanel.value) FitPanel(s.fit.value, gold, onChange = s::setFit) { s.fitPanel.value = false }
+        // Locked: touches only show the lock, and a tap on it opens.
+        if (s.locked.value) {
+            fun unlock() { s.locked.value = false; controls = true; touched = System.currentTimeMillis() }
+            Box(Modifier.fillMaxSize().carHit { lockHint = System.currentTimeMillis() }
+                .pointerInput(Unit) { detectTapGestures { lockHint = System.currentTimeMillis() } }) {
+                if (showLock) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.carHit { unlock() }) { RoundButton(PlayerIcons.Lock, gold, size = 72, filled = true) { unlock() } }
+                    Spacer(Modifier.height(10.dp))
+                    Text("الشاشة مقفلة، اضغط القفل لفتحها", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xB8000000)).padding(horizontal = 16.dp, vertical = 8.dp))
+                }
+            }
+        }
     }
 }
+
+/** A small label under the timeline (720p, 24fps, H.264). */
+@Composable
+private fun Badge(text: String) {
+    Text(text, color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0x40FFFFFF)).padding(horizontal = 9.dp, vertical = 4.dp))
+}
+
+internal const val PANEL_SPEED = 100
+internal const val PANEL_SLEEP = 101
+internal const val PANEL_INFO = 102
 
 // ---------------------------------------------------------------------------------------------
 // The picture's shape and size (the subscriptions' player and YouTube)
@@ -1819,27 +1936,81 @@ private fun FitPanel(f: VideoFit, gold: Color, onChange: (VideoFit) -> Unit, onC
 
 @Composable
 private fun TrackPanel(s: CarUiState, type: Int, gold: Color) {
-    val tracks = remember(s.tracksVersion.intValue, type) { s.tracks(type) }
+    val tracks = remember(s.tracksVersion.intValue, type) { if (type == C.TRACK_TYPE_AUDIO || type == C.TRACK_TYPE_TEXT) s.tracks(type) else emptyList() }
+    val video = remember(s.tracksVersion.intValue, type) { if (type == C.TRACK_TYPE_VIDEO) s.videoTracks() else emptyList() }
     val off = type == C.TRACK_TYPE_TEXT && s.textOff()
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // The dim background closes on a tap (a tap, not a clickable: it must not take the focus).
-    Box(Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { s.panel.value = null } }) {
-        Column(Modifier.align(Alignment.CenterStart).width(320.dp).fillMaxHeight().background(Color(0xF01A1815))
-            .pointerInput(Unit) { detectTapGestures { } }.padding(14.dp)) {
-            Text(if (type == C.TRACK_TYPE_AUDIO) "الصوت" else "الترجمة", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 8.dp))
+    Box(Modifier.fillMaxSize().background(Color(0x99000000)).carHit { s.panel.value = null }.pointerInput(Unit) { detectTapGestures { s.panel.value = null } }) {
+        Column(Modifier.align(Alignment.CenterStart).width(340.dp).fillMaxHeight().background(Color(0xF01A1815))
+            .carHit(null).pointerInput(Unit) { detectTapGestures { } }.padding(14.dp)) {
+            val title = when (type) {
+                C.TRACK_TYPE_AUDIO -> "الصوت"; C.TRACK_TYPE_TEXT -> "الترجمة"; C.TRACK_TYPE_VIDEO -> "الجودة"
+                PANEL_SPEED -> "سرعة التشغيل"; PANEL_SLEEP -> "مؤقت النوم"; else -> "معلومات الفيديو"
+            }
+            Text(title, color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 8.dp))
             // The car's swipes scroll this list while it is open.
             LazyColumn(Modifier.carModalDrag(s) { scope.launch { list.animateScrollBy(it) } }, state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (type == C.TRACK_TYPE_TEXT) item { TrackRow("بدون ترجمة", off, gold) { s.pickTrack(type, null) } }
-                items(tracks) { t -> TrackRow(t.label, t.selected && !off, gold) { s.pickTrack(type, t) } }
+                when (type) {
+                    C.TRACK_TYPE_VIDEO -> {
+                        val auto = s.videoAuto()
+                        val now = s.videoFormat()?.let { heightLabel(it.width, it.height) }.orEmpty()
+                        item { TrackRow(if (auto && now.isNotEmpty()) "تلقائي ($now)" else "تلقائي", auto, gold) { s.pickVideo(null) } }
+                        items(video) { t -> TrackRow(t.label, !auto && t.selected, gold) { s.pickVideo(t) } }
+                    }
+                    PANEL_SPEED -> items(Speeds) { v -> TrackRow(speedLabel(v), s.speed.floatValue == v, gold) { s.setSpeed(v) } }
+                    PANEL_SLEEP -> {
+                        val at = s.sleepAt.longValue
+                        val left = if (at > 0L) ((at - System.currentTimeMillis()) / 60_000L + 1).coerceAtLeast(1) else 0L
+                        if (left > 0L) item { Text("يوقف بعد $left دقيقة", color = gold, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(4.dp)) }
+                        if (s.sleepEnd.value) item { Text("يوقف في نهاية هذه الحلقة", color = gold, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(4.dp)) }
+                        items(SleepChoices) { m ->
+                            val on = when (m) { 0 -> at == 0L && !s.sleepEnd.value; -1 -> s.sleepEnd.value; else -> false }
+                            TrackRow(sleepLabel(m), on, gold) { s.setSleep(m) }
+                        }
+                    }
+                    PANEL_INFO -> items(videoInfo(s)) { (k, v) ->
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CardBg).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Text(k, color = TextDim, fontSize = 14.sp, modifier = Modifier.width(110.dp))
+                            Text(v, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        }
+                    }
+                    else -> {
+                        if (type == C.TRACK_TYPE_TEXT) item { TrackRow("بدون ترجمة", off, gold) { s.pickTrack(type, null) } }
+                        items(tracks) { t -> TrackRow(t.label, t.selected && !off, gold) { s.pickTrack(type, t) } }
+                    }
+                }
             }
         }
     }
 }
 
+/** The details of what is playing, as label and value. */
+private fun videoInfo(s: CarUiState): List<Pair<String, String>> {
+    val e = s.current()?.entry
+    val v = s.videoFormat()
+    val a = s.audioFormat()
+    val out = ArrayList<Pair<String, String>>()
+    e?.title?.takeIf { it.isNotBlank() }?.let { out += "الاسم" to it }
+    e?.subtitle?.takeIf { it.isNotBlank() }?.let { out += "الحلقة" to it }
+    if (v != null && v.height > 0) out += "الدقة" to "${heightLabel(v.width, v.height)} (${v.width}×${v.height})"
+    v?.let { fpsLabel(it.frameRate) }?.let { out += "الإطارات" to it }
+    codecName(v?.sampleMimeType)?.let { out += "ترميز الصورة" to it }
+    v?.bitrate?.takeIf { it > 0 }?.let { out += "جودة البث" to "%.1f ميغابت".format(it / 1_000_000f) }
+    if (a != null) {
+        val ch = when { a.channelCount >= 8 -> "7.1"; a.channelCount >= 6 -> "5.1"; a.channelCount == 2 -> "ستيريو"; a.channelCount == 1 -> "أحادي"; else -> null }
+        listOfNotNull(codecName(a.sampleMimeType), ch).joinToString(" · ").takeIf { it.isNotBlank() }?.let { out += "الصوت" to it }
+    }
+    if (e?.isLive != true && s.duration.longValue > 0) out += "المدة" to clock(s.duration.longValue)
+    if (s.speed.floatValue != 1f) out += "السرعة" to speedLabel(s.speed.floatValue)
+    if (out.isEmpty()) out += "الحالة" to "لم يبدأ التشغيل بعد"
+    return out
+}
+
 @Composable
 private fun TrackRow(label: String, on: Boolean, gold: Color, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (on) gold.copy(alpha = 0.16f) else CardBg).clickable(onClick = onClick)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (on) gold.copy(alpha = 0.16f) else CardBg).carHit(onClick).clickable(onClick = onClick)
         .padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = if (on) gold else TextMain, fontSize = 16.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
         if (on) Icon(Icons.Filled.Check, null, tint = gold, modifier = Modifier.size(22.dp))

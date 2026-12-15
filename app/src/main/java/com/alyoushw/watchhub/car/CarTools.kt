@@ -527,3 +527,49 @@ internal fun seekText(deltaMs: Long): String {
     val s = kotlin.math.abs(deltaMs) / 1000
     return (if (deltaMs < 0) "-" else "+") + if (s >= 60) "%d:%02d".format(s / 60, s % 60) else "$s ث"
 }
+
+// ---------------------------------------------------------------------------------------------
+// The player's details, as on the phone
+// ---------------------------------------------------------------------------------------------
+
+private val Heights = listOf(144, 240, 360, 480, 576, 720, 1080, 1440, 2160, 4320)
+
+/** A picture's quality name: by its height, or by its width for a wide film (1920×800 is 1080p). */
+internal fun heightLabel(width: Int, height: Int): String {
+    if (height <= 0) return ""
+    val tall = maxOf(height, if (width > 0) width * 9 / 16 else 0)
+    val h = Heights.firstOrNull { it >= tall * 0.9f } ?: tall
+    return "${h}p"
+}
+
+/** The picture's coding, as people know it (H.264, H.265, AV1 …). */
+internal fun codecName(mime: String?): String? = when (mime?.lowercase()) {
+    null, "" -> null
+    "video/avc" -> "H.264"
+    "video/hevc" -> "H.265"
+    "video/av01" -> "AV1"
+    "video/x-vnd.on2.vp9" -> "VP9"
+    "video/x-vnd.on2.vp8" -> "VP8"
+    "video/mpeg2" -> "MPEG-2"
+    "video/mp4v-es" -> "MPEG-4"
+    "video/dolby-vision" -> "Dolby Vision"
+    "audio/mp4a-latm" -> "AAC"
+    "audio/ac3" -> "AC3"
+    "audio/eac3" -> "E-AC3"
+    "audio/mpeg" -> "MP3"
+    "audio/opus" -> "Opus"
+    else -> mime.substringAfter('/').uppercase().takeIf { it.isNotBlank() }
+}
+
+/** Frames a second, rounded (23.976 is 24fps); null when not known. */
+internal fun fpsLabel(rate: Float): String? = if (rate > 0f && rate < 1000f) "${Math.round(rate)}fps" else null
+
+/** The speeds to choose from. */
+internal val Speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+
+internal fun speedLabel(v: Float): String = if (v == 1f) "عادي" else (if (v % 1f == 0f) v.toInt().toString() else v.toString()) + "×"
+
+/** The sleep timer's choices in minutes: 0 off, -1 the end of this episode. */
+internal val SleepChoices = listOf(0, 15, 30, 45, 60, 90, 120, -1)
+
+internal fun sleepLabel(m: Int): String = when (m) { 0 -> "إيقاف المؤقت"; -1 -> "نهاية الحلقة"; 60 -> "ساعة"; 90 -> "ساعة ونص"; 120 -> "ساعتين"; else -> "$m دقيقة" }
