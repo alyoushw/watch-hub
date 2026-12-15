@@ -715,6 +715,9 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                             is CarBrowsePage -> ChannelsPage(s, gold, top.kind, top)
                             is CarAnimePage -> AnimePage(s, top, gold)
                             is CarAnimeTitlePage -> AnimeTitlePage(s, top, gold)
+                            is CarMatchPage -> MatchPage(s, top, gold)
+                            is CarMatchSourcesPage -> MatchSourcesPage(s, top, gold)
+                            CarMatchesPage -> MatchesPage(s, gold)
                             else -> when (s.tab.value) {
                                 CarTab.HOME -> HomePage(s, gold)
                                 CarTab.CHANNELS -> ChannelsPage(s, gold)
@@ -792,7 +795,7 @@ private fun Header(title: String, gold: Color, onBack: (() -> Unit)? = null, tra
 }
 
 @Composable
-private fun RoundButton(icon: ImageVector, gold: Color, size: Int = 48, filled: Boolean = false, mirror: Boolean = false, onClick: () -> Unit) {
+internal fun RoundButton(icon: ImageVector, gold: Color, size: Int = 48, filled: Boolean = false, mirror: Boolean = false, onClick: () -> Unit) {
     Box(
         Modifier.size(size.dp).clip(CircleShape).background(if (filled) gold else Color(0xCC26231F)).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -811,7 +814,7 @@ private fun Modifier.mirrored() = this.scale(scaleX = -1f, scaleY = 1f)
  * scroll, in pixels).
  */
 @Composable
-private fun Modifier.carDrag(s: CarUiState, fling: (Float) -> Unit): Modifier {
+internal fun Modifier.carDrag(s: CarUiState, fling: (Float) -> Unit): Modifier {
     val mine = remember { arrayOfNulls<android.graphics.RectF>(1) }
     val go = androidx.compose.runtime.rememberUpdatedState(fling)
     DisposableEffect(Unit) {
@@ -866,14 +869,14 @@ private fun Poster(url: String?, modifier: Modifier, fallback: ImageVector = Car
 }
 
 @Composable
-private fun Centered(text: String) {
+internal fun Centered(text: String) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Text(text, color = TextDim, fontSize = 17.sp, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
-private fun Loading(gold: Color) {
+internal fun Loading(gold: Color) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = gold) }
 }
 
@@ -904,6 +907,8 @@ private fun HomePage(s: CarUiState, gold: Color) {
                     BrowseCard("الأنمي", CarIcons.Anime, gold, Modifier.weight(1f)) { s.open(CarAnimePage()) }
                 }
             }
+            // Today's matches, as on the phone.
+            item { HomeMatches(s, gold) }
             if (cont.isEmpty() && series.isEmpty() && live.isEmpty()) item {
                 Text("ما فيه شي تكمّله من اشتراكاتك للحين.\nاختر فيلم أو مسلسل من فوق، أو دوّر عليه من «بحث».", color = TextDim, fontSize = 16.sp,
                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 30.dp))
