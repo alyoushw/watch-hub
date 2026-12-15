@@ -110,6 +110,8 @@ class CarTools(private val p: SharedPreferences) {
     val seekTap = mutableStateOf(p.getBoolean("car_seekTap", true))
     val seekSwipe = mutableStateOf(p.getBoolean("car_seekSwipe", true))
     val seekStep = mutableIntStateOf(p.getInt("car_seekStep", 10).takeIf { it in SeekSteps } ?: 10)
+    /** Picture quality for YouTube and the player: 0 = automatic, else the height (144 … 2160). */
+    val quality = mutableIntStateOf(p.getInt("car_quality", 0).takeIf { it in Qualities } ?: 0)
 
     fun save() {
         runCatching {
@@ -117,12 +119,25 @@ class CarTools(private val p: SharedPreferences) {
                 .putBoolean("car_tbHome", home.value).putBoolean("car_tbAspect", aspect.value)
                 .putFloat("car_tbX", freeX.floatValue).putFloat("car_tbY", freeY.floatValue)
                 .putBoolean("car_autoFull", autoFull.value).putBoolean("car_seekTap", seekTap.value)
-                .putBoolean("car_seekSwipe", seekSwipe.value).putInt("car_seekStep", seekStep.intValue).apply()
+                .putBoolean("car_seekSwipe", seekSwipe.value).putInt("car_seekStep", seekStep.intValue)
+                .putInt("car_quality", quality.intValue).apply()
         }
     }
 }
 
 internal val SeekSteps = listOf(5, 10, 15, 30)
+
+/** The qualities to choose from, as YouTube offers them (0 = automatic). */
+internal val Qualities = listOf(0, 144, 240, 360, 480, 720, 1080, 1440, 2160)
+
+internal fun qualityName(q: Int): String = when (q) { 0 -> "تلقائي"; 2160 -> "2160p (4K)"; else -> "${q}p" }
+
+/** The page's seeking and quality settings, for CarSeekJs; a chosen quality is also kept as YouTube's own choice. */
+internal fun ytSeekJs(tap: Boolean, swipe: Boolean, step: Int, q: Int): String {
+    val keep = if (q > 0) ";try{var n=Date.now();localStorage.setItem('yt-player-quality',JSON.stringify({data:JSON.stringify({quality:$q,previousQuality:$q}),expiration:n+31536000000,creation:n}))}catch(e){}"
+        else ";try{localStorage.removeItem('yt-player-quality')}catch(e){}"
+    return "window.__whSeek={tap:$tap,swipe:$swipe,step:$step,q:$q}$keep;window.__whQ&&__whQ()"
+}
 private val PlaceNames = listOf("يسار وسط", "يسار فوق", "يمين فوق", "يسار تحت", "يمين تحت", "حر (اسحبه)")
 
 private val PanelBg = Color(0xF01A1815)
@@ -276,6 +291,9 @@ internal fun CarToolSettings(s: CarUiState, gold: Color, onClose: () -> Unit) {
             Section("التقديم والترجيع (يوتيوب والأفلام والمسلسلات)") {
                 Chip("لمستين: يمين يقدّم ويسار يرجّع", t.seekTap.value, gold) { t.seekTap.value = !t.seekTap.value; changed() }
                 Chip("سحب يمين ويسار", t.seekSwipe.value, gold) { t.seekSwipe.value = !t.seekSwipe.value; changed() }
+            }
+            Section("جودة الفيديو (يوتيوب والأفلام والمسلسلات)") {
+                Qualities.forEach { q -> Chip(qualityName(q), t.quality.intValue == q, gold) { t.quality.intValue = q; changed(); s.applyQuality() } }
             }
             Section("كل لمستين") {
                 SeekSteps.forEach { n -> Chip("$n ثواني", t.seekStep.intValue == n, gold) { t.seekStep.intValue = n; changed() } }

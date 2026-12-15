@@ -367,6 +367,7 @@ class CarUiState(
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         .build().also { p ->
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setPreferredAudioLanguages("ar").setPreferredTextLanguages("ar").build()
+            applyQuality(p)
             p.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(state: Int) {
                     buffering.value = state == Player.STATE_BUFFERING
@@ -515,6 +516,17 @@ class CarUiState(
         else p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(type, false)
             .setOverrideForType(TrackSelectionOverride(t.group.mediaTrackGroup, t.index)).build()
         panel.value = null
+    }
+
+    /** The chosen quality as the highest picture the player takes (automatic: no limit). */
+    fun applyQuality(p: ExoPlayer? = player) {
+        p ?: return
+        val q = tools.quality.intValue
+        runCatching {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().apply {
+                if (q > 0) setMaxVideoSize(Int.MAX_VALUE, q) else clearVideoSizeConstraints()
+            }.build()
+        }
     }
 
     fun textOff(): Boolean = player?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_TEXT) == true
@@ -1659,6 +1671,19 @@ internal const val CarSeekJs = """(function(){
   }
   function fmt(s){ s = Math.round(s); return (s >= 0 ? '+' : '-') + Math.abs(s) + ' ث'; }
   window.__whSeekFmt = fmt;
+  // The chosen picture quality (0 = YouTube decides), set on the player as each video starts and when it is changed.
+  var QN = {144:'tiny',240:'small',360:'medium',480:'large',720:'hd720',1080:'hd1080',1440:'hd1440',2160:'hd2160'}, qSet = false;
+  function applyQ(t){
+    var name = QN[cfg().q || 0];
+    var p = document.getElementById('movie_player') || (t && t.closest ? t.closest('.html5-video-player') : null);
+    if (!p) return;
+    try {
+      if (name) { if (p.setPlaybackQualityRange) p.setPlaybackQualityRange(name, name); if (p.setPlaybackQuality) p.setPlaybackQuality(name); qSet = true; }
+      else if (qSet) { if (p.setPlaybackQualityRange) p.setPlaybackQualityRange('auto', 'auto'); qSet = false; }
+    } catch (x) {}
+  }
+  window.__whQ = function(){ applyQ(document.querySelector('video')); };
+  document.addEventListener('playing', function(e){ applyQ(e.target); }, true);
   document.addEventListener('touchstart', function(e){
     if (e.touches.length !== 1) { sv = null; return; }
     var t = e.touches[0];
@@ -1918,7 +1943,7 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         w.evaluateJavascript(CarAutoFullJs, null)
         w.evaluateJavascript("window.__whAuto=${autoFull.value}", null)
         w.evaluateJavascript(CarSeekJs, null)
-        w.evaluateJavascript("window.__whSeek={tap:${seekTap.value},swipe:${seekSwipe.value},step:${seekStep.intValue}}", null)
+        w.evaluateJavascript(ytSeekJs(seekTap.value, seekSwipe.value, seekStep.intValue, s.tools.quality.intValue), null)
     }
     // The buttons over the page show on a touch and hide by themselves.
     var chrome by remember { mutableStateOf(true) }
@@ -1927,7 +1952,7 @@ private fun YouTubePage(s: CarUiState, gold: Color) {
         if (chrome && !s.fitPanel.value && !s.toolSettings.value) { delay(4500); chrome = false }
     }
     // A changed setting reaches the page at once.
-    LaunchedEffect(autoFull.value, seekTap.value, seekSwipe.value, seekStep.intValue) { web.value?.let { install(it) } }
+    LaunchedEffect(autoFull.value, seekTap.value, seekSwipe.value, seekStep.intValue, s.tools.quality.intValue) { web.value?.let { install(it) } }
     fun poke() { touched = System.currentTimeMillis(); chrome = true }
     // Any touch, on the page or on the full-screen video, brings the buttons back.
     LaunchedEffect(s.ytTouch.longValue) { if (s.ytTouch.longValue != 0L) poke() }
