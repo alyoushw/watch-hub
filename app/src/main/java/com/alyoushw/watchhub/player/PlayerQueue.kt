@@ -145,10 +145,14 @@ class SeriesMarks(context: Context) {
  * so "نفس القناة في حسابات ثانية" answers at once after the first time.
  */
 object ChannelIndex {
-    private val cache = mutableMapOf<String, Map<String, List<XtreamItem>>>()
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Map<String, List<XtreamItem>>>()
     private val lock = Mutex()
 
     private val flat = java.util.concurrent.ConcurrentHashMap<String, Pair<Map<String, List<XtreamItem>>, List<XtreamItem>>>()
+
+    // Every account's whole channel list was kept here for good, even after the lists themselves were let go:
+    // on a weak TV it filled the memory until Android closed the app. Emptied with the other big lists (they reload from the device).
+    init { com.alyoushw.watchhub.data.MemoryTrim.register { cache.clear(); flat.clear() } }
 
     /** Every live channel of the account (the index flattened), the same list each time while the index is the same. */
     suspend fun channels(api: XtreamApi, account: XtreamAccount): List<XtreamItem> {
