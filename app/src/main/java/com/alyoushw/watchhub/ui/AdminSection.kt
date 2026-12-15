@@ -177,14 +177,14 @@ fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) 
                 Text(d.entries.joinToString(" · ") { "v${it.key}: ${it.value}" }, fontSize = 13.sp)
                 Text("يشمل كل تحميل للتطبيق من الرابط أو من التحديث داخل التطبيق، وتحميلات تحديثاتك الصامتة.", fontSize = 11.sp)
             }
-            // Who has it: every signed-in device on version 10 or newer, with its person's e-mail (the owner's own left out).
+            // Who has it: every signed-in device on version 10 or newer, with its person's e-mail (the owner's own included).
             val devices by produceState<List<CloudSync.AdminDevice>?>(null, list) { value = cloud.adminDevices(list) }
             fun ver(v: String?) = v?.substringBefore('-')?.trim()?.toIntOrNull() ?: 0
-            val others = devices?.filter { ver(it.version) >= 10 && !cloud.isOwner(it.email) }
+            val others = devices?.filter { ver(it.version) >= 10 }
             Text("مين عنده التطبيق (النسخة 10 وأحدث)", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
             if (others == null) Text("نحمّل…", fontSize = 13.sp)
             else {
-                Text("${others.size} جهاز عند ${others.map { it.email ?: it.person }.distinct().size} شخص (غيرك)", color = Gold, fontWeight = FontWeight.Bold)
+                Text("${others.size} جهاز عند ${others.map { it.email ?: it.person }.distinct().size} شخص", color = Gold, fontWeight = FontWeight.Bold)
                 others.sortedWith(compareBy<CloudSync.AdminDevice> { it.email ?: "" }.thenByDescending { it.lastSeen }).forEach { d ->
                     Text("${d.email ?: d.person ?: "بدون إيميل"} · ${d.device} (${if (d.tv) "تلفاز" else "جوال/شاشة"}) · v${ver(d.version)} · ${whenText(d.lastSeen)}", fontSize = 13.sp)
                 }

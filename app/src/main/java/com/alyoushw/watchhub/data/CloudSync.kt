@@ -650,9 +650,6 @@ class CloudSync(
 
     data class AdminUser(val uid: String, val email: String?, val name: String?, val lastSeen: Long, val device: String?, val photo: String? = null, val build: Int = 0, val version: String? = null)
 
-    /** Whether [email] is the owner's own (left out of the owner's «who has it» list). */
-    fun isOwner(email: String?) = email.equals(ADMIN_EMAIL, ignoreCase = true)
-
     /** True for the owner's account. The real lock is in firestore.rules; this only shows the page. */
     val isAdmin: Boolean
         get() = (state.value as? State.SignedIn)?.email.equals(ADMIN_EMAIL, ignoreCase = true)
