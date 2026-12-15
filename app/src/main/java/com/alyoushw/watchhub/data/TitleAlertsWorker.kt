@@ -40,7 +40,7 @@ class TitleAlertsWorker(context: Context, params: WorkerParameters) : CoroutineW
             if (alerts.any { it.series }) add(XtreamKind.SERIES)
         }
         for (acc in accounts) for (kind in kinds) {
-            try { kotlinx.coroutines.withContext(XtreamBackground.Work) { container.xtream.refreshList(kind, acc, 10 * 3600_000L) } }
+            try { container.xtream.refreshList(kind, acc, 10 * 3600_000L) }
             catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { /* not checked: nothing told */ }
         }
         // New episodes of the series a bell follows (one small request per followed series).

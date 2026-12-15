@@ -103,10 +103,9 @@ class AppContainer(context: Context) {
         val now = System.currentTimeMillis()
         if (now - prefs.getLong("at", 0L) in 0 until 3 * 3600_000L) return
         prefs.edit().putLong("at", now).apply()
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO + com.alyoushw.watchhub.data.XtreamBackground.Work).launch {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
             try {
-                // Weak TVs: a while after opening, so the first pages and the viewer's own searches come first.
-                kotlinx.coroutines.delay(if (weakDevice) 90_000 else 8_000)
+                kotlinx.coroutines.delay(8_000)
                 val accounts = settings.xtreamAccounts.value.filter { it.isComplete }
                 if (accounts.isNotEmpty()) {
                     val since = System.currentTimeMillis() - 45L * 24 * 60 * 60_000

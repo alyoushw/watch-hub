@@ -509,31 +509,12 @@ class XtreamApi(private val settings: SettingsStore) {
      * loading in parallel, so they stay fast.
      */
     private val heavyLoad = Semaphore(1)
-
-    /** What the viewer opened is waiting for a big list: the background getting-ready steps aside until it is done. */
-    private val userWaiting = java.util.concurrent.atomic.AtomicInteger(0)
-
-    private suspend fun <T> gated(block: suspend () -> T): T {
-        if (!lowRam) return block()
-        if (kotlin.coroutines.coroutineContext[XtreamBackground] == null) {
-            userWaiting.incrementAndGet()
-            try { return heavyLoad.withPermit { block() } } finally { userWaiting.decrementAndGet() }
-        }
-        // Background (getting ready, refreshing saved lists): only when nothing the viewer opened is waiting.
-        while (true) {
-            while (userWaiting.get() > 0) kotlinx.coroutines.delay(300)
-            heavyLoad.acquire()
-            if (userWaiting.get() == 0) break
-            heavyLoad.release()
-            kotlinx.coroutines.delay(300)
-        }
-        try { return block() } finally { heavyLoad.release() }
-    }
-
+    private suspend fun <T> gated(block: suspend () -> T): T =
+        if (lowRam) heavyLoad.withPermit { block() } else block()
 
     /** Folder for the saved lists (set once at start); null in tests, which then skip the disk. */
     @Volatile var diskDir: java.io.File? = null
-    private val refreshScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + XtreamBackground.Work)
+    private val refreshScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
     private val refreshing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val listSerializer = kotlinx.serialization.builtins.ListSerializer(XtreamItem.serializer())
 
@@ -1021,12 +1002,5 @@ class XtreamApi(private val settings: SettingsStore) {
         private fun decodeBase64(value: String): String =
             runCatching { String(android.util.Base64.decode(value, android.util.Base64.DEFAULT), Charsets.UTF_8) }
                 .getOrNull()?.takeIf { it.isNotBlank() } ?: value
-    }
-}
-
-/** Marks work started by the app itself (not by the viewer): on weak devices it waits for the viewer's own requests. */
-class XtreamBackground private constructor() : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
-    companion object Key : kotlin.coroutines.CoroutineContext.Key<XtreamBackground> {
-        val Work = XtreamBackground()
     }
 }
