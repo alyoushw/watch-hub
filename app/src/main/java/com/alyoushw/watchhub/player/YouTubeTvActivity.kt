@@ -132,7 +132,7 @@ class YouTubeTvActivity : ComponentActivity() {
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webChromeClient = object : WebChromeClient() {
                 // YouTube's own "exit" closes the window: leave with it.
-                override fun onCloseWindow(window: WebView?) = finish()
+                override fun onCloseWindow(window: WebView?) = leave()
 
                 // YouTube's full-screen button: its player fills the screen, over everything.
                 override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -147,6 +147,8 @@ class YouTubeTvActivity : ComponentActivity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     view.evaluateJavascript(PictureScript, null)
+                    // The TV look is scaled as a whole (not inside the page): the choice is for the other looks.
+                    if (!tvInterface) view.evaluateJavascript(pictureNow(), null)
                     autoFull(view)
                     onGooglePage.value = url?.let { android.net.Uri.parse(it).host } == "accounts.google.com"
                 }
@@ -158,6 +160,17 @@ class YouTubeTvActivity : ComponentActivity() {
                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                     offerScreen(url)
                     autoFull(view)
+                    if (!tvInterface) view.evaluateJavascript(pictureNow(), null)
+                }
+
+                // No internet yet (the car just started): the page failed. It loads again by itself once the network is up.
+                override fun onReceivedError(view: WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) {
+                    if (!request.isForMainFrame) return
+                    pageFailed = true
+                    // The network may already count as «up» while the internet is not yet there: tried again every 5 s (a minute at most).
+                    if (retries++ < 12) view.postDelayed({
+                        if (pageFailed && !isFinishing && web != null) { pageFailed = false; load(view, keepPage = view.url?.startsWith("http") == true) }
+                    }, 5_000)
                 }
 
                 // Google's own sign-in page opens here (e-mail and password), as in the car version.
@@ -171,6 +184,7 @@ class YouTubeTvActivity : ComponentActivity() {
             setOnTouchListener(TvSwipe(resources.displayMetrics.density * 70f, { tvInterface }) { sendKey(it) })
         }
         web = view
+        watchNetwork()
         frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         load(view)
         startWheelKeys()
@@ -199,7 +213,7 @@ class YouTubeTvActivity : ComponentActivity() {
                     },
                     onBack = ::goBack,
                     onKey = ::sendKey,
-                    onHome = ::finish,
+                    onHome = ::leave,
                     onInterface = {
                         switchTo((ui.intValue + 1) % Interfaces.size)
                         Interfaces[ui.intValue].name
@@ -232,9 +246,39 @@ class YouTubeTvActivity : ComponentActivity() {
     private val tools by lazy { ToolPrefs(prefs) }
     private val touches = androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis())
 
+    /** The picture choice kept in the tools (`ملء الشاشة`, zoom…), for the page now open. */
+    private fun pictureNow(): String {
+        val f = Fits.getOrElse(tools.fit.intValue) { Fits.first() }
+        return "window.__wh && __wh.set({mode:'${f.mode}',ratio:${f.ratio},zoom:${tools.zoom.floatValue}})"
+    }
+
+    /** The page failed to load (no network): loaded again when a network comes. */
+    @Volatile private var pageFailed = false
+    private var retries = 0
+    private var netWatch: android.net.ConnectivityManager.NetworkCallback? = null
+
+    private fun watchNetwork() {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        // Started before the car's internet is up: nothing is loaded until it is (a black page otherwise).
+        if (cm.activeNetwork == null) pageFailed = true
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                runOnUiThread {
+                    val w = web ?: return@runOnUiThread
+                    if (pageFailed && !isFinishing) {
+                        pageFailed = false
+                        load(w, keepPage = w.url?.startsWith("http") == true)
+                    }
+                }
+            }
+        }
+        if (runCatching { cm.registerDefaultNetworkCallback(cb) }.isSuccess) netWatch = cb
+    }
+
     /** Full screen on play (phone and regular looks), when chosen in the tools' settings. */
     private fun autoFull(view: WebView) {
         view.evaluateJavascript(AutoFullScript, null)
+        if (!tvInterface) view.evaluateJavascript(NextScript, null)
         view.evaluateJavascript("window.__whAuto=${tools.autoFull.value && !tvInterface}", null)
         if (!tvInterface) {
             view.evaluateJavascript(VoiceScript, null)
@@ -366,8 +410,19 @@ class YouTubeTvActivity : ComponentActivity() {
                 w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE))
             }
             w.canGoBack() -> w.goBack()
-            else -> finish()
+            else -> leave()
         }
+    }
+
+    /**
+     * Out of YouTube, to the app's main page. Opened by itself when the car starts, YouTube is alone in its task: closing
+     * it then left the app altogether, so the main page is opened under it first.
+     */
+    private fun leave() {
+        if (isTaskRoot) runCatching {
+            startActivity(Intent(this, com.alyoushw.watchhub.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        }
+        finish()
     }
 
     /** Any touch anywhere (page, YouTube's full screen, the tools) brings hidden tools back. */
@@ -411,7 +466,7 @@ class YouTubeTvActivity : ComponentActivity() {
                 // Twice quickly leaves YouTube.
                 val now = System.currentTimeMillis()
                 if (now - lastBack < 500) {
-                    finish()
+                    leave()
                     return true
                 }
                 lastBack = now
@@ -530,6 +585,8 @@ class YouTubeTvActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        netWatch?.let { cb -> runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } }
+        netWatch = null
         runCatching { wheel?.release() }
         wheel = null
         web?.apply {
@@ -586,6 +643,25 @@ class YouTubeTvActivity : ComponentActivity() {
               }
             }
         """.trimIndent()
+
+        /**
+         * A video that ends and stays ended (YouTube's own autoplay did not move on within 6 s): the next one plays, as in
+         * the YouTube app (its next in the list, else the first suggested video). A video YouTube moved on from is left alone.
+         */
+        internal val NextScript = """
+            (function(){
+              if (window.__whNx) return; window.__whNx = 1;
+              document.addEventListener('ended', function(e){
+                var v = e.target;
+                if (!v || v.tagName !== 'VIDEO' || location.pathname.indexOf('/watch') !== 0) return;
+                var here = location.href;
+                setTimeout(function(){
+                  if (location.href !== here || !v.ended) return;
+                  try { (STEP)(true); } catch (x) {}
+                }, 6000);
+              }, true);
+            })();
+        """.trimIndent().replace("(STEP)", "(" + StepScript + ")")
 
         /** YouTube's interfaces, as (name, browser id, address): the regular site first. */
         private val Interfaces = listOf(
