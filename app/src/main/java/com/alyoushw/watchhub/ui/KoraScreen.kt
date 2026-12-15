@@ -523,7 +523,14 @@ fun KoraScreen(
                             }
                         }
                         override fun onReceivedError(view: WebView, request: WebResourceRequest, failure: WebResourceError) {
-                            if (view == web && request.isForMainFrame) { loading = false; error = "تعذر تحميل الصفحة. تحقق من الاتصال ثم اضغط تحديث." }
+                            if (view == web && request.isForMainFrame) {
+                                loading = false
+                                // The site and Android's own reason, so a failure can be told apart (blocked name, refused, timed out…).
+                                val why = "${request.url.host.orEmpty()} · ${failure.description}"
+                                error = if (failure.errorCode == WebViewClient.ERROR_HOST_LOOKUP)
+                                    "تعذر الوصول لعنوان الموقع ($why). غالباً شبكتك تحجب اسم الموقع، وقوقل كروم يفتحه لأنه يستخدم «DNS آمن». الحل: إعدادات الجهاز ← الشبكة ← DNS خاص ← dns.google ثم اضغط تحديث."
+                                else "تعذر تحميل الصفحة ($why). تحقق من الاتصال ثم اضغط تحديث."
+                            }
                         }
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             val scheme = request.url.scheme
