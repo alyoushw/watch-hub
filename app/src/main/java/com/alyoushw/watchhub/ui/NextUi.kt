@@ -134,6 +134,9 @@ import java.util.Locale
  * settings and the match pages are the existing, tested screens.
  */
 
+/** Extra side-menu entries when the interface runs on the car screen (YouTube, the phone's mirror): label, icon, action. */
+val LocalCarRailExtras = androidx.compose.runtime.staticCompositionLocalOf<List<Triple<String, ImageVector, () -> Unit>>> { emptyList() }
+
 private enum class NextTab(val route: String, val label: String, val icon: ImageVector) {
     HOME("n-home", "الرئيسية", Icons.Filled.Home),
     SEARCH("search", "بحث", Icons.Filled.Search),
@@ -234,6 +237,16 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                             modifier = Modifier.focusFrame(),
                             selected = current == route,
                             onClick = { nav.goTab(route) },
+                            icon = { Icon(icon, contentDescription = null) },
+                            label = { Text(label, maxLines = 1) },
+                            colors = NavigationRailItemDefaults.colors(selectedIconColor = Gold, selectedTextColor = Gold, indicatorColor = Gold.copy(alpha = 0.18f)),
+                        )
+                    }
+                    LocalCarRailExtras.current.forEach { (label, icon, go) ->
+                        NavigationRailItem(
+                            modifier = Modifier.focusFrame(),
+                            selected = false,
+                            onClick = go,
                             icon = { Icon(icon, contentDescription = null) },
                             label = { Text(label, maxLines = 1) },
                             colors = NavigationRailItemDefaults.colors(selectedIconColor = Gold, selectedTextColor = Gold, indicatorColor = Gold.copy(alpha = 0.18f)),

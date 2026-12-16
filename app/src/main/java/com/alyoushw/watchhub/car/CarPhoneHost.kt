@@ -203,6 +203,12 @@ internal fun PhoneAppPage(s: CarUiState, modifier: Modifier) {
             LocalViewModelStoreOwner provides owner,
             LocalOnBackPressedDispatcherOwner provides owner,
             LocalActivityResultRegistryOwner provides owner,
+            com.alyoushw.watchhub.ui.LocalCarRailExtras provides remember(s) {
+                listOf(
+                    Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>("يوتيوب", CarIcons.YouTube, { s.select(CarTab.YOUTUBE) }),
+                    Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>("الجوال", CarIcons.Phone, { s.select(CarTab.PHONE) }),
+                )
+            },
         ) {
             com.alyoushw.watchhub.ui.WatchHubTheme {
                 val margin = with(LocalDensity.current) { androidx.compose.ui.unit.Dp(24f).toPx() }

@@ -761,7 +761,7 @@ private val Line = Color(0xFF2C2924)
 private val TextMain = Color(0xFFF1EEE9)
 private val TextDim = Color(0xFFB5AFA6)
 
-private object CarIcons {
+internal object CarIcons {
     private fun icon(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
         .addPath(addPathNodes(path), fill = SolidColor(Color.White)).build()
     val Live = icon("Live", "M21 6h-7.59l3.29-3.29L16 2l-4 4-4-4-.71.71L10.59 6H3c-1.1 0-2 .89-2 2v12c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.11-.9-2-2-2zm0 14H3V8h18v12zM9 10v8l7-4z")
@@ -810,18 +810,19 @@ fun CarApp(s: CarUiState, heightPx: Int) {
             // «التطبيق»: the phone's whole interface, kept while a video plays over it (so coming back keeps its page).
             if (s.tab.value == CarTab.APP && s.stack.all { it == CarPlayerPage }) {
                 val visTop = with(density) { (s.visible.value?.top ?: 0).toDp() }
-                phoneState.SaveableStateProvider("phone") { PhoneAppPage(s, Modifier.fillMaxSize().padding(top = visTop, start = 88.dp)) }
+                phoneState.SaveableStateProvider("phone") { PhoneAppPage(s, Modifier.fillMaxSize().padding(top = visTop, start = if (s.full) 0.dp else 88.dp)) }
             }
             if (top == CarPlayerPage) CarPlayer(s, gold)
             else if (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value) PhonePage(s, gold)
-            else {
+            else if (!(s.full && top == null && s.tab.value == CarTab.APP)) {
                 val vis = s.visible.value
                 val pad = with(density) {
                     if (vis == null) PaddingValues(0.dp)
                     else PaddingValues(top = vis.top.toDp(), bottom = 0.dp)
                 }
                 Row(Modifier.fillMaxSize().padding(pad)) {
-                    Rail(s, gold)
+                    // The full version has no car menu: the phone interface's own menu leads to YouTube and the phone's mirror.
+                    if (!s.full) Rail(s, gold)
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         when (top) {
                             is CarSeriesPage -> SeriesPage(s, top, gold)
@@ -861,7 +862,7 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                 val fullScreen = top == CarPlayerPage || (ytOn && full != null) || (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value)
                 CarToolBar(
                     s, gold,
-                    railRight = if (fullScreen) 0.dp else 88.dp,
+                    railRight = if (fullScreen || s.full) 0.dp else 88.dp,
                     carTop = with(density) { (s.visible.value?.top ?: 0).toDp() },
                     hasPicture = top == CarPlayerPage || ytOn,
                     across = ytOn && full == null && s.ytBand.value,
