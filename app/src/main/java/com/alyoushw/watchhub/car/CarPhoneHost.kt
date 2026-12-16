@@ -150,6 +150,7 @@ internal fun carPlayerSink(s: CarUiState): (Context, List<QueueItem>, Int) -> Bo
 }
 
 /** The phone's interface, as on the phone (its theme, its screens), in the car's page area. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun PhoneAppPage(s: CarUiState, modifier: Modifier) {
     val owner = s.phone

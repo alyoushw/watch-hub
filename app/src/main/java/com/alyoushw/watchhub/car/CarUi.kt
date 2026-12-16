@@ -201,7 +201,7 @@ class CarUiState(
     var youtubeBack: (() -> Boolean)? = null
     /** What the phone's interface needs from an activity, made when «التطبيق» first opens. */
     private var phoneMade = false
-    val phone: CarPhoneOwner by lazy { phoneMade = true; CarPhoneOwner() }
+    internal val phone: CarPhoneOwner by lazy { phoneMade = true; CarPhoneOwner() }
     fun releasePhone() { if (phoneMade) phone.release() }
     /** YouTube's home page (from the buttons over a full-screen video). */
     var youtubeHome: (() -> Unit)? = null
