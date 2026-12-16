@@ -175,7 +175,7 @@ class CarUiState(
     val container get() = containerOf()
     /** The full car version (side build): the phone's whole interface is the car screen's home. */
     val full = com.alyoushw.watchhub.BuildConfig.AUTO_FULL
-    private val homeTab = if (full) CarTab.APP else CarTab.HOME
+    val homeTab = if (full) CarTab.APP else CarTab.HOME
     val tab = mutableStateOf(homeTab)
     /** The phone's interface is what the car's touches reach now (no car page or video over it). */
     fun phoneOn(): Boolean = tab.value == CarTab.APP && stack.isEmpty()
@@ -186,7 +186,8 @@ class CarUiState(
     fun accounts(): List<XtreamAccount> = container.settings.xtreamAccounts.value.filter { it.isComplete }
 
     fun open(page: CarPage) { stack.add(page) }
-    fun select(t: CarTab) { if (stack.lastOrNull() == CarPlayerPage) stopPlayer(); stack.clear(); tab.value = if (t == CarTab.HOME) homeTab else t }
+    fun select(t: CarTab) { if (stack.lastOrNull() == CarPlayerPage) stopPlayer(); stack.clear(); tab.value = t }
+    fun goHome() = select(homeTab)
 
     /** One step back; false when there is nowhere to go back to (the car app closes). */
     fun back(): Boolean {
@@ -803,22 +804,24 @@ fun CarApp(s: CarUiState, heightPx: Int) {
         val shared = CarLink.shared.value
         LaunchedEffect(shared) { if (shared != null) s.select(CarTab.YOUTUBE) }
         // Any touch brings hidden tools back.
+        // The phone's interface keeps its page and lists while another tab or a video is open.
+        val phoneState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
         Box(Modifier.fillMaxSize().background(Bg).anyTouch { s.touchAt.longValue = System.currentTimeMillis() }) {
             // «التطبيق»: the phone's whole interface, kept while a video plays over it (so coming back keeps its page).
             if (s.tab.value == CarTab.APP && s.stack.all { it == CarPlayerPage }) {
                 val visTop = with(density) { (s.visible.value?.top ?: 0).toDp() }
-                PhoneAppPage(s, Modifier.fillMaxSize().padding(top = visTop, start = if (s.full) 0.dp else 88.dp))
+                phoneState.SaveableStateProvider("phone") { PhoneAppPage(s, Modifier.fillMaxSize().padding(top = visTop, start = 88.dp)) }
             }
             if (top == CarPlayerPage) CarPlayer(s, gold)
             else if (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value) PhonePage(s, gold)
-            else if (!(s.full && top == null && s.tab.value == CarTab.APP)) {
+            else {
                 val vis = s.visible.value
                 val pad = with(density) {
                     if (vis == null) PaddingValues(0.dp)
                     else PaddingValues(top = vis.top.toDp(), bottom = 0.dp)
                 }
                 Row(Modifier.fillMaxSize().padding(pad)) {
-                    if (!s.full) Rail(s, gold)
+                    Rail(s, gold)
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         when (top) {
                             is CarSeriesPage -> SeriesPage(s, top, gold)
@@ -858,11 +861,11 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                 val fullScreen = top == CarPlayerPage || (ytOn && full != null) || (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value)
                 CarToolBar(
                     s, gold,
-                    railRight = if (fullScreen || s.full) 0.dp else 88.dp,
+                    railRight = if (fullScreen) 0.dp else 88.dp,
                     carTop = with(density) { (s.visible.value?.top ?: 0).toDp() },
                     hasPicture = top == CarPlayerPage || ytOn,
                     across = ytOn && full == null && s.ytBand.value,
-                    onHome = { s.select(CarTab.HOME) },
+                    onHome = { s.goHome() },
                 )
             }
             if (s.toolSettings.value) CarToolSettings(s, gold) { s.toolSettings.value = false }
@@ -878,6 +881,8 @@ private fun Rail(s: CarUiState, gold: Color) {
     ) {
         val items = listOf(CarTab.HOME to Icons.Filled.Home, CarTab.CHANNELS to CarIcons.Live, CarTab.SEARCH to Icons.Filled.Search,
             CarTab.YOUTUBE to CarIcons.YouTube, CarTab.PHONE to CarIcons.Phone, CarTab.APP to CarIcons.Apps)
+            // The full version: the phone's interface first (its home).
+            .let { l -> if (s.full) l.sortedBy { it.first != CarTab.APP } else l }
         for ((t, ic) in items) {
             val on = s.tab.value == t && s.stack.isEmpty()
             Column(

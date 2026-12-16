@@ -40,7 +40,26 @@ internal object CarWindows {
     private val list = java.util.concurrent.CopyOnWriteArrayList<View>()
     fun add(v: View) { list.remove(v); list.add(v) }
     fun remove(v: View) { list.remove(v) }
-    fun top(): View? = list.lastOrNull { it.isAttachedToWindow && it.isShown }
+    /**
+     * The window a touch at ([x], [y]) goes to: the newest dialog or menu (they take every touch, a touch outside closes
+     * them); a small window that does not take the keys (a hint) only where it is. Null: the screen itself.
+     */
+    fun top(x: Float? = null, y: Float? = null): View? {
+        for (v in list.reversed()) {
+            if (!v.isAttachedToWindow || !v.isShown) continue
+            val p = v.layoutParams as? WindowManager.LayoutParams ?: continue
+            val passive = p.type in WindowManager.LayoutParams.FIRST_SUB_WINDOW..WindowManager.LayoutParams.LAST_SUB_WINDOW &&
+                p.type != WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG &&
+                (p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0
+            if (!passive) return v
+            if (x != null && y != null) {
+                val at = IntArray(2)
+                runCatching { v.getLocationOnScreen(at) }
+                if (x >= at[0] && x < at[0] + v.width && y >= at[1] && y < at[1] + v.height) return v
+            }
+        }
+        return null
+    }
     fun clear() = list.clear()
 
     private var watching = false

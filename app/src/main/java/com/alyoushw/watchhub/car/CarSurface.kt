@@ -172,7 +172,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         val ev = MotionEvent.obtain(down, at, action, x, y, 0)
         ev.source = InputDevice.SOURCE_TOUCHSCREEN
         // A dialog or menu open over the screen takes the touch, in its own coordinates (the whole gesture goes to one window).
-        if (action == MotionEvent.ACTION_DOWN) touchWindow = CarWindows.top()
+        if (action == MotionEvent.ACTION_DOWN) touchWindow = CarWindows.top(x, y)
         val w = touchWindow
         if (w != null && w.isAttachedToWindow) {
             val at = IntArray(2)
@@ -209,7 +209,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         finishDrag()
         tapAt = SystemClock.uptimeMillis(); tapX = x; tapY = y
         // The floating tools and their panels: pressed here, by where they are (over a video the tap may not reach them).
-        val press = if (CarWindows.top() != null) null else runCatching { ui.hitAt(x, y)?.action?.invoke() }.getOrNull()
+        val press = if (CarWindows.top(x, y) != null) null else runCatching { ui.hitAt(x, y)?.action?.invoke() }.getOrNull()
         if (press != null) {
             ui.touched(x, y)
             ui.touchAt.longValue = System.currentTimeMillis()
