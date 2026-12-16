@@ -140,6 +140,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -475,11 +478,11 @@ class CarUiState(
         val resolved = repository.resolve(ref, container.playbackEngines)
         sourceUri?.takeIf { it != resolved.uri }?.let { runCatching { container.playbackEngines.release(it) } }
         sourceUri = resolved.uri
-        val subs = kotlinx.coroutines.coroutineScope {
-            resolved.source.subtitles.take(8).map { sub -> kotlinx.coroutines.async {
+        val subs = coroutineScope {
+            resolved.source.subtitles.take(8).map { sub -> async {
                 try { com.alyoushw.watchhub.data.SubtitleFiles.fetch(ctx, sub.url, sub.language, sub.label).copy(id = sub.id) }
                 catch (c: CancellationException) { throw c } catch (_: Exception) { null }
-            } }.map { it.await() }.filterNotNull()
+            } }.awaitAll().filterNotNull()
         }
         return CarItem(listOf(resolved.uri), e, mimeOf(resolved.variant.transport), resolved.variant.httpHeaders, subs)
     }
