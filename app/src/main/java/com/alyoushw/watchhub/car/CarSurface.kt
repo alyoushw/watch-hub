@@ -142,6 +142,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
             pres.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
             pres.show()
             display = vd; presentation = pres; owner = o; shape = Triple(c.width, c.height, c.dpi)
+            CarWindows.host = { presentation?.window?.decorView?.windowToken }
         } catch (e: Exception) {
             runCatching { presentation?.dismiss() }; runCatching { display?.release() }
             display = null; presentation = null
@@ -150,6 +151,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
 
     private fun detach() {
         CarWindows.clear()
+        CarWindows.host = null
         runCatching { presentation?.dismiss() }
         runCatching { display?.release() }
         owner?.stop()

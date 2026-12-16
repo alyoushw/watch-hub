@@ -44,6 +44,11 @@ internal object CarWindows {
     fun clear() = list.clear()
 
     private var watching = false
+    /** The car screen's window (its token), set while it is shown: the dialogs open attached to it. */
+    @Volatile var host: (() -> android.os.IBinder?)? = null
+    /** The dialogs' windows can be made the car screen's kind (the system's list of windows was reached). */
+    @Volatile var watched = false
+        private set
 
     /**
      * A phone window (a dialog) needs an activity, and the car screen has none: just before such a window opens on the car
@@ -76,6 +81,7 @@ internal object CarWindows {
                 }
             }
             field.set(instance, views)
+            watched = true
         } catch (e: Throwable) {
             android.util.Log.w("WatchHubCar", "windows of the phone interface not watched", e)
         }
@@ -85,8 +91,10 @@ internal object CarWindows {
         if (!v.context.isCarScreen()) return
         val p = v.layoutParams as? WindowManager.LayoutParams ?: return
         if (p.type in WindowManager.LayoutParams.FIRST_APPLICATION_WINDOW..WindowManager.LayoutParams.LAST_APPLICATION_WINDOW) {
-            p.type = WindowManager.LayoutParams.TYPE_PRIVATE_PRESENTATION
-            p.token = null
+            // A dialog of the car screen itself (like a dialog of an activity); else a window of the car screen's own kind.
+            val host = runCatching { host?.invoke() }.getOrNull()
+            if (host != null) { p.type = WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG; p.token = host }
+            else { p.type = WindowManager.LayoutParams.TYPE_PRIVATE_PRESENTATION; p.token = null }
             add(v)
         } else if (p.type in WindowManager.LayoutParams.FIRST_SUB_WINDOW..WindowManager.LayoutParams.LAST_SUB_WINDOW) add(v) // menus: touches go to them
 
@@ -99,6 +107,22 @@ internal object CarWindows {
  */
 internal class CarPhoneContext(base: Context) : ContextWrapper(base) {
     init { CarWindows.watch() }
+
+    /**
+     * The windows of the car screen, but not tied to the car screen's own window kind: on newer Android a window opened
+     * through the car screen's context must be that kind, and a dialog is made that kind only just before it opens.
+     */
+    private val windows: Any? by lazy {
+        if (!CarWindows.watched) return@lazy null
+        try {
+            @Suppress("DEPRECATION")
+            val display = (base.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay
+            base.applicationContext.createDisplayContext(display).getSystemService(Context.WINDOW_SERVICE)
+        } catch (e: Exception) { null }
+    }
+
+    override fun getSystemService(name: String): Any? =
+        if (name == Context.WINDOW_SERVICE) windows ?: super.getSystemService(name) else super.getSystemService(name)
     override fun startActivity(intent: Intent) { startActivity(intent, null) }
     override fun startActivity(intent: Intent, options: Bundle?) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
