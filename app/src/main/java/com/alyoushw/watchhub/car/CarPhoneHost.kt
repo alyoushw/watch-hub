@@ -142,9 +142,10 @@ internal fun backToTopWindow(): Boolean {
 /** Videos the phone's interface plays on the car screen go to the car's player (the rest opens on the phone, as before). */
 internal fun carPlayerSink(s: CarUiState): (Context, List<QueueItem>, Int) -> Boolean = { context, items, index ->
     val sel = items.getOrNull(index)
-    if (!context.isCarScreen() || sel == null || (sel.urls.isEmpty() && sel.entry.animeRef == null)) false
+    if (!context.isCarScreen() || sel == null) false
     else {
-        android.os.Handler(android.os.Looper.getMainLooper()).post { s.play(items.map { CarItem(it.urls, it.entry) }, index) }
+        val list = items.map { CarItem(it.urls, it.entry, it.mimeType, it.httpHeaders, it.subtitles) }
+        android.os.Handler(android.os.Looper.getMainLooper()).post { s.play(list, index) }
         true
     }
 }
@@ -165,7 +166,21 @@ internal fun PhoneAppPage(s: CarUiState, modifier: Modifier) {
                 CompositionLocalProvider(
                     androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides remember(margin) { com.alyoushw.watchhub.ui.CalmBringIntoView(margin) },
                 ) {
-                    Box(Modifier.fillMaxSize()) { com.alyoushw.watchhub.ui.TvKeyboardGate { com.alyoushw.watchhub.ui.NextRoot() } }
+                    // The screen's size as the phone's screens read it, in the car's sizes (the car screen's own numbers are for
+                    // its pixels): they lay out as on a phone held sideways.
+                    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val base = androidx.compose.ui.platform.LocalConfiguration.current
+                        val w = maxWidth.value.toInt().coerceAtLeast(1); val h = maxHeight.value.toInt().coerceAtLeast(1)
+                        val conf = remember(base, w, h) {
+                            android.content.res.Configuration(base).apply {
+                                screenWidthDp = w; screenHeightDp = h; smallestScreenWidthDp = minOf(w, h)
+                                orientation = if (w >= h) android.content.res.Configuration.ORIENTATION_LANDSCAPE else android.content.res.Configuration.ORIENTATION_PORTRAIT
+                            }
+                        }
+                        CompositionLocalProvider(androidx.compose.ui.platform.LocalConfiguration provides conf) {
+                            com.alyoushw.watchhub.ui.TvKeyboardGate { com.alyoushw.watchhub.ui.NextRoot() }
+                        }
+                    }
                 }
             }
         }

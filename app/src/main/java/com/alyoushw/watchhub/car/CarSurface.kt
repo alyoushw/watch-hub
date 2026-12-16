@@ -61,7 +61,9 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         override fun onSurfaceDestroyed(container: SurfaceContainer) { park() }
         override fun onClick(x: Float, y: Float) { tap(x, y) }
         override fun onScroll(distanceX: Float, distanceY: Float) { drag(distanceX, distanceY) }
-        override fun onFling(velocityX: Float, velocityY: Float) { ui.flingNow(velocityX, velocityY) }
+        override fun onFling(velocityX: Float, velocityY: Float) {
+            if (ui.phoneOn() && ui.modal == null) throwDrag(velocityX, velocityY) else ui.flingNow(velocityX, velocityY)
+        }
         // The car turns a quick double tap into a zoom: on a video it is the two taps (seeking).
         override fun onScale(focusX: Float, focusY: Float, scaleFactor: Float) { scale(focusX, focusY) }
     }
@@ -70,6 +72,9 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         carContext.onBackPressedDispatcher.addCallback(this, back)
         // Videos the phone's interface plays on the car screen go to the car's player.
         PlayerActivity.carSink = carPlayerSink(ui)
+        com.alyoushw.watchhub.player.YouTubeTvActivity.carOpen = { c ->
+            if (c.isCarScreen()) { main.post { ui.select(CarTab.YOUTUBE) }; true } else false
+        }
         // A link shared from the phone brings Watch Hub to the front of the car screen.
         CarLink.carOn = true
         CarLink.wake = {
@@ -160,9 +165,9 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
     /** The window a touch went down on (a dialog or menu of the phone's interface, or null: the screen itself). */
     private var touchWindow: android.view.View? = null
 
-    private fun send(action: Int, x: Float, y: Float, down: Long) {
+    private fun send(action: Int, x: Float, y: Float, down: Long, at: Long = SystemClock.uptimeMillis()) {
         val p = presentation ?: return
-        val ev = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+        val ev = MotionEvent.obtain(down, at, action, x, y, 0)
         ev.source = InputDevice.SOURCE_TOUCHSCREEN
         // A dialog or menu open over the screen takes the touch, in its own coordinates (the whole gesture goes to one window).
         if (action == MotionEvent.ACTION_DOWN) touchWindow = CarWindows.top()
@@ -219,6 +224,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
     private fun drag(dx: Float, dy: Float) {
         if (dragDown == 0L) {
             dragDown = SystemClock.uptimeMillis()
+            dragMoved = 0f
             // From where the finger last was; on YouTube, from the middle of the page when the last tap was elsewhere.
             val start = ui.dragStart()
             ui.dragFrom = start
@@ -226,6 +232,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
             send(MotionEvent.ACTION_DOWN, dragX, dragY, dragDown)
         }
         dragX -= dx; dragY -= dy
+        dragMoved += Math.abs(dx) + Math.abs(dy)
         send(MotionEvent.ACTION_MOVE, dragX, dragY, dragDown)
         main.removeCallbacks(endDrag)
         main.postDelayed(endDrag, 120)
@@ -233,7 +240,35 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
 
     private fun finishDrag() {
         main.removeCallbacks(endDrag)
-        if (dragDown != 0L) send(MotionEvent.ACTION_UP, dragX, dragY, dragDown)
+        // A drag too small to move anything must not end as a tap on what the finger was put down on.
+        if (dragDown != 0L) send(if (dragMoved < slop()) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, dragX, dragY, dragDown)
+        dragDown = 0L
+    }
+
+    private var dragMoved = 0f
+    private fun slop(): Float = runCatching { android.view.ViewConfiguration.get(carContext).scaledTouchSlop.toFloat() }.getOrDefault(16f)
+
+    /**
+     * A quick swipe on the phone's interface: the finger goes on at the swipe's speed for a moment and lifts, so its lists
+     * keep moving as on the phone (the car reports the speed apart from the drag).
+     */
+    private fun throwDrag(vx: Float, vy: Float) {
+        main.removeCallbacks(endDrag)
+        val cap = 6000f
+        val sx = vx.coerceIn(-cap, cap); val sy = vy.coerceIn(-cap, cap)
+        val now = SystemClock.uptimeMillis()
+        if (dragDown == 0L) {
+            dragDown = now
+            val start = ui.dragStart()
+            ui.dragFrom = start
+            dragX = start.first; dragY = start.second
+            send(MotionEvent.ACTION_DOWN, dragX, dragY, dragDown, now)
+        }
+        for (i in 1..5) {
+            dragX += sx * 0.008f; dragY += sy * 0.008f
+            send(MotionEvent.ACTION_MOVE, dragX, dragY, dragDown, now + 8L * i)
+        }
+        send(MotionEvent.ACTION_UP, dragX, dragY, dragDown, now + 40L)
         dragDown = 0L
     }
 
@@ -246,6 +281,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         detach()
         ui.release()
         PlayerActivity.carSink = null
+        com.alyoushw.watchhub.player.YouTubeTvActivity.carOpen = null
         ui.releasePhone()
     }
 

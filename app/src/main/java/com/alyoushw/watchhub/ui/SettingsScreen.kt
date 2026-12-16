@@ -1025,7 +1025,7 @@ private fun AccountSection() {
                                 message = null
                                 scope.launch {
                                     message = try {
-                                        cloud.signInWithGoogle(context as android.app.Activity)
+                                        cloud.signInWithGoogle(context as? android.app.Activity ?: throw com.alyoushw.watchhub.data.CloudException("سجّل الدخول من الجوال"))
                                         null
                                     } catch (e: com.alyoushw.watchhub.data.CloudException) {
                                         e.message

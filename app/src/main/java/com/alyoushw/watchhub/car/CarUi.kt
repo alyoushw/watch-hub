@@ -170,7 +170,12 @@ class CarUiState(
     private val openKeyboard: (String, String, (String) -> Unit) -> Unit,
 ) {
     val container get() = containerOf()
-    val tab = mutableStateOf(CarTab.HOME)
+    /** The full car version (side build): the phone's whole interface is the car screen's home. */
+    val full = com.alyoushw.watchhub.BuildConfig.AUTO_FULL
+    private val homeTab = if (full) CarTab.APP else CarTab.HOME
+    val tab = mutableStateOf(homeTab)
+    /** The phone's interface is what the car's touches reach now (no car page or video over it). */
+    fun phoneOn(): Boolean = tab.value == CarTab.APP && stack.isEmpty()
     val stack = mutableStateListOf<CarPage>()
     val visible = mutableStateOf<Rect?>(null)
     var lastTouch = 0f to 0f
@@ -178,7 +183,7 @@ class CarUiState(
     fun accounts(): List<XtreamAccount> = container.settings.xtreamAccounts.value.filter { it.isComplete }
 
     fun open(page: CarPage) { stack.add(page) }
-    fun select(t: CarTab) { if (stack.lastOrNull() == CarPlayerPage) stopPlayer(); stack.clear(); tab.value = t }
+    fun select(t: CarTab) { if (stack.lastOrNull() == CarPlayerPage) stopPlayer(); stack.clear(); tab.value = if (t == CarTab.HOME) homeTab else t }
 
     /** One step back; false when there is nowhere to go back to (the car app closes). */
     fun back(): Boolean {
@@ -194,7 +199,7 @@ class CarUiState(
         if (tab.value == CarTab.YOUTUBE && fitPanel.value) { fitPanel.value = false; return true }
         if (tab.value == CarTab.YOUTUBE) { youtubeBack?.invoke()?.let { if (it) return true } }
         if (tab.value == CarTab.PHONE && mirrorFull.value) { mirrorFull.value = false; return true }
-        if (tab.value != CarTab.HOME) { tab.value = CarTab.HOME; return true }
+        if (tab.value != homeTab) { tab.value = homeTab; return true }
         return false
     }
 
@@ -372,7 +377,7 @@ class CarUiState(
     private var ticker: Job? = null
 
     fun player(): ExoPlayer = player ?: ExoPlayer.Builder(ctx, playerRenderers(ctx))
-        .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx, OkHttpDataSource.Factory(Net.streams))))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx, http)))
         .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         .build().also { p ->
@@ -404,6 +409,88 @@ class CarUiState(
 
     fun current(): CarItem? = queue.getOrNull(index.intValue)
 
+    /** The player's web reader: it sends the headers the playing source's site asks for. */
+    private val http = OkHttpDataSource.Factory(Net.streams)
+
+    private fun mediaOf(item: CarItem, url: String): MediaItem {
+        runCatching { http.setDefaultRequestProperties(item.headers) }
+        return MediaItem.Builder().setUri(url).setMimeType(item.mime)
+            .setSubtitleConfigurations(item.subs.mapIndexed { i, sub ->
+                MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(sub.url))
+                    .setId(sub.id).setLabel(sub.label).setLanguage(sub.language)
+                    .setSelectionFlags(if (sub.language == "ar" || i == 0 && item.subs.none { it.language == "ar" }) C.SELECTION_FLAG_DEFAULT else 0)
+                    .setMimeType(if (sub.format == "srt") androidx.media3.common.MimeTypes.APPLICATION_SUBRIP else androidx.media3.common.MimeTypes.TEXT_VTT)
+                    .build()
+            }).build()
+    }
+
+    // --- Films and episodes from the sources (sites, 4U, TukTuk): the video's link is found when it starts, as on the phone ---
+    private var sourceJob: Job? = null
+    private var sourceUri: String? = null
+
+    private fun startSource(item: CarItem, resume: Boolean) {
+        val e = item.entry
+        sourceJob?.cancel()
+        player().stop()
+        buffering.value = true
+        message.value = null
+        sourceJob = scope.launch {
+            try {
+                val got = resolveSource(item)
+                if (current()?.entry?.key != e.key) return@launch
+                if (got == null) { buffering.value = false; message.value = "ما لقينا هذا في المصدر، جرّب مصدراً ثانياً"; return@launch }
+                val i = index.intValue
+                if (queue.getOrNull(i)?.entry?.key == e.key) queue[i] = got
+                urlIndex = 0
+                start(resume)
+            } catch (c: CancellationException) { throw c } catch (ex: Exception) {
+                if (current()?.entry?.key == e.key) { buffering.value = false; message.value = ex.message ?: "تعذّر تشغيل المصدر، اختر مصدراً آخر" }
+            }
+        }
+    }
+
+    private suspend fun resolveSource(item: CarItem): CarItem? {
+        val e = item.entry
+        val ref = e.sourceRef
+        if (ref == null) {
+            val f = e.fourURef ?: return null
+            val (url, headers) = com.alyoushw.watchhub.data.FourU.resolve(f)
+            return CarItem(listOf(url), e, headers = headers)
+        }
+        when (ref.providerId) {
+            // TukTuk: straight from the site (its in-page reader needs the phone's screen).
+            "tuktuk" -> {
+                val f = com.alyoushw.watchhub.data.TukTukHttp.find(ctx, ref.query) ?: return null
+                return CarItem(listOf(f.variant.url), e, mimeOf(f.variant.transport) ?: androidx.media3.common.MimeTypes.VIDEO_MP4, f.variant.httpHeaders)
+            }
+            "fasel" -> throw IllegalStateException("فاصل يشتغل من الجوال فقط، اختر مصدراً آخر")
+        }
+        val repository = when (ref.providerId) {
+            "moviz-time" -> container.movizTimeSources
+            "topcinema" -> container.topCinemaSources
+            "egybest" -> container.egyBestSources
+            "lodynet" -> container.lodyNetSources
+            else -> container.watchSources
+        }
+        val resolved = repository.resolve(ref, container.playbackEngines)
+        sourceUri?.takeIf { it != resolved.uri }?.let { runCatching { container.playbackEngines.release(it) } }
+        sourceUri = resolved.uri
+        val subs = kotlinx.coroutines.coroutineScope {
+            resolved.source.subtitles.take(8).map { sub -> kotlinx.coroutines.async {
+                try { com.alyoushw.watchhub.data.SubtitleFiles.fetch(ctx, sub.url, sub.language, sub.label).copy(id = sub.id) }
+                catch (c: CancellationException) { throw c } catch (_: Exception) { null }
+            } }.map { it.await() }.filterNotNull()
+        }
+        return CarItem(listOf(resolved.uri), e, mimeOf(resolved.variant.transport), resolved.variant.httpHeaders, subs)
+    }
+
+    private fun mimeOf(t: com.alyoushw.watchhub.data.SourceTransport?): String? = when (t) {
+        com.alyoushw.watchhub.data.SourceTransport.HLS -> androidx.media3.common.MimeTypes.APPLICATION_M3U8
+        com.alyoushw.watchhub.data.SourceTransport.MP4 -> androidx.media3.common.MimeTypes.VIDEO_MP4
+        com.alyoushw.watchhub.data.SourceTransport.MKV -> androidx.media3.common.MimeTypes.VIDEO_MATROSKA
+        else -> null
+    }
+
     fun play(items: List<CarItem>, at: Int) {
         if (items.isEmpty()) return
         queue.clear(); queue.addAll(items)
@@ -433,12 +520,13 @@ class CarUiState(
     private fun start(resume: Boolean) {
         val item = current() ?: return
         if (item.entry.animeRef != null) { startAnime(item, resume); return }
+        if (item.urls.isEmpty() && (item.entry.sourceRef != null || item.entry.fourURef != null)) { startSource(item, resume); return }
         val url = item.urls.getOrNull(urlIndex) ?: run { message.value = "ما فيه رابط لهذا"; return }
         val e = item.entry
         val saved = container.history.get(e.key)
         val from = if (resume && !e.isLive && saved != null && !saved.finished && saved.positionMs > 10_000) saved.positionMs else 0L
         val p = player()
-        p.setMediaItem(MediaItem.fromUri(url), from)
+        p.setMediaItem(mediaOf(item, url), from)
         p.prepare()
         p.playWhenReady = true
     }
@@ -519,6 +607,9 @@ class CarUiState(
         save()
         ticker?.cancel()
         animeJob?.cancel()
+        sourceJob?.cancel()
+        sourceUri?.let { runCatching { container.playbackEngines.release(it) } }
+        sourceUri = null
         panel.value = null
         fitPanel.value = false
         locked.value = false
@@ -713,18 +804,18 @@ fun CarApp(s: CarUiState, heightPx: Int) {
             // «التطبيق»: the phone's whole interface, kept while a video plays over it (so coming back keeps its page).
             if (s.tab.value == CarTab.APP && s.stack.all { it == CarPlayerPage }) {
                 val visTop = with(density) { (s.visible.value?.top ?: 0).toDp() }
-                PhoneAppPage(s, Modifier.fillMaxSize().padding(top = visTop, start = 88.dp))
+                PhoneAppPage(s, Modifier.fillMaxSize().padding(top = visTop, start = if (s.full) 0.dp else 88.dp))
             }
             if (top == CarPlayerPage) CarPlayer(s, gold)
             else if (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value) PhonePage(s, gold)
-            else {
+            else if (!(s.full && top == null && s.tab.value == CarTab.APP)) {
                 val vis = s.visible.value
                 val pad = with(density) {
                     if (vis == null) PaddingValues(0.dp)
                     else PaddingValues(top = vis.top.toDp(), bottom = 0.dp)
                 }
                 Row(Modifier.fillMaxSize().padding(pad)) {
-                    Rail(s, gold)
+                    if (!s.full) Rail(s, gold)
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         when (top) {
                             is CarSeriesPage -> SeriesPage(s, top, gold)
@@ -764,7 +855,7 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                 val fullScreen = top == CarPlayerPage || (ytOn && full != null) || (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value)
                 CarToolBar(
                     s, gold,
-                    railRight = if (fullScreen) 0.dp else 88.dp,
+                    railRight = if (fullScreen || s.full) 0.dp else 88.dp,
                     carTop = with(density) { (s.visible.value?.top ?: 0).toDp() },
                     hasPicture = top == CarPlayerPage || ytOn,
                     across = ytOn && full == null && s.ytBand.value,

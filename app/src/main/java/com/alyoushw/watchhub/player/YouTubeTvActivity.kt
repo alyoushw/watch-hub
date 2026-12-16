@@ -311,7 +311,13 @@ class YouTubeTvActivity : ComponentActivity() {
     private class Interface(val name: String, val agent: String, val url: String)
 
     companion object {
-        fun start(context: Context) = context.startActivity(Intent(context, YouTubeTvActivity::class.java))
+        /** Set while the phone's interface runs on the car screen: YouTube opens in the car's YouTube page instead. */
+        @Volatile var carOpen: ((Context) -> Boolean)? = null
+
+        fun start(context: Context) {
+            if (runCatching { carOpen?.invoke(context) }.getOrNull() == true) return
+            context.startActivity(Intent(context, YouTubeTvActivity::class.java))
+        }
 
         /** YouTube's interfaces, as (name, browser id, address): the regular site first. */
         private val Interfaces = listOf(

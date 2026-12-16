@@ -167,7 +167,14 @@ abstract class CarScreen(context: CarContext) : Screen(context) {
 }
 
 /** One thing to play: its links (tried in order) and its history entry. */
-class CarItem(val urls: List<String>, val entry: WatchEntry)
+class CarItem(
+    val urls: List<String>,
+    val entry: WatchEntry,
+    /** From a source: the video's kind, the headers its site asks for, and its subtitles. */
+    val mime: String? = null,
+    val headers: Map<String, String> = emptyMap(),
+    val subs: List<com.alyoushw.watchhub.data.SourceSubtitle> = emptyList(),
+)
 
 /** The first page: big tiles for what I watch, my channels and search. */
 /** [onHome]: back on the app's own screen, at its home page. */
