@@ -37,6 +37,7 @@ jobs:
       WATCHHUB_TMDB_KEY: ${{ secrets.WATCHHUB_TMDB_KEY }}
       WATCHHUB_DEFAULT_ACCOUNTS: ${{ secrets.WATCHHUB_DEFAULT_ACCOUNTS }}
       WATCHHUB_PREVIEW: ${{ (github.ref == 'refs/heads/feat/smart-watch-sources' || (inputs.distribution != 'validation' && ((github.ref != 'refs/heads/main' && github.ref != 'refs/heads/ccr-3b14310b-u6y40j') || (github.event_name == 'workflow_dispatch' && inputs.distribution == 'private')))) && 'true' || 'false' }}
+      WATCHHUB_AUTO_FULL: ${{ github.ref == 'refs/heads/feat/android-auto-full' && 'true' || 'false' }}
       APK_NAME: ${{ (github.ref == 'refs/heads/feat/smart-watch-sources' || (inputs.distribution != 'validation' && ((github.ref != 'refs/heads/main' && github.ref != 'refs/heads/ccr-3b14310b-u6y40j') || (github.event_name == 'workflow_dispatch' && inputs.distribution == 'private')))) && 'WatchHub-Smart-Preview.apk' || 'WatchHub.apk' }}
     steps:
       - uses: actions/checkout@v4
@@ -197,7 +198,7 @@ jobs:
       # each private build. It is a pre-release, never "latest", so app updates are not affected, and
       # the preview app has its own id, so it never replaces the main app.
       - name: Update fixed TV preview link
-        if: github.event_name == 'workflow_dispatch' && inputs.distribution == 'private'
+        if: github.event_name == 'workflow_dispatch' && inputs.distribution == 'private' && github.ref != 'refs/heads/feat/android-auto-full'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: tv-preview
@@ -218,6 +219,20 @@ jobs:
         with:
           tag_name: auto-preview
           name: Watch Hub Auto build ${{ github.run_number }}
+          files: ${{ env.APK_NAME }}
+          draft: false
+          prerelease: true
+          make_latest: false
+          target_commitish: ${{ github.sha }}
+          body_path: docs/whats-new.md
+
+      # The full car version (side build): its own fixed link and update channel "auto-full-preview".
+      - name: Update Android Auto full update channel
+        if: github.event_name == 'workflow_dispatch' && inputs.distribution == 'private' && github.ref == 'refs/heads/feat/android-auto-full'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: auto-full-preview
+          name: Watch Hub Auto Full build ${{ github.run_number }}
           files: ${{ env.APK_NAME }}
           draft: false
           prerelease: true

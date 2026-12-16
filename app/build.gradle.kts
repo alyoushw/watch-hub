@@ -9,10 +9,12 @@ android {
     namespace = "com.alyoushw.watchhub"
     compileSdk = 35
     val privatePreview = System.getenv("WATCHHUB_PREVIEW") == "true"
+    // The full car version (side build of feat/android-auto-full): its own id, so it installs beside the car preview.
+    val autoFull = privatePreview && System.getenv("WATCHHUB_AUTO_FULL") == "true"
 
     defaultConfig {
-        applicationId = if (privatePreview) "com.alyoushw.watchhub.smartpreview" else "com.alyoushw.watchhub"
-        manifestPlaceholders["appLabel"] = if (privatePreview) "Watch Hub الجديد" else "@string/app_name"
+        applicationId = if (autoFull) "com.alyoushw.watchhub.autofull" else if (privatePreview) "com.alyoushw.watchhub.smartpreview" else "com.alyoushw.watchhub"
+        manifestPlaceholders["appLabel"] = if (autoFull) "Watch Hub Auto كامل" else if (privatePreview) "Watch Hub الجديد" else "@string/app_name"
         minSdk = 26
         targetSdk = 35
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -27,6 +29,7 @@ android {
         versionName = "$rel" + if (privatePreview) "-preview" else ""
         buildConfigField("int", "BUILD_NUMBER", "$build")
         buildConfigField("boolean", "IS_PREVIEW", privatePreview.toString())
+        buildConfigField("boolean", "AUTO_FULL", autoFull.toString())
         val tmdbKey = System.getenv("WATCHHUB_TMDB_KEY").orEmpty().trim()
         if (System.getenv("GITHUB_ACTIONS") == "true" && tmdbKey.isBlank()) {
             throw GradleException("Configure the WATCHHUB_TMDB_KEY repository secret before building a distributable APK")

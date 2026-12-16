@@ -88,7 +88,7 @@ class Updater(private val context: Context) {
                 // The automatic check reads only the "latest" release (a silent release is skipped, so nobody
                 // gets a notice). The Settings button also sees silent releases: it takes the newest build-N.
                 // The car preview app (its own id) follows its own public channel, "auto-preview".
-                Request.Builder().url(if (BuildConfig.IS_PREVIEW) AUTO else if (manual) RELEASES else LATEST)
+                Request.Builder().url(if (BuildConfig.AUTO_FULL) AUTO_FULL else if (BuildConfig.IS_PREVIEW) AUTO else if (manual) RELEASES else LATEST)
                     .header("Accept", "application/vnd.github+json").build(),
             ).execute().use { res ->
                 if (!res.isSuccessful) return@use null
@@ -245,6 +245,7 @@ class Updater(private val context: Context) {
         private const val NOTES = "https://raw.githubusercontent.com/alyoushw/watch-hub"
         private const val LATEST = "https://api.github.com/repos/alyoushw/watch-hub/releases/latest"
         private const val AUTO = "https://api.github.com/repos/alyoushw/watch-hub/releases/tags/auto-preview"
+        private const val AUTO_FULL = "https://api.github.com/repos/alyoushw/watch-hub/releases/tags/auto-full-preview"
         private const val RELEASES = "https://api.github.com/repos/alyoushw/watch-hub/releases?per_page=15"
         private const val KEY_DISMISSED = "dismissed"
         private const val KEY_NOTIFIED = "notified"

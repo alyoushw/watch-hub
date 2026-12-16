@@ -34,6 +34,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.alyoushw.watchhub.R
+import com.alyoushw.watchhub.player.PlayerActivity
 
 /**
  * The car app as one full screen in Watch Hub's own look. Android Auto lets an app draw freely only on a navigation
@@ -67,6 +68,8 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
 
     init {
         carContext.onBackPressedDispatcher.addCallback(this, back)
+        // Videos the phone's interface plays on the car screen go to the car's player.
+        PlayerActivity.carSink = carPlayerSink(ui)
         // A link shared from the phone brings Watch Hub to the front of the car screen.
         CarLink.carOn = true
         CarLink.wake = {
@@ -122,7 +125,8 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
             val vd = dm.createVirtualDisplay("WatchHubCar", c.width, c.height, c.dpi, surface, DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY)
             val pres = Presentation(carContext, vd.display, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
             val o = ViewOwner().also { it.start() }
-            val view = ComposeView(pres.context).apply {
+            // The car screen's context: windows the phone's interface opens (dialogs, menus) can show on it.
+            val view = ComposeView(CarPhoneContext(pres.context)).apply {
                 setViewTreeLifecycleOwner(o)
                 setViewTreeSavedStateRegistryOwner(o)
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
@@ -140,6 +144,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
     }
 
     private fun detach() {
+        CarWindows.clear()
         runCatching { presentation?.dismiss() }
         runCatching { display?.release() }
         owner?.stop()
@@ -152,11 +157,22 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
     private var dragY = 0f
     private val endDrag = Runnable { finishDrag() }
 
+    /** The window a touch went down on (a dialog or menu of the phone's interface, or null: the screen itself). */
+    private var touchWindow: android.view.View? = null
+
     private fun send(action: Int, x: Float, y: Float, down: Long) {
         val p = presentation ?: return
         val ev = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
         ev.source = InputDevice.SOURCE_TOUCHSCREEN
-        runCatching { p.dispatchTouchEvent(ev) }
+        // A dialog or menu open over the screen takes the touch, in its own coordinates (the whole gesture goes to one window).
+        if (action == MotionEvent.ACTION_DOWN) touchWindow = CarWindows.top()
+        val w = touchWindow
+        if (w != null && w.isAttachedToWindow) {
+            val at = IntArray(2)
+            runCatching { w.getLocationOnScreen(at) }
+            ev.offsetLocation(-at[0].toFloat(), -at[1].toFloat())
+            runCatching { w.dispatchTouchEvent(ev) }
+        } else runCatching { p.dispatchTouchEvent(ev) }
         ev.recycle()
     }
 
@@ -186,7 +202,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         finishDrag()
         tapAt = SystemClock.uptimeMillis(); tapX = x; tapY = y
         // The floating tools and their panels: pressed here, by where they are (over a video the tap may not reach them).
-        val press = runCatching { ui.hitAt(x, y)?.action?.invoke() }.getOrNull()
+        val press = if (CarWindows.top() != null) null else runCatching { ui.hitAt(x, y)?.action?.invoke() }.getOrNull()
         if (press != null) {
             ui.touched(x, y)
             ui.touchAt.longValue = System.currentTimeMillis()
@@ -229,6 +245,8 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         runCatching { carContext.getCarService(AppManager::class.java).setSurfaceCallback(null) }
         detach()
         ui.release()
+        PlayerActivity.carSink = null
+        ui.releasePhone()
     }
 
     override fun onGetTemplate(): Template {

@@ -13,6 +13,7 @@ import androidx.car.app.CarContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -147,7 +148,7 @@ import kotlinx.coroutines.withContext
 // State
 // ---------------------------------------------------------------------------------------------
 
-enum class CarTab(val label: String) { HOME("الرئيسية"), CHANNELS("القنوات"), SEARCH("بحث"), YOUTUBE("يوتيوب"), PHONE("الجوال") }
+enum class CarTab(val label: String) { HOME("الرئيسية"), CHANNELS("القنوات"), SEARCH("بحث"), YOUTUBE("يوتيوب"), PHONE("الجوال"), APP("التطبيق") }
 
 /** A page opened over a tab. */
 sealed interface CarPage
@@ -182,6 +183,11 @@ class CarUiState(
     /** One step back; false when there is nowhere to go back to (the car app closes). */
     fun back(): Boolean {
         if (toolSettings.value) { toolSettings.value = false; return true }
+        // A dialog or menu of the phone's interface closes first; then its own pages go back, as on the phone.
+        if (stack.isEmpty() && backToTopWindow()) return true
+        if (tab.value == CarTab.APP && stack.isEmpty() && phoneMade && phone.onBackPressedDispatcher.hasEnabledCallbacks()) {
+            phone.onBackPressedDispatcher.onBackPressed(); return true
+        }
         val top = stack.lastOrNull()
         if (top == CarPlayerPage) { if (fitPanel.value) { fitPanel.value = false; return true }; if (panel.value != null) { panel.value = null; return true }; stopPlayer(); stack.removeAt(stack.lastIndex); return true }
         if (top != null) { stack.removeAt(stack.lastIndex); return true }
@@ -193,6 +199,10 @@ class CarUiState(
     }
 
     var youtubeBack: (() -> Boolean)? = null
+    /** What the phone's interface needs from an activity, made when «التطبيق» first opens. */
+    private var phoneMade = false
+    val phone: CarPhoneOwner by lazy { phoneMade = true; CarPhoneOwner() }
+    fun releasePhone() { if (phoneMade) phone.release() }
     /** YouTube's home page (from the buttons over a full-screen video). */
     var youtubeHome: (() -> Unit)? = null
 
@@ -672,6 +682,7 @@ private object CarIcons {
     val Library = icon("Library", "M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z")
     val Remote = icon("Remote", "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 4 3 3H9l3-3zm-6 6 3-3v6l-3-3zm6 6-3-3h6l-3 3zm6-6-3 3V9l3 3z")
     val Anime = icon("Anime", "M15 2c-2.71 0-5.05 1.54-6.22 3.78-1.28.67-2.34 1.72-3 3C3.54 9.95 2 12.29 2 15c0 3.87 3.13 7 7 7 2.71 0 5.05-1.54 6.22-3.78 1.28-.67 2.34-1.72 3-3C20.46 14.05 22 11.71 22 9c0-3.87-3.13-7-7-7zM9 20c-2.76 0-5-2.24-5-5 0-1.12.37-2.16 1-3 0 3.87 3.13 7 7 7-.84.63-1.88 1-3 1zm3-3c-2.76 0-5-2.24-5-5 0-1.12.37-2.16 1-3 0 3.86 3.13 6.99 7 7-.84.63-1.88 1-3 1zm4.7-3.3c-.53.19-1.1.3-1.7.3-2.76 0-5-2.24-5-5 0-.6.11-1.17.3-1.7.53-.19 1.1-.3 1.7-.3 2.76 0 5 2.24 5 5 0 .6-.11 1.17-.3 1.7zM19 12c0-3.86-3.13-6.99-7-7 .84-.63 1.88-1 3-1 2.76 0 5 2.24 5 5 0 1.12-.37 2.16-1 3z")
+    val Apps = icon("Apps", "M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z")
     val Ok = icon("Ok", "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-13c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5z")
 }
 
@@ -699,6 +710,11 @@ fun CarApp(s: CarUiState, heightPx: Int) {
         LaunchedEffect(shared) { if (shared != null) s.select(CarTab.YOUTUBE) }
         // Any touch brings hidden tools back.
         Box(Modifier.fillMaxSize().background(Bg).anyTouch { s.touchAt.longValue = System.currentTimeMillis() }) {
+            // «التطبيق»: the phone's whole interface, kept while a video plays over it (so coming back keeps its page).
+            if (s.tab.value == CarTab.APP && s.stack.all { it == CarPlayerPage }) {
+                val visTop = with(density) { (s.visible.value?.top ?: 0).toDp() }
+                PhoneAppPage(s, Modifier.fillMaxSize().padding(top = visTop, start = 88.dp))
+            }
             if (top == CarPlayerPage) CarPlayer(s, gold)
             else if (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value) PhonePage(s, gold)
             else {
@@ -724,6 +740,7 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                                 CarTab.SEARCH -> SearchPage(s, gold)
                                 CarTab.YOUTUBE -> YouTubePage(s, gold)
                                 CarTab.PHONE -> PhonePage(s, gold)
+                                CarTab.APP -> Unit
                             }
                         }
                     }
@@ -762,11 +779,11 @@ fun CarApp(s: CarUiState, heightPx: Int) {
 @Composable
 private fun Rail(s: CarUiState, gold: Color) {
     Column(
-        Modifier.width(88.dp).fillMaxHeight().background(Color(0xFF14120F)).padding(vertical = 10.dp),
+        Modifier.width(88.dp).fillMaxHeight().background(Color(0xFF14120F)).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val items = listOf(CarTab.HOME to Icons.Filled.Home, CarTab.CHANNELS to CarIcons.Live, CarTab.SEARCH to Icons.Filled.Search,
-            CarTab.YOUTUBE to CarIcons.YouTube, CarTab.PHONE to CarIcons.Phone)
+            CarTab.YOUTUBE to CarIcons.YouTube, CarTab.PHONE to CarIcons.Phone, CarTab.APP to CarIcons.Apps)
         for ((t, ic) in items) {
             val on = s.tab.value == t && s.stack.isEmpty()
             Column(

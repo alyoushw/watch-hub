@@ -1154,6 +1154,9 @@ class PlayerActivity : ComponentActivity() {
     companion object {
         private val RetryDelays = longArrayOf(1_500, 3_000, 6_000, 10_000)
 
+        /** Set while the phone's interface runs on the car screen: its videos play in the car's player instead. */
+        @Volatile var carSink: ((Context, List<QueueItem>, Int) -> Boolean)? = null
+
         /** Plays [urls] (tried in order); [entry] names it and keeps its place in the watch history. */
         fun start(context: Context, urls: List<String>, entry: WatchEntry) =
             start(context, listOf(QueueItem(urls, entry)), 0)
@@ -1162,6 +1165,7 @@ class PlayerActivity : ComponentActivity() {
         fun start(context: Context, items: List<QueueItem>, index: Int, preview: LivePreviewLease? = null) {
             val selected = items.getOrNull(index) ?: return
             if (selected.urls.isEmpty() && selected.entry.animeRef == null && selected.entry.sourceRef == null && selected.entry.fourURef == null) return
+            if (runCatching { carSink?.invoke(context, items, index) }.getOrNull() == true) return
             PlayerQueue.items = items
             PlayerQueue.index = index
             val token = preview?.takeIf { selected.entry.isLive && it.readyFor(selected.entry.key) }?.let(LivePreviewLease::offer)
