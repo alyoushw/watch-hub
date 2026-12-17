@@ -554,7 +554,45 @@ internal val SeekScript = """
       }
       function fmt(s){ s = Math.round(s); return (s >= 0 ? '+' : '-') + Math.abs(s) + ' ث'; }
       // A press that lasts a little (a slow car screen) is not the computer's right-click: YouTube's own menu never opens.
-      document.addEventListener('contextmenu', function(e){ e.preventDefault(); e.stopImmediatePropagation(); }, true);
+      // Held at the window, before any of the page's own listeners; a car screen may send its presses as a mouse.
+      window.addEventListener('contextmenu', function(e){ e.preventDefault(); e.stopImmediatePropagation(); }, true);
+      ['mousedown', 'mouseup', 'auxclick'].forEach(function(t){
+        window.addEventListener(t, function(e){ if (e.button === 2) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+      });
+      // The regular (computer) look, not full screen: a press on a playing video (a finger or a car screen's mouse) shows
+      // YouTube's buttons instead of pausing it, and the buttons go after 3 s, as on a phone. A press on the buttons, or on a
+      // paused video, stays YouTube's.
+      function desk(){ return location.hostname === 'www.youtube.com' && !(document.fullscreenElement || document.webkitFullscreenElement); }
+      function onVideo(t){
+        if (!t || !t.closest || !t.closest('#movie_player, .html5-video-player')) return null;
+        if (t.closest('.ytp-chrome-bottom, .ytp-chrome-top, .ytp-popup, .ytp-ce-element, .ytp-ad-module, .ytp-paid-content-overlay, button, a')) return null;
+        var p = t.closest('#movie_player, .html5-video-player'), v = p.querySelector('video');
+        return v && !v.paused && v.duration ? p : null;
+      }
+      var hideTimer = 0;
+      function wake(p, x, y){
+        try { if (p.wakeUpControls) p.wakeUpControls(); else p.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, clientX: x, clientY: y, view: window})); } catch (z) {}
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(function(){
+          var v = p.querySelector('video');
+          if (!v || v.paused) return;
+          try { p.dispatchEvent(new MouseEvent('mouseleave', {bubbles: false, view: window})); } catch (z) {}
+          try { p.dispatchEvent(new MouseEvent('mouseout', {bubbles: true, view: window, relatedTarget: document.body})); } catch (z) {}
+        }, 3000);
+      }
+      window.addEventListener('click', function(e){
+        if (!desk() || e.button !== 0) return;
+        var p = onVideo(e.target);
+        if (!p) return;
+        e.preventDefault(); e.stopImmediatePropagation();
+        wake(p, e.clientX, e.clientY);
+      }, true);
+      // A mouse resting on the player after a press keeps YouTube's buttons up: they still go 3 s after the last move.
+      window.addEventListener('mousemove', function(e){
+        if (!desk()) return;
+        var p = e.target && e.target.closest ? e.target.closest('#movie_player, .html5-video-player') : null;
+        if (p && !e.target.closest('.ytp-chrome-bottom, .ytp-popup')) wake(p, e.clientX, e.clientY);
+      }, true);
       var mode = null, ey = 0;
       function fs(){ return document.fullscreenElement || document.webkitFullscreenElement; }
       function boxOf(v){ return (v.closest && v.closest('.html5-video-player')) || v; }
@@ -633,9 +671,7 @@ internal val SeekScript = """
         if (location.hostname === 'www.youtube.com' && !v.paused && e.target && e.target.closest &&
             !e.target.closest('.ytp-chrome-bottom, .ytp-chrome-top, .ytp-popup, .ytp-ce-element, .ytp-ad-module, button, a')) {
           e.preventDefault(); e.stopImmediatePropagation();
-          var p = boxOf(v);
-          try { if (p.wakeUpControls) { p.wakeUpControls(); return; } } catch (x) {}
-          try { p.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, clientX: t.clientX, clientY: t.clientY, view: window})); } catch (x) {}
+          wake(boxOf(v), t.clientX, t.clientY);
         }
       }, {capture: true, passive: false});
       // The chosen picture quality (0 = YouTube decides).
