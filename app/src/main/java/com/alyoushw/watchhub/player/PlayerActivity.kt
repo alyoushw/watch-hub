@@ -549,6 +549,8 @@ class PlayerActivity : ComponentActivity() {
         session.rewindMin = 0
         session.rewind = if (e.isLive && e.accountId != null && container.settings.xtreamAccount(e.accountId) != null &&
             (liveBufferOn() || e.key !in noArchive())) ::rewindLive else null
+        session.secondChoices = if (!e.isLive) emptyList() else queue.filter { it.entry.isLive && it.entry.key != e.key && it.urls.isNotEmpty() }.take(400)
+            .map { q -> q.entry.title to (q.urls.firstOrNull { u -> u.substringBefore('?').endsWith(".ts") } ?: q.urls.first()) }
         session.number = item.number
         session.hasPrevious = i > 0
         session.hasNext = i < queue.lastIndex

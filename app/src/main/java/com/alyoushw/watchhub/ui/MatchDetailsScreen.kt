@@ -377,7 +377,7 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
                 }
                 if (refs.getOrNull(index)?.isGoal == true) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (clip != null) GoalPlayMark()
-                    if (e.player.isNotBlank()) GoalXButton(shown, team, e.minute, m.startMs)
+                    if (e.player.isNotBlank()) GoalXButton(e.player, e.minute, m.startMs)
                 }
             }
         }
@@ -593,7 +593,7 @@ private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw
                 }
                 if (refs.getOrNull(index)?.isGoal == true) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (clip != null) GoalPlayMark()
-                    if (e.player.isNotBlank()) GoalXButton(shown, team, e.minute, m.startMs)
+                    if (e.player.isNotBlank()) GoalXButton(e.player, e.minute, m.startMs)
                 }
             }
         }

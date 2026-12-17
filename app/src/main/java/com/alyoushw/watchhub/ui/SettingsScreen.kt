@@ -147,6 +147,8 @@ fun SettingsScreen(onOpenXtream: () -> Unit = {}, onOpenHistory: () -> Unit = {}
                     ChannelFoldersSection()
                     HorizontalDivider()
                     LiveLookSection()
+                    HorizontalDivider()
+                    NightDownloadsSection()
                 }
                 SettingsPage.TV_ROW -> TvRowSection()
                 SettingsPage.APPEARANCE -> AppearanceSection()
@@ -945,6 +947,17 @@ private fun AppearanceSection() {
             ) { Text("خلها شاشة التوقف للتلفاز كله") }
             Text("اختياري: تطلع حتى وأنت برا التطبيق. من القائمة اللي تنفتح اختر Watch Hub. بعض تلفزيونات Google TV ما تعرض هالاختيار.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (!isTv()) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            var car by remember { mutableStateOf(carHomeOn(ctx)) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("واجهة السيارة", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                androidx.compose.material3.Switch(checked = car, modifier = Modifier.focusFrame(), onCheckedChange = {
+                    car = it; ctx.getSharedPreferences("car", android.content.Context.MODE_PRIVATE).edit().putBoolean("home", it).apply()
+                })
+            }
+            Text("في شاشة السيارة العريضة: التطبيق يفتح على أزرار كبيرة (يوتيوب، القنوات، المباريات).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Text("اللون", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Accents.forEach { (key, label, color) ->
@@ -1568,6 +1581,63 @@ private fun LiveLookSection() {
             style = MaterialTheme.typography.bodySmall,
             color = if (buffer) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        var dual by remember { mutableStateOf(prefs.getBoolean("dualOn", false)) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("مباراتين في شاشة وحدة", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            androidx.compose.material3.Switch(checked = dual, onCheckedChange = { dual = it; prefs.edit().putBoolean("dualOn", it).apply() }, modifier = Modifier.focusFrame())
+        }
+        Text(
+            "يطلع زر «مباراة ثانية» في المشغّل: الشاشة تنقسم نصين وتختار صوت أي وحدة. يحتاج جهاز قوي ونت قوي، " +
+                "وبعض المزودين يسمحون بقناة وحدة بس فما تشتغل الثانية.",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (dual) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** «التحميل التلقائي بالليل»: off by default; the hours and the space it may use. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NightDownloadsSection() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { com.alyoushw.watchhub.data.NightDownloadsWorker.prefs(ctx) }
+    var on by remember { mutableStateOf(prefs.getBoolean(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_ON, false)) }
+    var start by remember { mutableStateOf(prefs.getInt(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_START, 1)) }
+    var cap by remember { mutableStateOf(prefs.getInt(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_CAP_GB, 10)) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle("التحميل التلقائي بالليل")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("حمّل الحلقات الجاية بالليل", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            androidx.compose.material3.Switch(checked = on, modifier = Modifier.focusFrame(), onCheckedChange = {
+                on = it
+                prefs.edit().putBoolean(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_ON, it).apply()
+                runCatching { com.alyoushw.watchhub.data.NightDownloadsWorker.schedule(ctx) }
+            })
+        }
+        Text(
+            "المسلسلات اللي تتابعها من حساباتك: أول حلقتين بعد آخر حلقة شفتها تنحمّل بالليل، على الواي فاي بس، " +
+                "وتلقاها في التحميلات تشتغل بدون نت. ياخذ مساحة (الحلقة تقريباً نص جيجا)، فاختر الحد.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (on) {
+            Text("الوقت", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "12 لين 5", 1 to "1 لين 6", 2 to "2 لين 7", 3 to "3 لين 8").forEach { (h, label) ->
+                    FilterChip(modifier = Modifier.focusFrame(), selected = start == h, label = { Text(label) }, onClick = {
+                        start = h; prefs.edit().putInt(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_START, h).apply()
+                    })
+                }
+            }
+            Text("أقصى مساحة للتحميلات", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(5, 10, 20).forEach { g ->
+                    FilterChip(modifier = Modifier.focusFrame(), selected = cap == g, label = { Text("$g جيجا") }, onClick = {
+                        cap = g; prefs.edit().putInt(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_CAP_GB, g).apply()
+                    })
+                }
+            }
+        }
     }
 }
 

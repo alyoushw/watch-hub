@@ -43,18 +43,23 @@ import java.time.Instant
 import java.time.ZoneOffset
 
 /**
- * X's own search for a goal's clip: the scorer's last name and his team, videos only, from the
- * match's day (UTC, as X counts days) to the next. Nothing is read from X: it opens in the
- * person's own X app (or, on a TV, on the phone through a QR code).
+ * X's own search for a goal's clip: the scorer's last name (as the source writes it, or in Arabic,
+ * either one), videos only, from the match's day
+ * (UTC, as X counts days) to the next. No team name: tweets write it in other languages or
+ * spellings, and asking for both found nothing. Nothing is read from X: it opens in the person's
+ * own X app (or, on a TV, on the phone through a QR code).
  */
-internal fun goalXUrl(player: String, team: String, startMs: Long): String {
-    val last = player.trim().split(Regex("\\s+")).map { it.trim('.', ',', '-', '\'') }
-        .lastOrNull { it.length > 1 && it.lowercase() !in NameSuffixes } ?: player.trim()
+internal fun goalXUrl(names: List<String>, startMs: Long): String {
+    val lasts = names.mapNotNull { lastName(it) }.distinct()
+    val who = if (lasts.size > 1) lasts.joinToString(" OR ", "(", ")") else lasts.firstOrNull().orEmpty()
     val day = Instant.ofEpochMilli(startMs).atZone(ZoneOffset.UTC).toLocalDate()
-    val q = listOf(last, team.trim()).filter { it.isNotBlank() }.joinToString(" ") +
-        " filter:videos since:$day until:${day.plusDays(2)}"
+    val q = (if (who.isNotBlank()) "$who " else "هدف ") + "filter:videos since:$day until:${day.plusDays(2)}"
     return "https://x.com/search?q=" + URLEncoder.encode(q, "UTF-8")
 }
+
+private fun lastName(player: String): String? =
+    player.trim().split(Regex("\\s+")).map { it.trim('.', ',', '-', '\'') }
+        .lastOrNull { it.length > 1 && it.lowercase() !in NameSuffixes }
 
 private val NameSuffixes = setOf("jr", "sr", "junior", "ii", "iii", "iv")
 
@@ -68,10 +73,11 @@ internal fun GoalPlayMark() {
 
 /** «See it on X» next to every goal: the X app on a phone or car screen, a QR code on a TV. */
 @Composable
-internal fun GoalXButton(player: String, team: String, minute: String, startMs: Long) {
+internal fun GoalXButton(player: String, minute: String, startMs: Long) {
     val context = LocalContext.current
     var qr by remember { mutableStateOf(false) }
-    val url = remember(player, team, startMs) { goalXUrl(player, team, startMs) }
+    val shown = playerName(player)
+    val url = remember(player, shown, startMs) { goalXUrl(listOf(player, shown), startMs) }
     Box(
         Modifier.size(32.dp).focusFrame(CircleShape).clip(CircleShape)
             .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
@@ -96,7 +102,7 @@ internal fun GoalXButton(player: String, team: String, minute: String, startMs: 
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("هدف $player $minute", fontWeight = FontWeight.Bold, fontSize = 19.sp, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center)
+                Text("هدف $shown $minute", fontWeight = FontWeight.Bold, fontSize = 19.sp, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center)
                 Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(10.dp)) { QrCode(url, Modifier.size(190.dp)) }
                 Text("صوّر الرمز بجوالك، يفتح لك X على مقاطع الهدف.", fontSize = 13.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Button(onClick = { qr = false }, modifier = Modifier.focusRequester(focus).focusFrame()) { Text("تم") }

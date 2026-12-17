@@ -81,6 +81,8 @@ class PlayerSession {
     var rewind by mutableStateOf<((Int) -> Unit)?>(null)
     /** How far behind live it plays now (minutes, 0 = live). */
     var rewindMin by mutableIntStateOf(0)
+    /** «مباراة ثانية»: the channels of this list (name, link) to pick the second one from. */
+    var secondChoices by mutableStateOf<List<Pair<String, String>>>(emptyList())
 }
 
 /**

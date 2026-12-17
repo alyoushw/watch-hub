@@ -113,7 +113,7 @@ import kotlin.math.hypot
 /** How far back «رجوع للخلف» goes (minutes). */
 private val RewindChoices = listOf(5, 15, 30, 60, 120)
 
-private enum class Menu { SUBTITLES, AUDIO, SPEED, SOURCES, INFO, SLEEP, PICTURE, QUALITY, SOUND, REWIND, MATCH }
+private enum class Menu { SUBTITLES, AUDIO, SPEED, SOURCES, INFO, SLEEP, PICTURE, QUALITY, SOUND, REWIND, MATCH, SECOND }
 
 /** Picture modes for "حجم الصورة": how the video fits, or a fixed shape it is drawn in. */
 private data class PictureMode(val label: String, val resize: Int, val ratio: Float? = null)
@@ -249,6 +249,11 @@ fun PlayerScreen(
     var info by remember { mutableStateOf<MediaInfo?>(null) }
     val quality = info?.quality
     val prefs = remember { context.getSharedPreferences("player", Context.MODE_PRIVATE) }
+    // «مباراة ثانية» (on in the settings): the second channel and which of the two is heard.
+    val dualAllowed = remember { prefs.getBoolean("dualOn", false) }
+    var second by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var secondAudio by remember { mutableStateOf(false) }
+    LaunchedEffect(second, secondAudio) { player.volume = if (second != null && secondAudio) 0f else 1f }
     var subSize by remember { mutableIntStateOf(prefs.getInt("subSize", 1).coerceIn(0, SubSizes.lastIndex)) }
     var subBackground by remember { mutableStateOf(prefs.getBoolean("subBg", false)) }
     var subColor by remember { mutableIntStateOf(prefs.getInt("subColor", android.graphics.Color.WHITE)) }
@@ -633,13 +638,13 @@ fun PlayerScreen(
                         ),
                     )
                 },
-                modifier = Modifier
+                modifier = (if (second != null) Modifier.align(Alignment.CenterStart).fillMaxWidth(0.5f).fillMaxHeight() else Modifier
                     .align(Alignment.Center)
                     .then(
                         PictureModes[resize].ratio?.let { r ->
                             Modifier.aspectRatio(r, matchHeightConstraintsFirst = screenRatio > r)
                         } ?: Modifier.fillMaxSize(),
-                    )
+                    ))
                     .graphicsLayer {
                         val hair = if (repaint % 2 == 1) 1.0005f else 1f
                         scaleX = zoom * stretch * fillScale * hair
@@ -652,6 +657,14 @@ fun PlayerScreen(
                             else if (bottomAnchored) androidx.compose.ui.graphics.TransformOrigin(0.5f, zoomAnchor) else androidx.compose.ui.graphics.TransformOrigin.Center
                     },
             )
+
+            second?.let { (name, url) ->
+                SecondPane(url, name, secondAudio, Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.5f).fillMaxHeight()) {
+                    second = null
+                    secondAudio = false
+                    android.widget.Toast.makeText(context, "المباراة الثانية ما اشتغلت (غالباً مزودك يسمح بقناة وحدة بس)", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
 
             CaptionOverlay(player, arabicCaptions, subDelay, selectedText?.language, selectedText != null,
                 SubSizes[subSize].first, subColor, subBackground, Modifier.fillMaxSize()) { captionStatus = it }
@@ -853,6 +866,11 @@ fun PlayerScreen(
                         sleepLeft = sleepLeft,
                         rewindMin = session.rewindMin,
                         canRewind = session.rewind != null,
+                        dual = dualAllowed,
+                        secondOn = second != null,
+                        secondAudio = secondAudio,
+                        onSwapAudio = { secondAudio = !secondAudio },
+                        onCloseSecond = { second = null; secondAudio = false },
                         hasPrevious = session.hasPrevious,
                         hasNext = session.hasNext,
                         onPrevious = { if (live) switchChannel(false) else onPrevious() },
@@ -932,6 +950,8 @@ fun PlayerScreen(
                     },
                     onClose = { menu = null },
                 )
+            } else if (menu == Menu.SECOND) {
+                SecondPicker(session.secondChoices, onPick = { second = it; secondAudio = false; menu = null }, onClose = { menu = null })
             } else if (menu == Menu.MATCH) {
                 MatchPanel(channel = session.title, onClose = { menu = null }, onGoal = session.rewind)
             } else if (menu == Menu.SOUND) {
@@ -1100,6 +1120,11 @@ private fun Controls(
     sleepLeft: String?,
     rewindMin: Int = 0,
     canRewind: Boolean = false,
+    dual: Boolean = false,
+    secondOn: Boolean = false,
+    secondAudio: Boolean = false,
+    onSwapAudio: () -> Unit = {},
+    onCloseSecond: () -> Unit = {},
     hasPrevious: Boolean,
     hasNext: Boolean,
     onPrevious: () -> Unit,
@@ -1147,6 +1172,13 @@ private fun Controls(
                 if (live) ToolButton(PlayerIcons.Sources, "نفس القناة في حسابات ثانية") { onMenu(Menu.SOURCES) }
                 if (live) ToolButton(PlayerIcons.Football, "لوحة المباراة") { onMenu(Menu.MATCH) }
                 if (live && canRewind) ToolButton(PlayerIcons.Replay, if (rewindMin > 0) "متأخر $rewindMin دقيقة" else "رجوع للخلف") { onMenu(Menu.REWIND) }
+                if (live && dual) {
+                    if (!secondOn) ToolButton(PlayerIcons.Split, "مباراة ثانية") { onMenu(Menu.SECOND) }
+                    else {
+                        ToolButton(PlayerIcons.Volume, if (secondAudio) "الصوت: الثانية" else "الصوت: الأولى", onSwapAudio)
+                        ToolButton(PlayerIcons.CloseSecond, "سكّر المباراة الثانية", onCloseSecond)
+                    }
+                }
                 ToolButton(PlayerIcons.Subtitles, "الترجمة") { onMenu(Menu.SUBTITLES) }
                 ToolButton(PlayerIcons.Quality, "الجودة") { onMenu(Menu.QUALITY) }
                 ToolButton(PlayerIcons.Audio, "الصوت المعلّق") { onMenu(Menu.AUDIO) }
@@ -1340,7 +1372,7 @@ private fun MenuPanel(
                     Menu.SPEED -> "سرعة التشغيل"
                     Menu.SLEEP -> "مؤقت النوم"
                     Menu.REWIND -> "رجوع للخلف"
-                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY, Menu.SOUND, Menu.MATCH -> ""
+                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY, Menu.SOUND, Menu.MATCH, Menu.SECOND -> ""
                 },
                 color = Color.White,
                 fontSize = 19.sp,
@@ -1379,7 +1411,7 @@ private fun MenuPanel(
                             }
                         }
                     }
-                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY, Menu.SOUND, Menu.MATCH -> Unit
+                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY, Menu.SOUND, Menu.MATCH, Menu.SECOND -> Unit
                     Menu.REWIND -> {
                         item { MenuRow("المباشر الحين", selected = rewindMin == 0, modifier = Modifier.focusRequester(firstFocus)) { onRewind?.invoke(0); onClose() } }
                         items(RewindChoices) { m ->
@@ -1980,6 +2012,8 @@ object PlayerIcons {
     val Lock = Icons.Filled.Lock
     val Quality = icon("Quality", "M19 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-8 12H9.5v-2h-2v2H6V9h1.5v2.5h2V9H11v6zm7-1c0 .55-.45 1-1 1h-.75v1.5h-1.5V15H14c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v4zm-3.5-.5h2v-3h-2v3z")
     val YouTube = icon("YouTube", "M10 15l5.19-3L10 9v6zm11.56-7.83c.13.47.22 1.1.28 1.9.07.8.1 1.49.1 2.09L22 12c0 2.19-.16 3.8-.44 4.83-.25.9-.83 1.48-1.73 1.73-.47.13-1.33.22-2.65.28-1.3.07-2.49.1-3.59.1L12 19c-4.19 0-6.8-.16-7.83-.44-.9-.25-1.48-.83-1.73-1.73-.13-.47-.22-1.1-.28-1.9-.07-.8-.1-1.49-.1-2.09L2 12c0-2.19.16-3.8.44-4.83.25-.9.83-1.48 1.73-1.73.47-.13 1.33-.22 2.65-.28 1.3-.07 2.49-.1 3.59-.1L12 5c4.19 0 6.8.16 7.83.44.9.25 1.48.83 1.73 1.73z")
+    val Split = icon("Split", "M3 5h8v14H3zm10 0h8v14h-8z")
+    val CloseSecond = icon("CloseSecond", "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z")
     val Info = icon("Info", "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z")
     val Sleep = icon("Sleep", "M12.34 2.02C6.59 1.82 2 6.42 2 12c0 5.52 4.48 10 10 10 3.71 0 6.93-2.02 8.66-5.02-7.51-.25-12.09-8.43-8.32-14.96z")
     val Next = icon("Next", "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z")

@@ -205,7 +205,7 @@ private fun MatchView(m0: LiveMatch, onGoal: ((Int) -> Unit)?, onBack: () -> Uni
                         Text(e.kind + (if (goal) e.other?.let { " · صناعة: $it" } ?: "" else "") + " · " + team, color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (goal && onGoal != null) Text("اضغط وترجع للهدف", color = Gold.copy(alpha = 0.8f), fontSize = 10.sp)
                     }
-                    if (goal && e.player.isNotBlank()) com.alyoushw.watchhub.ui.GoalXButton(e.player, team, e.minute, m.startMs)
+                    if (goal && e.player.isNotBlank()) com.alyoushw.watchhub.ui.GoalXButton(e.player, e.minute, m.startMs)
                 }
             }
             1 -> if (det.stats.isEmpty()) item { Note("الإحصائيات تظهر بعد بداية المباراة") } else items(det.stats) { s ->

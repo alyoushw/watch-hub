@@ -340,6 +340,7 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
         com.alyoushw.watchhub.data.Net.watch(this)
         runCatching { container.updater.scheduleBackgroundChecks() }
         runCatching { com.alyoushw.watchhub.data.NewEpisodesWorker.schedule(this) }
+        runCatching { com.alyoushw.watchhub.data.NightDownloadsWorker.schedule(this) }
         runCatching { com.alyoushw.watchhub.data.MatchReminders.schedule(this) }
     }
 

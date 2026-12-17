@@ -405,6 +405,14 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
     }
     // Drawn last, so it covers the whole screen.
     TvScreensaver(active = pageInfo == null && current in SaverPages)
+    // A car screen opens on its big buttons (once per app start; «واجهة السيارة» in the settings).
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val wideShort = isWideShort()
+    var carHome by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(!tv && wideShort && carHomeOn(ctx)) }
+    if (carHome) {
+        androidx.activity.compose.BackHandler { carHome = false }
+        CarHome(youtube = youtubeTab, onPick = { r -> carHome = false; nav.goTab(r) }, onClose = { carHome = false })
+    }
 }
 
 // ───────────────────────────── shared pieces ─────────────────────────────
