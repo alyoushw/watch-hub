@@ -64,7 +64,7 @@ private val Line = Color(0x22FFFFFF)
  * read again while it is open. Light: one match, no clips or pictures beyond the two club logos.
  */
 @Composable
-internal fun MatchPanel(channel: String, onClose: () -> Unit) {
+internal fun MatchPanel(channel: String, onClose: () -> Unit, onGoal: ((Int) -> Unit)? = null) {
     val settings = appContainer().settings
     val portrait = LocalConfiguration.current.let { it.screenHeightDp > it.screenWidthDp }
     var list by remember { mutableStateOf<List<LiveMatch>?>(null) }
@@ -100,7 +100,7 @@ internal fun MatchPanel(channel: String, onClose: () -> Unit) {
             val l = list
             when {
                 l == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Gold) }
-                m != null -> MatchView(m, onBack = { chosen = null; MatchPanelMemo.byChannel.remove(channel) })
+                m != null -> MatchView(m, onGoal = onGoal?.let { g -> { back: Int -> g(back); onClose() } }, onBack = { chosen = null; MatchPanelMemo.byChannel.remove(channel) })
                 l.isEmpty() -> Text("ما فيه مباريات الحين", color = Color.White, modifier = Modifier.padding(8.dp))
                 else -> Pick(l) { picked -> chosen = picked; MatchPanelMemo.byChannel[channel] = picked.id }
             }
@@ -135,7 +135,7 @@ private fun Pick(list: List<LiveMatch>, onPick: (LiveMatch) -> Unit) {
 }
 
 @Composable
-private fun MatchView(m0: LiveMatch, onBack: () -> Unit) {
+private fun MatchView(m0: LiveMatch, onGoal: ((Int) -> Unit)?, onBack: () -> Unit) {
     var m by remember(m0.id) { mutableStateOf(m0) }
     var d by remember(m0.id) { mutableStateOf<MatchDetails?>(null) }
     LaunchedEffect(m0.id) {
@@ -190,14 +190,22 @@ private fun MatchView(m0: LiveMatch, onBack: () -> Unit) {
         when (tab) {
             0 -> if (det.events.isEmpty()) item { Note("ما فيه أحداث بعد") } else items(det.events.reversed()) { e ->
                 val home = e.teamId == m.homeId
-                Row(Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(8.dp)).clickable { }.padding(vertical = 4.dp),
+                val goal = e.kind.startsWith("هدف") || e.kind.startsWith("ركلة جزاء (هدف")
+                val sub = e.kind == "تبديل"
+                val team = if (home) m.home else m.away
+                // A goal goes back to its moment on the channel (when the channel can go back); any other row only shows.
+                Row(Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(8.dp)).clickable {
+                    if (goal && onGoal != null) goalMinutesBack(e.minute, m.startMs, System.currentTimeMillis())?.let(onGoal)
+                }.padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(e.minute, color = Gold, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.width(40.dp))
                     EventMark(e.kind)
                     Column(Modifier.weight(1f)) {
-                        Text(e.player.ifBlank { e.kind } + (e.other?.let { " بدل $it" } ?: ""), color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(e.kind + " · " + (if (home) m.home else m.away), color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp, maxLines = 1)
+                        Text(e.player.ifBlank { e.kind } + (if (sub) e.other?.let { " بدل $it" } ?: "" else ""), color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(e.kind + (if (goal) e.other?.let { " · صناعة: $it" } ?: "" else "") + " · " + team, color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (goal && onGoal != null) Text("اضغط وترجع للهدف", color = Gold.copy(alpha = 0.8f), fontSize = 10.sp)
                     }
+                    if (goal && e.player.isNotBlank()) com.alyoushw.watchhub.ui.GoalXButton(e.player, team, e.minute, m.startMs)
                 }
             }
             1 -> if (det.stats.isEmpty()) item { Note("الإحصائيات تظهر بعد بداية المباراة") } else items(det.stats) { s ->

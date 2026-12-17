@@ -1554,6 +1554,20 @@ private fun LiveLookSection() {
             Text("واجهة المجلدات", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
             androidx.compose.material3.Switch(checked = on, onCheckedChange = settings::setLiveFolderUi, modifier = Modifier.focusFrame())
         }
+        // Optional: the last 30 minutes of a channel kept on the device, for «رجوع للخلف» on any channel.
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val prefs = remember { ctx.getSharedPreferences("player", android.content.Context.MODE_PRIVATE) }
+        var buffer by remember { mutableStateOf(prefs.getBoolean("liveBuffer", false)) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("احفظ آخر 30 دقيقة من البث", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            androidx.compose.material3.Switch(checked = buffer, onCheckedChange = { buffer = it; prefs.edit().putBoolean("liveBuffer", it).apply() }, modifier = Modifier.focusFrame())
+        }
+        Text(
+            "ترجع للخلف في أي قناة حتى لو مزودك ما يحفظ أرشيف، من وقت ما فتحت القناة. ما ياخذ نت زيادة، " +
+                "بس ياخذ مساحة لين 1 إلى 2 جيجا وأنت تتفرج، وتنمسح أول ما تطلع من القناة. انتبه لو جهازك مساحته قليلة.",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (buffer) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

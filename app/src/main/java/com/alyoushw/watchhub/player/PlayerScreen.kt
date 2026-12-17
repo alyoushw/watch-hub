@@ -933,7 +933,7 @@ fun PlayerScreen(
                     onClose = { menu = null },
                 )
             } else if (menu == Menu.MATCH) {
-                MatchPanel(channel = session.title, onClose = { menu = null })
+                MatchPanel(channel = session.title, onClose = { menu = null }, onGoal = session.rewind)
             } else if (menu == Menu.SOUND) {
                 SoundPanel(
                     on = soundOn, mode = soundMode, bass = soundBass, gain = soundGain, even = soundEven,

@@ -218,6 +218,7 @@ class PlayerActivity : ComponentActivity() {
                 }
             }.build() else request)
         }.build()
+        tapHttp = streamHttp
         val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(streamHttp)
         session.autoPreload = getSharedPreferences("player", MODE_PRIVATE).getBoolean("stallPreloadOptIn", false)
         val livePreview = LivePreviewLease.take(intent.getStringExtra("live_preview"), entry?.key)
@@ -252,10 +253,13 @@ class PlayerActivity : ComponentActivity() {
             override fun onPlayerError(error: PlaybackException) {
                 if (phoneCast?.relaying == true) return
                 // The provider has no archive for this channel (or for that far back): back to live.
-                if (shiftMin > 0) {
+                if (shiftMin > 0 && liveTap == null) {
                     shiftMin = 0
                     session.rewindMin = 0
-                    Toast.makeText(this@PlayerActivity, "الرجوع ما يشتغل في هالقناة (مزودك ما يحفظ لها أرشيف)، رجعنا للمباشر", Toast.LENGTH_LONG).show()
+                    // Remembered: this channel shows no «رجوع» again (unless the last 30 minutes are saved on the device).
+                    entry?.key?.let { k -> getSharedPreferences("player", MODE_PRIVATE).edit().putStringSet("noArchive", noArchive() + k).apply() }
+                    if (!liveBufferOn()) session.rewind = null
+                    Toast.makeText(this@PlayerActivity, "مزودك ما يحفظ أرشيف لهالقناة، رجعنا للمباشر. تقدر تشغّل «احفظ آخر 30 دقيقة من البث» من الإعدادات", Toast.LENGTH_LONG).show()
                     setMedia(0)
                     return
                 }
@@ -543,7 +547,8 @@ class PlayerActivity : ComponentActivity() {
         session.moreAudio = if (e.isLive) ::showAllLiveAudio else null
         shiftMin = 0
         session.rewindMin = 0
-        session.rewind = if (e.isLive && e.accountId != null && container.settings.xtreamAccount(e.accountId) != null) ::rewindLive else null
+        session.rewind = if (e.isLive && e.accountId != null && container.settings.xtreamAccount(e.accountId) != null &&
+            (liveBufferOn() || e.key !in noArchive())) ::rewindLive else null
         session.number = item.number
         session.hasPrevious = i > 0
         session.hasNext = i < queue.lastIndex
@@ -553,7 +558,7 @@ class PlayerActivity : ComponentActivity() {
         // audio tracks show at once); if that link fails here, the lighter .m3u8 is tried after it.
         tsWrapped = false
         if (e.isLive && !continueLive) item.urls.indexOfFirst { it.substringBefore('?').endsWith(".ts") }
-            .takeIf { it > 0 && (allLiveTs() || e.key in liveTsKeys()) }?.let { urlIndex = it }
+            .takeIf { it > 0 && (allLiveTs() || e.key in liveTsKeys() || liveBufferOn()) }?.let { urlIndex = it }
         if (continueLive && e.isLive) {
             val uri = player.currentMediaItem?.localConfiguration?.uri?.toString()
             urlIndex = item.urls.indexOf(uri).coerceAtLeast(0)
@@ -614,6 +619,18 @@ class PlayerActivity : ComponentActivity() {
             session.rewindMin = 0
             retries = 0
             setMedia(0)
+            return
+        }
+        // The last minutes saved on this device: any channel, no archive needed.
+        liveTap?.takeIf { it.alive }?.let { tap ->
+            val saved = tap.minutesSaved()
+            if (saved < 1) { Toast.makeText(this, "لسا ما انحفظ شي، بعد دقيقة تقدر ترجع", Toast.LENGTH_SHORT).show(); return }
+            val m = minOf(minutes, saved)
+            shiftMin = m
+            session.rewindMin = m
+            retries = 0
+            playFromTap(tap, System.currentTimeMillis() - m * 60_000L)
+            Toast.makeText(this, if (m < minutes) "انحفظ $saved دقيقة بس من وقت ما فتحت القناة، رجعناك لأولها" else "رجعنا $m دقيقة للخلف", Toast.LENGTH_SHORT).show()
             return
         }
         val account = container.settings.xtreamAccount(e.accountId) ?: return
@@ -875,6 +892,22 @@ class PlayerActivity : ComponentActivity() {
             android.net.Uri.parse(uri).host?.let { host -> host to headers }
         }
         previewHttp?.setDefaultRequestProperties(current?.httpHeaders.orEmpty())
+        // «احفظ آخر 30 دقيقة من البث»: a channel's direct .ts link is read and saved here, and played from what is saved.
+        val old = liveTap
+        if (entry?.isLive == true && liveBufferOn() && uri.startsWith("http") && "127.0.0.1" !in uri && uri.substringBefore('?').endsWith(".ts")) {
+            val tap = old?.takeIf { it.alive && it.url == uri } ?: run {
+                val dir = java.io.File(cacheDir, "livebuf")
+                val free = runCatching { cacheDir.usableSpace }.getOrDefault(0L)
+                if (free < 700L shl 20) null else LiveTap(dir, uri, tapHttp ?: com.alyoushw.watchhub.data.Net.streams, minOf(3L shl 30, free - (400L shl 20))).also { it.start() }
+            }
+            if (tap != null) {
+                liveTap = tap
+                playFromTap(tap, -1)
+                if (old != null && old !== tap) old.stop()
+                return
+            }
+            if (!lowSpaceSaid) { lowSpaceSaid = true; Toast.makeText(this, "المساحة ما تكفي لحفظ آخر 30 دقيقة، نشغّل القناة بدونه", Toast.LENGTH_LONG).show() }
+        }
         val item = MediaItem.Builder()
             .setUri(urls[urlIndex.coerceIn(0, urls.lastIndex)])
             .setMimeType(current?.mimeType)
@@ -888,6 +921,27 @@ class PlayerActivity : ComponentActivity() {
             })
             .build()
         if (startAt > 0) player.setMediaItem(item, startAt) else player.setMediaItem(item)
+        player.prepare()
+        player.playWhenReady = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        if (old != null) { old.stop(); liveTap = null }
+    }
+
+    private var liveTap: LiveTap? = null
+    private var tapHttp: okhttp3.OkHttpClient? = null
+    private var tapResume = false
+    private var lowSpaceSaid = false
+    private fun liveBufferOn() = getSharedPreferences("player", MODE_PRIVATE).getBoolean("liveBuffer", false)
+    private fun noArchive(): Set<String> = getSharedPreferences("player", MODE_PRIVATE).getStringSet("noArchive", emptySet()).orEmpty()
+
+    /** Plays the saved stream from [fromMs] (-1: its newest end, i.e. live). */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun playFromTap(tap: LiveTap, fromMs: Long) {
+        val item = MediaItem.Builder().setUri("whbuf://live/$fromMs.ts")
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(entry?.title).build()).build()
+        val source = androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(
+            { tap.Reader(fromMs) }, androidx.media3.extractor.DefaultExtractorsFactory(),
+        ).createMediaSource(item)
+        player.setMediaSource(source)
         player.prepare()
         player.playWhenReady = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
     }
@@ -1222,6 +1276,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         stoppedSourcePosition?.let { position -> stoppedSourcePosition = null; setMedia(position) }
+        if (tapResume) { tapResume = false; setMedia(0) }
         if (::player.isInitialized) {
             player.playWhenReady = phoneCast?.connected != true && !holdForChoice
             handler.postDelayed(saver, 5_000)
@@ -1234,6 +1289,8 @@ class PlayerActivity : ComponentActivity() {
         if (::player.isInitialized) {
             saveProgress(important = true)
             player.pause()
+            // Saving the channel stops while the app is away (no internet or space used in the background).
+            liveTap?.let { tap -> player.stop(); tap.stop(); liveTap = null; tapResume = true }
             if (entry?.sourceRef != null && phoneCast?.relaying != true) {
                 stoppedSourcePosition = player.currentPosition
                 resolveJob?.cancel()
@@ -1250,6 +1307,7 @@ class PlayerActivity : ComponentActivity() {
         runCatching { mediaSession?.release() }
         resolveJob?.cancel()
         if (::player.isInitialized) player.release()
+        liveTap?.stop()
         activeSourceUri?.let(container.playbackEngines::release)
         super.onDestroy()
     }
