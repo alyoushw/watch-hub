@@ -6,6 +6,10 @@ LANGUAGE — THE FIRST RULE, NO EXCEPTIONS
   sentence, not even a short status line while working or right after a tool result. Code, file names and links may
   stay as they are inside an Arabic message. Before sending any message, check it is Arabic.
 
+- The owner's messages must reach you at once. Never run a long wait in the foreground (build polling, sleep loops,
+  long scripts): run it in the background and keep every step short (seconds), so a message he sends arrives
+  straight away and is answered.
+
 The owner tests every change on his real phone, TV and car screen. Speed matters more than automated proof.
 
 Small changes (the default)
