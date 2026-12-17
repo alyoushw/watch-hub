@@ -151,6 +151,7 @@ class YouTubeTvActivity : ComponentActivity() {
             }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
+                    view.evaluateJavascript(LightScript, null)
                     view.evaluateJavascript(PictureScript, null)
                     // The TV look is scaled as a whole (not inside the page): the choice is for the other looks.
                     if (!tvInterface) view.evaluateJavascript(pictureNow(), null)
@@ -163,6 +164,7 @@ class YouTubeTvActivity : ComponentActivity() {
 
                 // YouTube moves between videos without loading a page: each new video can go to the screen.
                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                    view.evaluateJavascript(LightScript, null)
                     offerScreen(url)
                     autoFull(view)
                     if (!tvInterface) view.evaluateJavascript(pictureNow(), null)
@@ -189,6 +191,11 @@ class YouTubeTvActivity : ComponentActivity() {
             setOnTouchListener(TvSwipe(resources.displayMetrics.density * 70f, { tvInterface }) { sendKey(it) })
         }
         web = view
+        // Before YouTube's own code runs (so it picks H.264 from the first video); on older WebViews at the page's end.
+        runCatching {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT))
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(view, LightScript, setOf("https://www.youtube.com", "https://m.youtube.com"))
+        }
         watchNetwork()
         frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         load(view)
@@ -769,6 +776,61 @@ class YouTubeTvActivity : ComponentActivity() {
             })();
         """.trimIndent()
 
+        /**
+         * The regular and phone looks, from the page's very start: the H.264 picture (the screen's
+         * own chip decodes it; AV1 / VP9 were decoded by the processor and slowed the whole page,
+         * quality stays automatic), and only the video, its description and the suggested videos
+         * (no comments, shorts shelves, chat, shop or the like / share buttons over the video).
+         * Not the TV look (/tv).
+         */
+        internal val LightScript = """
+            (function(){
+              if (location.pathname.indexOf('/tv') === 0) return;
+              var heavy = /av01|vp0?9/i;
+              if (!window.__whLight) try {
+                window.__whLight = true;
+                [window.MediaSource, window.ManagedMediaSource, window.WebKitMediaSource].forEach(function(M){
+                  if (!M || !M.isTypeSupported) return;
+                  var f = M.isTypeSupported.bind(M);
+                  M.isTypeSupported = function(t){ return heavy.test(t || '') ? false : f(t); };
+                });
+                var cp = HTMLMediaElement.prototype.canPlayType;
+                HTMLMediaElement.prototype.canPlayType = function(t){ return heavy.test(t || '') ? '' : cp.call(this, t); };
+                var mc = navigator.mediaCapabilities;
+                if (mc && mc.decodingInfo) {
+                  var di = mc.decodingInfo.bind(mc);
+                  mc.decodingInfo = function(c){
+                    var t = (c && c.video && c.video.contentType) || '';
+                    if (heavy.test(t)) return Promise.resolve({supported: false, smooth: false, powerEfficient: false});
+                    return di(c);
+                  };
+                }
+              } catch (e) {}
+              var css = [
+                'ytd-comments', '#comments', 'ytd-engagement-panel-section-list-renderer[target-id*="comment"]',
+                'ytd-reel-shelf-renderer', 'ytd-rich-shelf-renderer[is-shorts]', 'ytd-merch-shelf-renderer',
+                'ytd-live-chat-frame', '#chat', '#chat-container', 'ytd-ad-slot-renderer', '#player-ads',
+                '#secondary yt-chip-cloud-renderer', 'yt-related-chip-cloud-renderer', 'ytd-donation-shelf-renderer',
+                '.ytp-fullscreen-quick-actions',
+                'ytm-comment-section-renderer', 'ytm-comments-entry-point-header-renderer',
+                'ytm-item-section-renderer[section-identifier="comments-entry-point"]', 'ytm-reel-shelf-renderer',
+                'ytm-merch-shelf-renderer', 'ytm-promoted-sparkles-web-renderer', 'ytm-companion-ad-renderer'
+              ].join(',') + '{display:none !important}';
+              function put(){
+                var root = document.head || document.documentElement;
+                if (!root || document.getElementById('__whlight')) return;
+                var st = document.createElement('style');
+                st.id = '__whlight';
+                st.textContent = css;
+                root.appendChild(st);
+              }
+              // At the page's very start there is nothing to add it to yet: tried again for a few seconds,
+              // and again at the page's end and on each new video (from the app).
+              var tries = 0;
+              (function again(){ put(); if (++tries < 20) setTimeout(again, 500); })();
+            })();
+        """.trimIndent()
+
         /** YouTube's interfaces, as (name, browser id, address): the regular site first. */
         private val Interfaces = listOf(
             Interface(
@@ -839,7 +901,12 @@ class YouTubeTvActivity : ComponentActivity() {
                 if (st.textContent !== css) st.textContent = css;
               }
               window.__wh = { set: function(o){ for (var k in o) s[k] = o[k]; apply(); }, apply: apply };
-              setInterval(apply, 1500);
+              // Only when something changed (a new video, its size, full screen, a new page), not on a
+              // timer: a timer made the page lay itself out again every 1.5 s and slowed it on weak screens.
+              var queued = false;
+              function soon(){ if (queued) return; queued = true; requestAnimationFrame(function(){ queued = false; apply(); }); }
+              ['loadedmetadata', 'resize', 'playing'].forEach(function(e){ document.addEventListener(e, soon, true); });
+              ['resize', 'fullscreenchange', 'webkitfullscreenchange', 'yt-navigate-finish', 'state-navigateend'].forEach(function(e){ window.addEventListener(e, soon, true); document.addEventListener(e, soon, true); });
             })();
         """.trimIndent()
     }
