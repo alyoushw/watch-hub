@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -61,6 +62,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -569,6 +573,60 @@ internal val SeekScript = """
         var p = t.closest('#movie_player, .html5-video-player'), v = p.querySelector('video');
         return v && !v.paused && v.duration ? p : null;
       }
+      // YouTube's own menu is never drawn; in full screen its own bar is not either (the app shows its own buttons and bar).
+      (function(){
+        var st = document.createElement('style');
+        st.textContent = '.ytp-contextmenu{display:none!important}' +
+          '.ytp-fullscreen .ytp-chrome-bottom,.ytp-fullscreen .ytp-chrome-top,.ytp-fullscreen .ytp-gradient-bottom,.ytp-fullscreen .ytp-gradient-top{display:none!important}';
+        (document.head || document.documentElement).appendChild(st);
+      })();
+      var MONTHS = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+      // «نُشر 14 ديسمبر 2026 (قبل 3 أيام)» from a date such as 2026-12-14 or 2026-12-14T03:00:00-08:00 ('' when unknown).
+      function published(d, now){
+        var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || '');
+        if (!m) return '';
+        var y = +m[1], mo = +m[2], da = +m[3];
+        if (mo < 1 || mo > 12) return '';
+        var n = new Date(now || Date.now());
+        var days = Math.floor((Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()) - Date.UTC(y, mo - 1, da)) / 86400000);
+        var ago = days <= 0 ? 'اليوم' : days === 1 ? 'أمس' : days === 2 ? 'قبل يومين' : days <= 10 ? 'قبل ' + days + ' أيام' :
+          days < 30 ? 'قبل ' + days + ' يوم' : days < 60 ? 'قبل شهر' : days < 365 ? 'قبل ' + Math.floor(days / 30) + ' شهور' :
+          days < 730 ? 'قبل سنة' : 'قبل ' + Math.floor(days / 365) + ' سنوات';
+        return 'نُشر ' + da + ' ' + MONTHS[mo - 1] + ' ' + y + ' (' + ago + ')';
+      }
+      // The playing video's name, and its channel with the publish date, for the app's own buttons.
+      function sendMeta(){
+        if (!window.WHTap || !WHTap.info) return;
+        try {
+          var md = navigator.mediaSession && navigator.mediaSession.metadata;
+          var tt = (md && md.title) || ((document.querySelector('#movie_player .ytp-title-link, h1.ytd-watch-metadata, .slim-video-information-title') || {}).textContent || '');
+          if (!tt) tt = document.title.replace(/^\(\d+\)\s*/, '').replace(/\s*-\s*YouTube$/, '');
+          var ch = (md && md.artist) || ((document.querySelector('#owner #channel-name a, ytd-channel-name a, .slim-owner-channel-name') || {}).textContent || '');
+          var pd = '';
+          try {
+            var pl = document.getElementById('movie_player');
+            var r = pl && pl.getPlayerResponse && pl.getPlayerResponse();
+            var mf = r && r.microformat && r.microformat.playerMicroformatRenderer;
+            pd = published(mf && (mf.publishDate || mf.uploadDate));
+          } catch (z) {}
+          ch = String(ch).trim();
+          WHTap.info(String(tt).trim(), pd ? (ch ? ch + ' · ' + pd : pd) : ch);
+        } catch (x) {}
+      }
+      function adHit(t){ return !!(t && t.closest && t.closest('.ytp-ad-module, .ytp-ad-overlay-container, [class*="skip"]')); }
+      // Full screen: a press on the video (a finger or a car screen's mouse) shows the app's own buttons, never YouTube's
+      // pause, and a quick double press does not leave full screen.
+      window.addEventListener('click', function(e){
+        if (!fs() || !window.WHTap || e.button !== 0 || adHit(e.target)) return;
+        var v = document.querySelector('#movie_player video') || document.querySelector('video');
+        if (!v) return;
+        e.preventDefault(); e.stopImmediatePropagation();
+        sendMeta();
+        WHTap.tap(!!v.paused);
+      }, true);
+      window.addEventListener('dblclick', function(e){
+        if (fs() && !adHit(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); }
+      }, true);
       var hideTimer = 0;
       function wake(p, x, y){
         try { if (p.wakeUpControls) p.wakeUpControls(); else p.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, clientX: x, clientY: y, view: window})); } catch (z) {}
@@ -581,7 +639,7 @@ internal val SeekScript = """
         }, 3000);
       }
       window.addEventListener('click', function(e){
-        if (!desk() || e.button !== 0) return;
+        if (fs() || !desk() || e.button !== 0) return;
         var p = onVideo(e.target);
         if (!p) return;
         e.preventDefault(); e.stopImmediatePropagation();
@@ -656,13 +714,7 @@ internal val SeekScript = """
         // One tap in full screen: the app's own buttons (play / pause, next, previous), not YouTube's pause.
         if (fs() && window.WHTap) {
           e.preventDefault(); e.stopImmediatePropagation();
-          try {
-            var md = navigator.mediaSession && navigator.mediaSession.metadata;
-            var tt = (md && md.title) || ((document.querySelector('#movie_player .ytp-title-link, h1.ytd-watch-metadata, .slim-video-information-title') || {}).textContent || '');
-            if (!tt) tt = document.title.replace(/^\(\d+\)\s*/, '').replace(/\s*-\s*YouTube$/, '');
-            var ch = (md && md.artist) || ((document.querySelector('#owner #channel-name a, ytd-channel-name a, .slim-owner-channel-name') || {}).textContent || '');
-            if (WHTap.info) WHTap.info(String(tt).trim(), String(ch).trim());
-          } catch (x) {}
+          sendMeta();
           WHTap.tap(!!v.paused);
           return;
         }
@@ -721,13 +773,31 @@ internal fun BoxScope.CenterControls(
     onUsed: () -> Unit,
     title: String = "",
     channel: String = "",
+    progress: (suspend () -> Pair<Double, Double>?)? = null,
+    onSeek: (Double) -> Unit = {},
 ) {
     var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(shownAt) {
+    // Gone 3 s after the last touch while playing; a paused video keeps them (to play it again).
+    LaunchedEffect(shownAt, paused) {
         if (shownAt <= 0L) return@LaunchedEffect
         visible = true
-        delay(4_000)
+        if (paused) return@LaunchedEffect
+        delay(3_000)
         visible = false
+    }
+    // Where the video is and how long it is, read from the page while the buttons show.
+    var pos by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    LaunchedEffect(visible) {
+        while (visible && progress != null) {
+            progress()?.let { pos = it }
+            delay(500)
+        }
+    }
+    val p = pos
+    if (p != null && p.second > 0) {
+        AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            SeekBar(p.first, p.second, onSeek = { f -> pos = f * p.second to p.second; onSeek(f); onUsed() })
+        }
     }
     AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.Center)) {
         Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -757,6 +827,79 @@ internal fun BoxScope.CenterControls(
                         style = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Content),
                         modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+/** «1:32», «1:02:05». */
+internal fun clock(seconds: Double): String {
+    val s = if (seconds.isFinite() && seconds > 0) seconds.toLong() else 0L
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val sec = s % 60
+    return if (h > 0) "%d:%02d:%02d".format(java.util.Locale.ENGLISH, h, m, sec) else "%d:%02d".format(java.util.Locale.ENGLISH, m, sec)
+}
+
+/** The page's answer to [ProgressJs], `[time, duration]`, as numbers (null if there is no video). */
+internal fun parseProgress(r: String?): Pair<Double, Double>? {
+    val parts = r?.trim()?.removePrefix("[")?.removeSuffix("]")?.split(',') ?: return null
+    if (parts.size != 2) return null
+    val t = parts[0].trim().toDoubleOrNull() ?: return null
+    val d = parts[1].trim().toDoubleOrNull() ?: return null
+    return if (d.isFinite() && d > 0 && t.isFinite()) t.coerceIn(0.0, d) to d else null
+}
+
+/** Asks the page for the video's time and length. */
+internal const val ProgressJs = "(function(){var v=document.querySelector('#movie_player video')||document.querySelector('video');" +
+    "return v&&isFinite(v.duration)&&v.duration>0?[v.currentTime,v.duration]:null})()"
+
+/** Moves the page's video to [fraction] of its length. */
+internal fun seekToJs(fraction: Double): String = "(function(){var v=document.querySelector('#movie_player video')||document.querySelector('video');" +
+    "if(v&&isFinite(v.duration)&&v.duration>0)v.currentTime=Math.max(0,Math.min(v.duration-1,v.duration*${fraction.coerceIn(0.0, 1.0)}))})()"
+
+/**
+ * The bar at the bottom: how far the video is (gold), the time gone on the left and what is left on the right, as in
+ * YouTube's own bar. A press anywhere on it moves the video there; with a remote, left / right move 10 s.
+ */
+@Composable
+private fun SeekBar(time: Double, length: Double, onSeek: (Double) -> Unit) {
+    val f = (time / length).coerceIn(0.0, 1.0).toFloat()
+    var focused by remember { mutableStateOf(false) }
+    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+        Column(
+            Modifier.fillMaxWidth()
+                .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))))
+                .padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 14.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(clock(time), color = Color.White, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                Text("باقي ${clock(length - time)} · المدة ${clock(length)}", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
+            }
+            Box(
+                Modifier.fillMaxWidth().height(30.dp)
+                    .onFocusChanged { focused = it.isFocused }
+                    .focusFrame(RoundedCornerShape(8.dp))
+                    .focusable()
+                    .onKeyEvent { e ->
+                        if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onKeyEvent false
+                        when (e.key) {
+                            androidx.compose.ui.input.key.Key.DirectionLeft -> { onSeek(((time - 10) / length).coerceIn(0.0, 1.0)); true }
+                            androidx.compose.ui.input.key.Key.DirectionRight -> { onSeek(((time + 10) / length).coerceIn(0.0, 1.0)); true }
+                            else -> false
+                        }
+                    }
+                    .pointerInput(length) {
+                        detectTapGestures { o -> if (size.width > 0) onSeek((o.x / size.width).toDouble().coerceIn(0.0, 1.0)) }
+                    },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.25f)))
+                Box(Modifier.fillMaxWidth(f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(Gold))
+                Box(Modifier.fillMaxWidth(f).height(20.dp), contentAlignment = Alignment.CenterEnd) {
+                    Box(Modifier.size(if (focused) 20.dp else 16.dp).clip(CircleShape).background(Gold))
                 }
             }
         }

@@ -959,7 +959,16 @@ private fun YouTubeScreen(
             }
 
             if (panel == 0 && !tvInterface) {
-                CenterControls(controlsAt, videoPaused, onPrevious, onPlayPause, onNext, onControlsUsed, videoTitle.first, videoTitle.second)
+                CenterControls(
+                    controlsAt, videoPaused, onPrevious, onPlayPause, onNext, onControlsUsed, videoTitle.first, videoTitle.second,
+                    progress = {
+                        kotlinx.coroutines.suspendCancellableCoroutine { c ->
+                            runCatching { web.evaluateJavascript(ProgressJs) { r -> if (c.isActive) c.resumeWith(Result.success(parseProgress(r))) } }
+                                .onFailure { if (c.isActive) c.resumeWith(Result.success(null)) }
+                        }
+                    },
+                    onSeek = { f -> web.evaluateJavascript(seekToJs(f), null) },
+                )
             }
 
             // The floating tools (placed, shown and sized as chosen in their settings).
