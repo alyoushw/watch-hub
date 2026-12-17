@@ -369,15 +369,16 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
                 Text(e.minute, Modifier.width(44.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
                 if (e.player.isNotBlank()) PlayerAvatar(e.player, null, 34.dp, m.leagueSlug)
+                val shown = e.player.ifBlank { e.kind }.let { if (e.player.isBlank()) it else playerName(it) }
                 Column(Modifier.weight(1f)) {
-                    Text(e.player.ifBlank { e.kind }.let { if (e.player.isBlank()) it else playerName(it) } + (e.other?.let { " ⇄ " + playerName(it) } ?: ""), fontSize = 14.sp)
-                    Text(e.kind + if (team.isNotBlank()) " · $team" else "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(shown + (e.other?.let { " ⇄ " + playerName(it) } ?: ""), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(e.kind + if (team.isNotBlank()) " · $team" else "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (clip == null) notes.getOrNull(index)?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
-                if (clip != null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("▶", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    Text("الهدف", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                if (refs.getOrNull(index)?.isGoal == true) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (clip != null) GoalPlayMark()
+                    if (e.player.isNotBlank()) GoalXButton(shown, team, e.minute, m.startMs)
                 }
-                else notes.getOrNull(index)?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
     }
@@ -580,18 +581,20 @@ private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw
                 Text(e.minute, Modifier.width(48.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
                 if (e.player.isNotBlank()) PlayerAvatar(e.player, lineupIds[e.player], 34.dp, m.leagueSlug)
+                val shown = playerName(e.player)
+                val team = if (e.side == "home") m.home else if (e.side == "away") m.away else ""
                 Column(Modifier.weight(1f)) {
-                    Text(playerName(e.player) + (e.out?.let { " ⇄ " + playerName(it) } ?: ""), fontSize = 14.sp)
+                    Text(shown + (e.out?.let { " ⇄ " + playerName(it) } ?: ""), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        e.type + (e.assist?.let { " · صناعة: " + playerName(it) } ?: "") + (e.how?.let { " · $it" } ?: "") + (if (e.side == "home") " · ${m.home}" else if (e.side == "away") " · ${m.away}" else "") + (e.score?.let { " · $it" } ?: ""),
+                        e.type + (e.assist?.let { " · صناعة: " + playerName(it) } ?: "") + (e.how?.let { " · $it" } ?: "") + (if (team.isNotBlank()) " · $team" else "") + (e.score?.let { " · $it" } ?: ""),
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (clip == null) notes.getOrNull(index)?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
-                if (clip != null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("▶", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    Text("الهدف", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                if (refs.getOrNull(index)?.isGoal == true) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (clip != null) GoalPlayMark()
+                    if (e.player.isNotBlank()) GoalXButton(shown, team, e.minute, m.startMs)
                 }
-                else notes.getOrNull(index)?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
     }
