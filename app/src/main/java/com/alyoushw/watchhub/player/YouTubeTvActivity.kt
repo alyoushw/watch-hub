@@ -377,6 +377,13 @@ class YouTubeTvActivity : ComponentActivity() {
     /** Page size for the regular and phone interfaces (1 = Android's normal size). */
     private val pageFactor = androidx.compose.runtime.mutableFloatStateOf(0.75f)
 
+    /** The major version of this device's web engine (Android System WebView), e.g. 142; 124 if it cannot be read. */
+    private val engineVersion: Int by lazy {
+        runCatching {
+            Regex("Chrome/(\\d+)").find(android.webkit.WebSettings.getDefaultUserAgent(this))?.groupValues?.get(1)?.toIntOrNull()
+        }.getOrNull()?.takeIf { it >= 60 } ?: 124
+    }
+
     private fun switchTo(i: Int) {
         prefs.edit().putInt("ui3", i).apply()
         ui.intValue = i
@@ -385,7 +392,9 @@ class YouTubeTvActivity : ComponentActivity() {
 
     private fun load(view: WebView, keepPage: Boolean = false) {
         val i = Interfaces[ui.intValue]
-        view.settings.userAgentString = i.agent
+        // The regular and phone looks name this device's real browser version (as Chrome does), not a fixed old one:
+        // YouTube sends an old browser a heavier fallback page where parts do not work.
+        view.settings.userAgentString = i.agent.replace("Chrome/124.0.0.0", "Chrome/$engineVersion.0.0.0")
         if (tvInterface) {
             view.settings.useWideViewPort = true
             view.settings.loadWithOverviewMode = true

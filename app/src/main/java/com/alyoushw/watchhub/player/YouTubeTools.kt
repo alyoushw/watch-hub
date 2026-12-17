@@ -553,6 +553,8 @@ internal val SeekScript = """
         hideT = setTimeout(function(){ label.style.display = 'none'; }, 900);
       }
       function fmt(s){ s = Math.round(s); return (s >= 0 ? '+' : '-') + Math.abs(s) + ' ث'; }
+      // A press that lasts a little (a slow car screen) is not the computer's right-click: YouTube's own menu never opens.
+      document.addEventListener('contextmenu', function(e){ e.preventDefault(); e.stopImmediatePropagation(); }, true);
       var mode = null, ey = 0;
       function fs(){ return document.fullscreenElement || document.webkitFullscreenElement; }
       function boxOf(v){ return (v.closest && v.closest('.html5-video-player')) || v; }
@@ -624,6 +626,16 @@ internal val SeekScript = """
             if (WHTap.info) WHTap.info(String(tt).trim(), String(ch).trim());
           } catch (x) {}
           WHTap.tap(!!v.paused);
+          return;
+        }
+        // The regular (computer) look, not full screen: a tap on a playing video shows YouTube's buttons, as on a phone,
+        // instead of pausing it (pausing is the button's). A tap on the buttons themselves, or on a paused video, is YouTube's.
+        if (location.hostname === 'www.youtube.com' && !v.paused && e.target && e.target.closest &&
+            !e.target.closest('.ytp-chrome-bottom, .ytp-chrome-top, .ytp-popup, .ytp-ce-element, .ytp-ad-module, button, a')) {
+          e.preventDefault(); e.stopImmediatePropagation();
+          var p = boxOf(v);
+          try { if (p.wakeUpControls) { p.wakeUpControls(); return; } } catch (x) {}
+          try { p.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, clientX: t.clientX, clientY: t.clientY, view: window})); } catch (x) {}
         }
       }, {capture: true, passive: false});
       // The chosen picture quality (0 = YouTube decides).
