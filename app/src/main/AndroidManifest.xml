@@ -149,6 +149,17 @@
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>
         </receiver>
+        <!-- TV: the app's waiting screen as the TV's own screen saver (chosen in the TV's settings). -->
+        <service
+            android:name=".ui.ScreensaverDream"
+            android:exported="true"
+            android:label="Watch Hub"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
         <!-- The widget's scrolling list of matches. -->
         <service
             android:name=".data.MatchWidgetService"

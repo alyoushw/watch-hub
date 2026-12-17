@@ -133,7 +133,7 @@ fun TvScreensaver(active: Boolean) {
 }
 
 @Composable
-private fun SaverBody(entry: WatchEntry?) {
+internal fun SaverBody(entry: WatchEntry?, loadMatches: Boolean = false) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     // The clock moves once a minute, and the whole block drifts a little so nothing stays burnt on the screen.
     var spot by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -151,7 +151,16 @@ private fun SaverBody(entry: WatchEntry?) {
     val settings = appContainer().settings
     val favLeagues by settings.matchLeagues.collectAsStateWithLifecycle()
     val favTeams by settings.matchTeams.collectAsStateWithLifecycle()
-    val match = remember(now, favLeagues, favTeams) { nextMatch(now, favLeagues, favTeams.map { it.substringAfter(':') }.toSet()) }
+    // As the TV's own screen saver the app may have just started: the matches are read once here.
+    if (loadMatches) LaunchedEffect(favLeagues, favTeams) {
+        if (MatchesMemo.list.isNullOrEmpty() && (favLeagues.isNotEmpty() || favTeams.isNotEmpty())) {
+            try {
+                com.alyoushw.watchhub.data.ScoresApi.fetchMonths(2, com.alyoushw.watchhub.data.ScoresApi.relevant(favLeagues, favTeams))
+                    .takeIf { it.isNotEmpty() }?.let { MatchesMemo.list = it.sortedBy { m -> m.startMs } }
+            } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
+        }
+    }
+    val match = remember(now, favLeagues, favTeams, MatchesMemo.list) { nextMatch(now, favLeagues, favTeams.map { it.substringAfter(':') }.toSet()) }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Column(

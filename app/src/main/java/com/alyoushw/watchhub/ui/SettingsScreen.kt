@@ -933,6 +933,17 @@ private fun AppearanceSection() {
                 }
             }
             Text("إذا ما ضغطت الريموت: الساعة، وكمّل المشاهدة، والمباراة الجاية. أي زر يرجّعك، وOK يشغّل.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            androidx.compose.material3.OutlinedButton(
+                modifier = Modifier.focusFrame(),
+                onClick = {
+                    val ok = runCatching {
+                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_DREAM_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.isSuccess
+                    if (!ok) android.widget.Toast.makeText(ctx, "تلفازك ما يسمح يختار شاشة توقف من تطبيق", android.widget.Toast.LENGTH_LONG).show()
+                },
+            ) { Text("خلها شاشة التوقف للتلفاز كله") }
+            Text("اختياري: تطلع حتى وأنت برا التطبيق. من القائمة اللي تنفتح اختر Watch Hub. بعض تلفزيونات Google TV ما تعرض هالاختيار.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text("اللون", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
