@@ -1,5 +1,11 @@
 Working rules for this repository (read before every task)
 
+LANGUAGE — THE FIRST RULE, NO EXCEPTIONS
+
+- Every message to the owner is in Arabic only (Gulf dialect, simple words). Never English, not one reply, not one
+  sentence, not even a short status line while working or right after a tool result. Code, file names and links may
+  stay as they are inside an Arabic message. Before sending any message, check it is Arabic.
+
 The owner tests every change on his real phone, TV and car screen. Speed matters more than automated proof.
 
 Small changes (the default)
