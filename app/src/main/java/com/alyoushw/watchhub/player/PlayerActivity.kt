@@ -251,6 +251,14 @@ class PlayerActivity : ComponentActivity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 if (phoneCast?.relaying == true) return
+                // The provider has no archive for this channel (or for that far back): back to live.
+                if (shiftMin > 0) {
+                    shiftMin = 0
+                    session.rewindMin = 0
+                    Toast.makeText(this@PlayerActivity, "الرجوع ما يشتغل في هالقناة (مزودك ما يحفظ لها أرشيف)، رجعنا للمباشر", Toast.LENGTH_LONG).show()
+                    setMedia(0)
+                    return
+                }
                 if (session.preparingSource || stoppedSourcePosition != null || isFinishing) return
                 val urls = current?.urls.orEmpty()
                 val at = if (entry?.isLive == true) 0L else resumePoint()
@@ -533,6 +541,9 @@ class PlayerActivity : ComponentActivity() {
         session.source = if (!e.isLive) null else (container.settings.xtreamAccount(e.accountId)
             )?.label?.takeIf { it.isNotBlank() }
         session.moreAudio = if (e.isLive) ::showAllLiveAudio else null
+        shiftMin = 0
+        session.rewindMin = 0
+        session.rewind = if (e.isLive && e.accountId != null && container.settings.xtreamAccount(e.accountId) != null) ::rewindLive else null
         session.number = item.number
         session.hasPrevious = i > 0
         session.hasNext = i < queue.lastIndex
@@ -589,7 +600,40 @@ class PlayerActivity : ComponentActivity() {
         setMedia(0)
     }
 
+    /** Minutes behind live that the channel plays now (from the provider's archive). */
+    private var shiftMin = 0
+    private var shiftJob: kotlinx.coroutines.Job? = null
+
+    /** Plays the live channel [minutes] ago from the provider's archive (catch-up); 0 = back to live. */
+    private fun rewindLive(minutes: Int) {
+        val e = entry ?: return
+        shiftJob?.cancel()
+        if (minutes <= 0) {
+            if (shiftMin == 0) return
+            shiftMin = 0
+            session.rewindMin = 0
+            retries = 0
+            setMedia(0)
+            return
+        }
+        val account = container.settings.xtreamAccount(e.accountId) ?: return
+        shiftJob = lifecycleScope.launch {
+            val zone = container.xtream.serverZone(account)
+            val url = container.xtream.timeshiftUrl(e, minutes, zone) ?: return@launch
+            if (entry?.key != e.key) return@launch
+            shiftMin = minutes
+            session.rewindMin = minutes
+            retries = 0
+            player.setMediaItem(MediaItem.Builder().setUri(url).setMediaMetadata(MediaMetadata.Builder().setTitle(e.title).build()).build())
+            player.prepare()
+            player.playWhenReady = true
+            Toast.makeText(this@PlayerActivity, "رجعنا $minutes دقيقة للخلف", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun setMedia(startAt: Long) {
+        // Any reload of a channel plays it live again.
+        if (entry?.isLive == true && shiftMin > 0) { shiftJob?.cancel(); shiftMin = 0; session.rewindMin = 0 }
         // TukTuk plays a link already found in the page; another episode of it (next / previous) is found here.
         val tuk = entry?.sourceRef?.takeIf { it.providerId == "tuktuk" }
         if (tuk != null && queue.getOrNull(position)?.urls.isNullOrEmpty()) {

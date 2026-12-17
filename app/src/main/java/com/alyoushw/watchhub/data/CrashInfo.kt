@@ -84,6 +84,24 @@ object CrashInfo {
         return "التطبيق"
     }
 
+    /** The main thread's part of an ANR dump (where the app was stuck), at most [lines] lines. */
+    fun mainThread(dump: String, lines: Int = 30): String {
+        val all = dump.lines()
+        val start = all.indexOfFirst { it.startsWith("\"main\"") }
+        if (start < 0) return ""
+        val block = all.drop(start).takeWhile { it.isNotBlank() }.take(lines)
+        // The ANR dump writes frames as «  at pkg.Class.method(File.kt:1)»; keep them as stack lines so the place is found.
+        return block.joinToString("\n") { l -> l.trim().let { t -> if (t.startsWith("at ")) "\t$t" else t } }
+    }
+
+    /** Sites keep only text: a report of another kind starts with «[kind]». */
+    fun tagged(kind: String, text: String): String = if (kind == CRASH) text else "[$kind]\n$text"
+
+    fun untag(text: String): Pair<String, String> {
+        val m = Regex("^\\[(\\w+)]\n").find(text) ?: return CRASH to text
+        return m.groupValues[1] to text.substring(m.range.last + 1)
+    }
+
     /** The first few lines of the trace for the expanded card. */
     fun shortTrace(text: String, lines: Int = 8): String =
         text.lineSequence().map { it.trimEnd() }.filter { it.isNotBlank() }.drop(1).take(lines).joinToString("\n")

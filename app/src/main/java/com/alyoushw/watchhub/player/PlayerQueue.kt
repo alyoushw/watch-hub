@@ -77,6 +77,10 @@ class PlayerSession {
     var sourceMessage by mutableStateOf<String?>(null)
     /** Live channels: play the direct .ts link instead of .m3u8 (HLS shows only one audio track of each kind; the .ts link shows them all). */
     var moreAudio by mutableStateOf<(() -> Unit)?>(null)
+    /** Live IPTV channels: go back [minutes] from the provider's archive (0 = back to live). */
+    var rewind by mutableStateOf<((Int) -> Unit)?>(null)
+    /** How far behind live it plays now (minutes, 0 = live). */
+    var rewindMin by mutableIntStateOf(0)
 }
 
 /**

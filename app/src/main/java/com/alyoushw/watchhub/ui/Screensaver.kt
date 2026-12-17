@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -162,20 +163,42 @@ internal fun SaverBody(entry: WatchEntry?, loadMatches: Boolean = false) {
     }
     val match = remember(now, favLeagues, favTeams, MatchesMemo.list) { nextMatch(now, favLeagues, favTeams.map { it.substringAfter(':') }.toSet()) }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    // «فحم مذهّب»: the app icon's own charcoal with its warm gold glow, the logo over the clock.
+    val glow = androidx.compose.ui.graphics.Brush.radialGradient(
+        0f to Color(0xFF3A2710), 0.45f to Color(0xFF1A140C), 1f to Color(0xFF0B0A08),
+        center = androidx.compose.ui.geometry.Offset.Unspecified, radius = 1400f,
+    )
+    val goldText = androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFFFD58A), Color(0xFFE8A33D)))
+    Box(Modifier.fillMaxSize().background(Color(0xFF0B0A08)).background(glow)) {
         Column(
             Modifier.align(Alignment.Center).offset(dx, dy).padding(horizontal = 48.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(26.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(time, color = Color.White, fontSize = 96.sp, fontWeight = FontWeight.Light, lineHeight = 100.sp)
-                    Text(ampm, color = Color.White.copy(alpha = 0.6f), fontSize = 28.sp, modifier = Modifier.padding(bottom = 16.dp))
-                }
-                Text(saverDate(cal), color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                androidx.compose.foundation.Image(
+                    androidx.compose.ui.res.painterResource(com.alyoushw.watchhub.R.drawable.ic_launcher_foreground),
+                    contentDescription = null, modifier = Modifier.size(64.dp),
+                )
+                Text(
+                    "WATCH HUB", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 4.sp,
+                    style = androidx.compose.ui.text.TextStyle(brush = goldText),
+                )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
+            ) {
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(time, color = Color.White, fontSize = 120.sp, fontWeight = FontWeight.ExtraLight, lineHeight = 124.sp)
+                    Text(ampm, color = Color.White.copy(alpha = 0.6f), fontSize = 28.sp, modifier = Modifier.padding(bottom = 20.dp))
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box(Modifier.width(60.dp).height(1.dp).background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Gold))))
+                Text(saverDate(cal), color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+                Box(Modifier.width(60.dp).height(1.dp).background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Gold, Color.Transparent))))
+            }
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
                 entry?.let { ContinueCard(it) }
                 match?.let { MatchCard(it, now) }
             }
@@ -184,6 +207,10 @@ internal fun SaverBody(entry: WatchEntry?, loadMatches: Boolean = false) {
     }
 }
 
+/** The cards' frosted glass on the charcoal. */
+private fun Modifier.glass(): Modifier = this.clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.06f))
+    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
+
 private val Drift = listOf(0 to 0, 24 to -16, -20 to 18, 16 to 22, -26 to -12)
 
 private fun smallImage(url: String?): String? = url?.replace("/original/", "/w500/")
@@ -191,7 +218,7 @@ private fun smallImage(url: String?): String? = url?.replace("/original/", "/w50
 @Composable
 private fun ContinueCard(e: WatchEntry) {
     Row(
-        Modifier.width(400.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.07f)).padding(12.dp),
+        Modifier.width(440.dp).glass().padding(14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Box(Modifier.size(width = 84.dp, height = 120.dp).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.08f))) {
@@ -224,7 +251,7 @@ private fun nextMatch(now: Long, leagues: Collection<String>, teams: Set<String>
 @Composable
 private fun MatchCard(m: com.alyoushw.watchhub.data.LiveMatch, now: Long) {
     Column(
-        Modifier.width(300.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.07f)).padding(14.dp),
+        Modifier.width(320.dp).glass().padding(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(m.league, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

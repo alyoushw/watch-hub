@@ -358,6 +358,10 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
 
     /** On the next start, sends last_crash.txt to the site if it wasn't sent yet. */
     private fun uploadLastCrash() {
+        // Freezes and forced closes (Android 11+) go to the site too, so they are seen without an account.
+        com.alyoushw.watchhub.data.ExitReports.read(this, "site").forEach { e ->
+            runCatching { sendReport(com.alyoushw.watchhub.data.CrashInfo.tagged(e.kind, e.text), e.at, 15_000) }
+        }
         val f = File(filesDir, CRASH_FILE)
         if (!f.exists()) return
         if (getSharedPreferences("settings", MODE_PRIVATE).getLong("crashSentAt", 0L) == f.lastModified()) return
@@ -368,6 +372,12 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
     private fun postCrash(text: String, stamp: Long, timeoutMs: Int) {
         val sp = getSharedPreferences("settings", MODE_PRIVATE)
         if (sp.getLong("crashSentAt", 0L) == stamp) return
+        if (sendReport(text, stamp, timeoutMs)) sp.edit().putLong("crashSentAt", stamp).apply()
+    }
+
+    /** Posts one report to the site; true when it arrived. */
+    private fun sendReport(text: String, stamp: Long, timeoutMs: Int): Boolean {
+        val sp = getSharedPreferences("settings", MODE_PRIVATE)
         val safe = text.replace(Regex("https?://\\S+", RegexOption.IGNORE_CASE), "[link]").take(8000)
         val base = (sp.getString("web_url", null)?.takeIf { it.isNotBlank() }
             ?: "https://watch-hub-ddfg.onrender.com").trimEnd('/')
@@ -383,7 +393,7 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
         }
         try {
             conn.outputStream.use { it.write(body.toByteArray()) }
-            if (conn.responseCode in 200..299) sp.edit().putLong("crashSentAt", stamp).apply()
+            return conn.responseCode in 200..299
         } finally {
             conn.disconnect()
         }

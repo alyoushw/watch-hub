@@ -822,24 +822,7 @@ class CloudSync(
             send(CrashInfo.CRASH, f.readText(), f.lastModified())
             prefs.edit().putLong(KEY_CRASH_CLOUD, f.lastModified()).apply()
         }
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return
-            val seen = prefs.getLong(KEY_EXIT_SEEN, 0L)
-            val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 10).filter { it.timestamp > seen }
-            for (e in exits) {
-                val kind = when (e.reason) {
-                    android.app.ApplicationExitInfo.REASON_ANR -> CrashInfo.ANR
-                    android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> CrashInfo.NATIVE
-                    android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> CrashInfo.HEAVY
-                    // Closed for memory only counts while it was on screen; in the background that's normal.
-                    android.app.ApplicationExitInfo.REASON_LOW_MEMORY ->
-                        if (e.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE) CrashInfo.MEMORY else null
-                    else -> null
-                } ?: continue
-                send(kind, "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}\n${e.description.orEmpty()}", e.timestamp)
-            }
-            exits.maxOfOrNull { it.timestamp }?.let { prefs.edit().putLong(KEY_EXIT_SEEN, it).apply() }
-        }
+        ExitReports.read(context, "cloud").forEach { send(it.kind, it.text, it.at) }
     }
 
     /** Every person's recent crashes (newest 15 each), for the owner's page. */
@@ -864,8 +847,9 @@ class CloudSync(
         arr.orEmpty().mapNotNull { el ->
             val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
             fun str(k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            val (kind, text) = CrashInfo.untag(str("text").orEmpty())
             AdminCrash(null, null, str("device")?.substringBefore(" · ")?.takeIf { it.isNotBlank() } ?: "غير معروف", str("version"), false,
-                CrashInfo.CRASH, str("text").orEmpty(), str("at")?.toLongOrNull() ?: 0)
+                kind, text, str("at")?.toLongOrNull() ?: 0)
         }
     } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
 
@@ -1584,7 +1568,6 @@ class CloudSync(
         const val KEY_DEVICE_ID = "deviceId"
         const val KEY_COUNTED_BUILD = "countedBuild"
         const val KEY_CRASH_CLOUD = "crashCloudAt"
-        const val KEY_EXIT_SEEN = "exitSeenAt"
         const val KEY_DEVICE_NAME = "deviceName"
         const val KEY_SIGNIN_AT = "signedInAt"
         const val KEY_RELOGIN = "reloginArmed"

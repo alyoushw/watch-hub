@@ -1253,7 +1253,7 @@ private fun DeviceLoginDialog(onDone: (Boolean) -> Unit) {
 
 /** A QR code for [text] (zxing), drawn as an image. */
 @Composable
-private fun QrCode(text: String, modifier: Modifier = Modifier) {
+internal fun QrCode(text: String, modifier: Modifier = Modifier) {
     val bitmap = remember(text) {
         runCatching {
             val m = com.google.zxing.qrcode.QRCodeWriter().encode(text, com.google.zxing.BarcodeFormat.QR_CODE, 300, 300)

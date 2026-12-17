@@ -522,6 +522,9 @@ fun SearchScreen(
         }
     }
 
+    var phoneTyping by remember { mutableStateOf(false) }
+    if (phoneTyping) PhoneTypeDialog(vm.query, onText = vm::onQueryChange, onDone = { vm.submit() }, onClose = { phoneTyping = false })
+
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         topBar = { TopAppBar(title = { Text("وش تبي تشوف؟") }) },
@@ -539,6 +542,9 @@ fun SearchScreen(
                             IconButton(modifier = Modifier.focusFrame(), onClick = { vm.onQueryChange("") }) {
                                 Icon(Icons.Filled.Clear, contentDescription = "مسح")
                             }
+                        }
+                        if (isTv()) IconButton(modifier = Modifier.focusFrame(), onClick = { phoneTyping = true }) {
+                            Icon(WhIcons.Phone, contentDescription = "اكتب من الجوال", tint = MaterialTheme.colorScheme.primary)
                         }
                         IconButton(modifier = Modifier.focusFrame(), onClick = startVoice) {
                             Icon(

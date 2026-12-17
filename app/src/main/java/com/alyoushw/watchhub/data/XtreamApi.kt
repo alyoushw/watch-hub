@@ -871,6 +871,28 @@ class XtreamApi(private val settings: SettingsStore) {
     fun playUrls(episode: XtreamEpisode, account: XtreamAccount = active): List<String> =
         listOf(streamUrl(account, "series", "${episode.id}.${episode.extension ?: "mp4"}"))
 
+    private val zoneMemo = java.util.concurrent.ConcurrentHashMap<String, java.util.TimeZone>()
+
+    /** The provider's own clock zone (its archive is named by its local time); the device's when it does not say. */
+    suspend fun serverZone(a: XtreamAccount): java.util.TimeZone {
+        val k = "${a.host}|${a.username}"
+        zoneMemo[k]?.let { return it }
+        val id = try {
+            ((call(a, action = null) as? JsonObject)?.get("server_info") as? JsonObject)?.text("timezone")
+        } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
+        val zone = id?.takeIf { it.isNotBlank() }?.let { java.util.TimeZone.getTimeZone(it) } ?: java.util.TimeZone.getDefault()
+        return zone.also { zoneMemo[k] = it }
+    }
+
+    /** A live channel [minutesBack] minutes ago, from the provider's archive (catch-up); null if it is not an IPTV channel. */
+    fun timeshiftUrl(entry: WatchEntry, minutesBack: Int, zone: java.util.TimeZone, now: Long = System.currentTimeMillis()): String? {
+        if (!entry.isLive || minutesBack <= 0) return null
+        val a = settings.xtreamAccount(entry.accountId) ?: return null
+        val (duration, start) = timeshiftParts(now, minutesBack, zone)
+        return baseUrl(a).newBuilder().addPathSegment("timeshift").addPathSegment(a.username).addPathSegment(a.password)
+            .addPathSegment(duration).addPathSegment(start).addPathSegment("${entry.itemId}.ts").build().toString()
+    }
+
     private fun streamUrl(a: XtreamAccount, type: String, file: String): String {
         return baseUrl(a).newBuilder()
             .addPathSegment(type)
@@ -1003,4 +1025,10 @@ class XtreamApi(private val settings: SettingsStore) {
             runCatching { String(android.util.Base64.decode(value, android.util.Base64.DEFAULT), Charsets.UTF_8) }
                 .getOrNull()?.takeIf { it.isNotBlank() } ?: value
     }
+}
+
+/** The archive's length in minutes (to now and two hours on) and its start in the provider's time, «2026-12-17:20-15». */
+internal fun timeshiftParts(now: Long, minutesBack: Int, zone: java.util.TimeZone): Pair<String, String> {
+    val f = java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.ENGLISH).apply { timeZone = zone }
+    return (minutesBack + 120).toString() to f.format(java.util.Date(now - minutesBack * 60_000L))
 }

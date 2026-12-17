@@ -110,7 +110,10 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 
-private enum class Menu { SUBTITLES, AUDIO, SPEED, SOURCES, INFO, SLEEP, PICTURE, QUALITY, SOUND }
+/** How far back «رجوع للخلف» goes (minutes). */
+private val RewindChoices = listOf(5, 15, 30, 60, 120)
+
+private enum class Menu { SUBTITLES, AUDIO, SPEED, SOURCES, INFO, SLEEP, PICTURE, QUALITY, SOUND, REWIND, MATCH }
 
 /** Picture modes for "حجم الصورة": how the video fits, or a fixed shape it is drawn in. */
 private data class PictureMode(val label: String, val resize: Int, val ratio: Float? = null)
@@ -848,6 +851,8 @@ fun PlayerScreen(
                         filter = session.filter,
                         badges = info?.badges.orEmpty(),
                         sleepLeft = sleepLeft,
+                        rewindMin = session.rewindMin,
+                        canRewind = session.rewind != null,
                         hasPrevious = session.hasPrevious,
                         hasNext = session.hasNext,
                         onPrevious = { if (live) switchChannel(false) else onPrevious() },
@@ -927,6 +932,8 @@ fun PlayerScreen(
                     },
                     onClose = { menu = null },
                 )
+            } else if (menu == Menu.MATCH) {
+                MatchPanel(channel = session.title, onClose = { menu = null })
             } else if (menu == Menu.SOUND) {
                 SoundPanel(
                     on = soundOn, mode = soundMode, bass = soundBass, gain = soundGain, even = soundEven,
@@ -1069,6 +1076,8 @@ fun PlayerScreen(
                         menu = null
                     },
                     onMoreAudio = session.moreAudio?.let { f -> { menu = null; f() } },
+                    rewindMin = session.rewindMin,
+                    onRewind = session.rewind,
                     onSpeed = {
                         speed = it
                         player.setPlaybackSpeed(it)
@@ -1089,6 +1098,8 @@ private fun Controls(
     filter: String?,
     badges: List<String>,
     sleepLeft: String?,
+    rewindMin: Int = 0,
+    canRewind: Boolean = false,
     hasPrevious: Boolean,
     hasNext: Boolean,
     onPrevious: () -> Unit,
@@ -1134,6 +1145,8 @@ private fun Controls(
             }
             val tools: @Composable () -> Unit = {
                 if (live) ToolButton(PlayerIcons.Sources, "نفس القناة في حسابات ثانية") { onMenu(Menu.SOURCES) }
+                if (live) ToolButton(PlayerIcons.Football, "لوحة المباراة") { onMenu(Menu.MATCH) }
+                if (live && canRewind) ToolButton(PlayerIcons.Replay, if (rewindMin > 0) "متأخر $rewindMin دقيقة" else "رجوع للخلف") { onMenu(Menu.REWIND) }
                 ToolButton(PlayerIcons.Subtitles, "الترجمة") { onMenu(Menu.SUBTITLES) }
                 ToolButton(PlayerIcons.Quality, "الجودة") { onMenu(Menu.QUALITY) }
                 ToolButton(PlayerIcons.Audio, "الصوت المعلّق") { onMenu(Menu.AUDIO) }
@@ -1182,10 +1195,10 @@ private fun Controls(
             if (live) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "● مباشر",
-                        color = Color.White,
+                        if (rewindMin > 0) "متأخر $rewindMin د" else "● مباشر",
+                        color = if (rewindMin > 0) Color.Black else Color.White,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFFE5484D)).padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(if (rewindMin > 0) Gold else Color(0xFFE5484D)).padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                     badges.forEach { QualityBadge(it) }
                     Spacer(Modifier.weight(1f))
@@ -1297,6 +1310,8 @@ private fun MenuPanel(
     onSubtitlesOff: () -> Unit,
     onSpeed: (Float) -> Unit,
     onMoreAudio: (() -> Unit)? = null,
+    rewindMin: Int = 0,
+    onRewind: ((Int) -> Unit)? = null,
 ) {
     val type = if (menu == Menu.AUDIO) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
     val options = buildList {
@@ -1324,7 +1339,8 @@ private fun MenuPanel(
                     Menu.AUDIO -> "الصوت المعلّق"
                     Menu.SPEED -> "سرعة التشغيل"
                     Menu.SLEEP -> "مؤقت النوم"
-                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY, Menu.SOUND -> ""
+                    Menu.REWIND -> "رجوع للخلف"
+                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY, Menu.SOUND, Menu.MATCH -> ""
                 },
                 color = Color.White,
                 fontSize = 19.sp,
@@ -1363,7 +1379,13 @@ private fun MenuPanel(
                             }
                         }
                     }
-                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY, Menu.SOUND -> Unit
+                    Menu.SOURCES, Menu.INFO, Menu.PICTURE, Menu.QUALITY, Menu.SOUND, Menu.MATCH -> Unit
+                    Menu.REWIND -> {
+                        item { MenuRow("المباشر الحين", selected = rewindMin == 0, modifier = Modifier.focusRequester(firstFocus)) { onRewind?.invoke(0); onClose() } }
+                        items(RewindChoices) { m ->
+                            MenuRow(if (m < 60) "قبل $m دقيقة" else if (m == 60) "قبل ساعة" else "قبل ساعتين", selected = rewindMin == m) { onRewind?.invoke(m); onClose() }
+                        }
+                    }
                     Menu.AUDIO -> {
                         items(options.size) { n ->
                             val (g, i, sel) = options[n]
