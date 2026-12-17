@@ -28,6 +28,7 @@ Big features
 
 Update notes (every release)
 
+- Silent builds (notify=false): docs/whats-new.md is only "- تحسينات" (other people get silent updates too; the owner does not want them to see the details). The detailed list is written only for a public release.
 - Before pushing anything that will be published, rewrite docs/whats-new.md: short Arabic bullet points of what is new in this build, for the owner (no technical jargon). The app shows this file in the "يوجد تحديث جديد" dialog.
 
 Verify before building (the owner's rule)
