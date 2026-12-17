@@ -380,6 +380,66 @@ class CarUiState(
     val tracksVersion = mutableIntStateOf(0)
     private var ticker: Job? = null
 
+    // --- A dropped connection (driving: the phone's network changes often) comes back, as on the phone's player ---
+    private val RetryDelays = longArrayOf(1_500, 3_000, 6_000, 10_000)
+    private var retries = 0
+    private var earlyEnds = 0
+    private var reResolved = false
+    private var retryJob: Job? = null
+    private var netJob: Job? = null
+
+    private fun playerFailed(p: ExoPlayer, error: PlaybackException) {
+        if (nextAnimeServer()) return
+        val item = current() ?: return
+        val at = if (item.entry.isLive) 0L else p.currentPosition.coerceAtLeast(0)
+        // The same link again a few times, waiting a little longer each time.
+        if (retries < RetryDelays.size) {
+            val wait = RetryDelays[retries]
+            retries++
+            message.value = "انقطع الاتصال، نعيد المحاولة…"
+            retryLater(wait, at)
+            return
+        }
+        retries = 0
+        // The next link of this channel / video.
+        if (urlIndex + 1 < item.urls.size) { urlIndex++; restartAt(at); return }
+        // From a source: its link may have expired; found again once.
+        if ((item.entry.sourceRef != null || item.entry.fourURef != null) && !reResolved) {
+            reResolved = true
+            save()
+            val i = index.intValue
+            if (queue.getOrNull(i)?.entry?.key == item.entry.key) queue[i] = CarItem(emptyList(), item.entry)
+            urlIndex = 0
+            start(resume = true)
+            return
+        }
+        // The real reason (the server's answer, a timeout), so it can be reported.
+        val code = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
+        val detail = code?.let { "رد السيرفر $it" } ?: error.errorCodeName
+        message.value = "تعذّر التشغيل ($detail)، جرّب بعد شوي"
+        buffering.value = false
+    }
+
+    private fun retryLater(wait: Long, at: Long) {
+        val key = current()?.entry?.key
+        retryJob?.cancel()
+        retryJob = scope.launch {
+            delay(wait)
+            if (current()?.entry?.key == key && stack.lastOrNull() == CarPlayerPage) restartAt(at)
+        }
+    }
+
+    /** The playing item again from [at] (its anime server or source link found again when it has none). */
+    private fun restartAt(at: Long) {
+        val item = current() ?: return
+        if (item.entry.animeRef != null) { animeAt = at; start(resume = false); return }
+        val url = item.urls.getOrNull(urlIndex) ?: run { start(resume = true); return }
+        val p = player()
+        p.setMediaItem(mediaOf(item, url), at)
+        p.prepare()
+        p.playWhenReady = true
+    }
+
     fun player(): ExoPlayer = player ?: ExoPlayer.Builder(ctx, playerRenderers(ctx))
         .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx, http)))
         .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
@@ -391,8 +451,16 @@ class CarUiState(
             p.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(state: Int) {
                     buffering.value = state == Player.STATE_BUFFERING
-                    if (state == Player.STATE_READY) { message.value = null; duration.longValue = p.duration.coerceAtLeast(0) }
+                    if (state == Player.STATE_READY) { message.value = null; retries = 0; duration.longValue = p.duration.coerceAtLeast(0) }
                     if (state == Player.STATE_ENDED && current()?.entry?.isLive != true) {
+                        // A server that closes the stream in the middle of a film is a drop, not the end: on from the same spot.
+                        val dur = p.duration; val pos = p.currentPosition
+                        if (dur > 0 && pos in 1 until (dur - 90_000) && earlyEnds < 4) {
+                            earlyEnds++
+                            message.value = "انقطع السيرفر في نص الفيلم، نكمل من نفس المكان…"
+                            retryLater(1500L * earlyEnds, pos)
+                            return
+                        }
                         save()
                         // The sleep timer «at the end of this episode»: stop here.
                         if (sleepEnd.value) { cancelSleep(); return }
@@ -402,11 +470,7 @@ class CarUiState(
                 override fun onIsPlayingChanged(isPlaying: Boolean) { playing.value = isPlaying; if (!isPlaying) save() }
                 override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksVersion.intValue++ }
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { tracksVersion.intValue++ }
-                override fun onPlayerError(error: PlaybackException) {
-                    if (nextAnimeServer()) return
-                    val urls = current()?.urls.orEmpty()
-                    if (urlIndex + 1 < urls.size) { urlIndex++; start(resume = false) } else message.value = "تعذّر التشغيل، جرّب بعد شوي"
-                }
+                override fun onPlayerError(error: PlaybackException) = playerFailed(p, error)
             })
             player = p
         }
@@ -500,6 +564,21 @@ class CarUiState(
         queue.clear(); queue.addAll(items)
         if (stack.lastOrNull() != CarPlayerPage) stack.add(CarPlayerPage)
         openAt(at.coerceIn(0, items.lastIndex), force = true)
+        // The phone's network changed (another tower, Wi-Fi gone): the video reconnects from the same spot.
+        netJob?.cancel()
+        netJob = scope.launch {
+            var seen = Net.changes.value
+            Net.changes.collect { n ->
+                if (n == seen) return@collect
+                seen = n
+                delay(1_000)
+                val pl = player ?: return@collect
+                val item = current() ?: return@collect
+                if (stack.lastOrNull() != CarPlayerPage) return@collect
+                retries = 0
+                restartAt(if (item.entry.isLive) 0L else pl.currentPosition.coerceAtLeast(0))
+            }
+        }
         ticker?.cancel()
         ticker = scope.launch {
             var n = 0
@@ -517,6 +596,7 @@ class CarUiState(
         if (!force) save()
         index.intValue = i; urlIndex = 0; message.value = null; position.longValue = 0; duration.longValue = 0
         if (force) animeFor = null
+        retries = 0; earlyEnds = 0; reResolved = false; retryJob?.cancel()
         fit.value = VideoFit.decode(fitKey()?.let { k -> runCatching { fitPrefs.getString(k, null) }.getOrNull() })
         start(resume = true)
     }
@@ -610,6 +690,8 @@ class CarUiState(
     fun stopPlayer() {
         save()
         ticker?.cancel()
+        retryJob?.cancel()
+        netJob?.cancel()
         animeJob?.cancel()
         sourceJob?.cancel()
         sourceUri?.let { runCatching { container.playbackEngines.release(it) } }
@@ -708,6 +790,8 @@ class CarUiState(
     fun release() {
         save()
         ticker?.cancel()
+        retryJob?.cancel()
+        netJob?.cancel()
         player?.release()
         player = null
     }
