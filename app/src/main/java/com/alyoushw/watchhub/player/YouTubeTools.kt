@@ -855,6 +855,19 @@ internal fun parseProgress(r: String?): Pair<Double, Double>? {
 internal const val ProgressJs = "(function(){var v=document.querySelector('#movie_player video')||document.querySelector('video');" +
     "return v&&isFinite(v.duration)&&v.duration>0?[v.currentTime,v.duration]:null})()"
 
+/** The video on screen and the second it reached, `["id", time, duration]` (duration -1 when live); null off a video or during an ad. */
+internal const val PlaceJs = "(function(){var h=location.href;var m=h.match(/[?&]v=([\\w-]{6,20})/)||h.match(/\\/shorts\\/([\\w-]{6,20})/);" +
+    "if(!m||document.querySelector('.ad-showing'))return null;var v=document.querySelector('#movie_player video')||document.querySelector('video');" +
+    "if(!v||!(v.currentTime>0))return null;return [m[1],v.currentTime||0,isFinite(v.duration)&&v.duration>0?v.duration:-1]})()"
+
+/** The page's answer to [PlaceJs] as (id, time, duration), or null. */
+internal fun parsePlace(r: String?): Triple<String, Double, Double>? {
+    val m = Regex("""^\[\s*"([A-Za-z0-9_-]{6,20})"\s*,\s*([-0-9.eE+]+)\s*,\s*([-0-9.eE+]+)\s*]$""").find(r?.trim().orEmpty()) ?: return null
+    val t = m.groupValues[2].toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 } ?: return null
+    val d = m.groupValues[3].toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+    return Triple(m.groupValues[1], t, d)
+}
+
 /** Moves the page's video to [fraction] of its length. */
 internal fun seekToJs(fraction: Double): String = "(function(){var v=document.querySelector('#movie_player video')||document.querySelector('video');" +
     "if(v&&isFinite(v.duration)&&v.duration>0)v.currentTime=Math.max(0,Math.min(v.duration-1,v.duration*${fraction.coerceIn(0.0, 1.0)}))})()"

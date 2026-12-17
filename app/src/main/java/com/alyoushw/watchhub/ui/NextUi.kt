@@ -136,6 +136,9 @@ import java.util.Locale
  * settings and the match pages are the existing, tested screens.
  */
 
+/** The pages the TV waiting screen may cover (they play nothing). */
+private val SaverPages = setOf("n-home", "n-series", "n-movies", "n-episodes", "n-more", "watchlist", "anime", "schedule", "matches", "watch-history")
+
 private enum class NextTab(val route: String, val label: String, val icon: ImageVector) {
     HOME("n-home", "الرئيسية", Icons.Filled.Home),
     SEARCH("search", "بحث", Icons.Filled.Search),
@@ -206,6 +209,8 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
     val tabsList = remember(koraTab, youtubeTab) { bottomTabs(koraTab, youtubeTab) }
     val tv = isTv()
     val rail = tv || isWideShort()
+    // TV waiting screen: only over the browsing pages, never over a channel, a match site or a player.
+    val pageInfo by com.alyoushw.watchhub.data.PlayerInfo.open.collectAsStateWithLifecycle()
     // Live channels take the whole screen on phones.
     val full = !tv && current == "live"
     Scaffold(
@@ -398,6 +403,8 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
             }
         }
     }
+    // Drawn last, so it covers the whole screen.
+    TvScreensaver(active = pageInfo == null && current in SaverPages)
 }
 
 // ───────────────────────────── shared pieces ─────────────────────────────

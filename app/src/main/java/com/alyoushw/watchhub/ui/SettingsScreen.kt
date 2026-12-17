@@ -195,7 +195,7 @@ private fun SettingsHome(onOpen: (SettingsPage) -> Unit, onOpenHistory: () -> Un
     SettingsGroup {
         if (isTv()) SettingsRow("📺", "متابعة المشاهدة على التلفزيون", if (watchNext) "مفعّلة" else "مطفية") { onOpen(SettingsPage.TV_ROW) }
         SettingsRow("", "عرض الشاشة", "اعرض شاشة الجوال على التلفزيون أو شاشة السيارة", vector = WhIcons.Cast) { onOpen(SettingsPage.MIRROR) }
-        SettingsRow("🎨", "المظهر", when (mode) { "light" -> "فاتح"; "dark" -> "داكن"; else -> "حسب الجهاز" }) { onOpen(SettingsPage.APPEARANCE) }
+        SettingsRow("🎨", "المظهر", when (mode) { "light" -> "فاتح"; "dark" -> "داكن"; "black" -> "أسود"; else -> "حسب الجهاز" }) { onOpen(SettingsPage.APPEARANCE) }
         SettingsRow("📅", "يوتيوب واشتراكاتي", listOfNotNull("يوتيوب".takeIf { youtube }, "اشتراكاتي".takeIf { subs }).joinToString(" · ").ifEmpty { "مخفية" }) { onOpen(SettingsPage.YOUTUBE) }
         SettingsRow("🎞️", "لودي نت (تجريبي)", if (lodynet) "مفعّل · مصدر إضافي للأعمال الهندية والآسيوية والتركية" else "مطفي · اضغط للتفعيل") { s.setLodynetEnabled(!lodynet) }
         SettingsRow("⬆️", "التحديثات وعن التطبيق", "النسخة ${com.alyoushw.watchhub.BuildConfig.VERSION_NAME}") { onOpen(SettingsPage.ABOUT) }
@@ -909,7 +909,7 @@ private fun AppearanceSection() {
     val accent by container.settings.accent.collectAsStateWithLifecycle()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("dark" to "🌙 داكن", "light" to "☀️ نهاري", "system" to "حسب الجهاز").forEach { (key, label) ->
+            listOf("dark" to "داكن", "black" to "أسود (OLED)", "light" to "نهاري", "system" to "حسب الجهاز").forEach { (key, label) ->
                 FilterChip(
                     modifier = Modifier.focusFrame(),
                     selected = mode == key,
@@ -917,6 +917,22 @@ private fun AppearanceSection() {
                     label = { Text(label) },
                 )
             }
+        }
+        if (mode == "black") Text("أسود كامل: أريح للعين بالليل ويوفّر البطارية في شاشات OLED.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (isTv()) {
+            val saver by container.settings.screensaverMinutes.collectAsStateWithLifecycle()
+            Text("شاشة الانتظار", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "مطفأة", 5 to "بعد 5 دقايق", 10 to "بعد 10 دقايق", 20 to "بعد 20 دقيقة").forEach { (m, label) ->
+                    FilterChip(
+                        modifier = Modifier.focusFrame(),
+                        selected = saver == m,
+                        onClick = { container.settings.setScreensaverMinutes(m) },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            Text("إذا ما ضغطت الريموت: الساعة، وكمّل المشاهدة، والمباراة الجاية. أي زر يرجّعك، وOK يشغّل.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text("اللون", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -110,6 +110,11 @@ class YouTubeTvActivity : ComponentActivity() {
         if (savedInstanceState == null && intent?.getBooleanExtra(YouTubeAutoStart.EXTRA_AUTO, false) == true) YouTubeAutoStart.note(this, "open")
         prefs = getSharedPreferences("youtube", Context.MODE_PRIVATE)
         sharedUrl = intent?.getStringExtra(EXTRA_URL)
+        // The car started: the last video carries on where it stopped.
+        if (sharedUrl == null && savedInstanceState == null && intent?.getBooleanExtra(YouTubeAutoStart.EXTRA_AUTO, false) == true) {
+            sharedUrl = youTubeResumeUrl(prefs.getString("lastId", null), prefs.getFloat("lastT", 0f).toDouble(),
+                prefs.getFloat("lastDur", -1f).toDouble(), prefs.getLong("lastAt", 0L), System.currentTimeMillis())
+        }
         offeredVideo = sharedUrl?.let { youTubeVideo(it)?.first }
         // Phones open YouTube's own mobile look (like the app); TVs its TV look. Still switchable.
         val tv = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) ||
@@ -530,7 +535,28 @@ class YouTubeTvActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    /** Every 10 s the video and second reached are kept, so the car's next start resumes there (the power can go any moment). */
+    private val keepPlace = object : Runnable {
+        override fun run() {
+            notePlace()
+            web?.postDelayed(this, 10_000)
+        }
+    }
+
+    private fun notePlace() {
+        val w = web ?: return
+        runCatching {
+            w.evaluateJavascript(PlaceJs) { r ->
+                val p = parsePlace(r) ?: return@evaluateJavascript
+                prefs.edit().putString("lastId", p.first).putFloat("lastT", p.second.toFloat()).putFloat("lastDur", p.third.toFloat())
+                    .putLong("lastAt", System.currentTimeMillis()).apply()
+            }
+        }
+    }
+
     override fun onPause() {
+        web?.removeCallbacks(keepPlace)
+        notePlace()
         super.onPause()
         web?.onPause()
         CookieManager.getInstance().flush()
@@ -539,6 +565,8 @@ class YouTubeTvActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         web?.onResume()
+        web?.removeCallbacks(keepPlace)
+        web?.postDelayed(keepPlace, 10_000)
         // The video went to the screen: it does not play here too.
         if (ScreenShareActivity.sent) {
             ScreenShareActivity.sent = false

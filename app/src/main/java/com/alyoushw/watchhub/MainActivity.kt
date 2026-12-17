@@ -58,6 +58,8 @@ class MainActivity : ComponentActivity() {
      */
     @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        // The TV waiting screen takes the key (any key closes it, OK plays); the focus underneath stays put.
+        if (com.alyoushw.watchhub.ui.TvIdle.key(event)) return true
         val mapped = when (event.keyCode) {
             android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> android.view.KeyEvent.KEYCODE_TAB to 0
             android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> android.view.KeyEvent.KEYCODE_TAB to android.view.KeyEvent.META_SHIFT_ON
@@ -68,6 +70,20 @@ class MainActivity : ComponentActivity() {
             return super.dispatchKeyEvent(android.view.KeyEvent(event.downTime, event.eventTime, event.action, mapped.first, event.repeatCount, mapped.second))
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        com.alyoushw.watchhub.ui.TvIdle.touch()
+        if (com.alyoushw.watchhub.ui.TvIdle.showing) {
+            if (ev.actionMasked == android.view.MotionEvent.ACTION_UP) com.alyoushw.watchhub.ui.TvIdle.showing = false
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        com.alyoushw.watchhub.ui.TvIdle.touch()
     }
 
     override fun onNewIntent(intent: Intent) {

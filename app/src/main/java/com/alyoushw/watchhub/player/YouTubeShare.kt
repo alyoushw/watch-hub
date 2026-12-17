@@ -70,3 +70,16 @@ internal fun youTubeWatchUrl(url: String, look: Int): String {
         else -> "https://m.youtube.com/watch?v=$id$start"
     }
 }
+
+/**
+ * Where the car resumes YouTube when it starts: the last video at the second it reached, while it is recent
+ * (a day) and not already finished; null opens YouTube's home as before.
+ */
+internal fun youTubeResumeUrl(id: String?, seconds: Double, duration: Double, savedAt: Long, now: Long): String? {
+    if (id.isNullOrBlank() || !Regex("[A-Za-z0-9_-]{6,20}").matches(id)) return null
+    if (savedAt <= 0 || now - savedAt > 24 * 3_600_000L || now < savedAt) return null
+    // Over (or within its last 20 s): nothing to resume.
+    if (duration > 0 && seconds >= duration - 20) return null
+    val t = if (duration > 0 && seconds >= 10) seconds.toInt() - 3 else 0
+    return "https://www.youtube.com/watch?v=$id" + if (t > 0) "&t=${t}s" else ""
+}

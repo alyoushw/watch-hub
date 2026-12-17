@@ -525,6 +525,16 @@ class SettingsStore(context: Context) {
         _themeMode.value = value
     }
 
+    private val _screensaver = MutableStateFlow(prefs.getInt("screensaver_min", 10))
+
+    /** TV: minutes without a remote press before the waiting screen shows (0 = off). */
+    val screensaverMinutes: StateFlow<Int> = _screensaver.asStateFlow()
+
+    fun setScreensaverMinutes(value: Int) {
+        prefs.edit().putInt("screensaver_min", value).apply()
+        _screensaver.value = value
+    }
+
     private val _accent = MutableStateFlow(prefs.getString(KEY_ACCENT, "gold") ?: "gold")
 
     /** Accent colour key (see ui/Theme.kt Accents). */
