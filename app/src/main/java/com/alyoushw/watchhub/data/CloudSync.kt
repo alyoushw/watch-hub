@@ -401,6 +401,11 @@ class CloudSync(
         return false
     }
 
+    private suspend fun getText(path: String): String = withContext(Dispatchers.IO) {
+        val base = settings.webUrl.value.takeIf { it.isNotBlank() } ?: "https://watch-hub-ddfg.onrender.com"
+        http.newCall(Request.Builder().url(base.trimEnd('/') + path).build()).execute().use { it.body?.string().orEmpty() }
+    }
+
     private suspend fun postJson(path: String, body: String): String = withContext(Dispatchers.IO) {
         val url = settings.webUrl.value.trimEnd('/') + path
         try {
@@ -795,6 +800,75 @@ class CloudSync(
                 d.getString("place"), d.getString("targetType"), d.getLong("targetId")?.toInt())
         }.sortedByDescending { it.at }
 
+    /** One crash or forced close of a device, for the owner's «الأعطال» tab. */
+    data class AdminCrash(val email: String?, val person: String?, val device: String, val version: String?, val tv: Boolean, val kind: String, val text: String, val at: Long)
+
+    /**
+     * Sends this device's last crash (written by the app's crash catcher) and, on Android 11+, the times the system
+     * closed the app (froze, out of memory, internal error) to the person's own account, once each.
+     */
+    private fun pushProblems(base: com.google.firebase.firestore.DocumentReference) {
+        val pm = context.packageManager
+        val tv = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) || !pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
+        val col = base.collection("crashes")
+        fun send(kind: String, text: String, at: Long) {
+            val safe = text.replace(Regex("https?://\\S+", RegexOption.IGNORE_CASE), "[link]").take(4000)
+            col.document("${myDeviceId.take(12)}_$at").set(mapOf("kind" to kind, "text" to safe, "at" to at, "device" to deviceName, "tv" to tv,
+                "version" to com.alyoushw.watchhub.BuildConfig.VERSION_NAME))
+                .addOnFailureListener { Log.w(TAG, "crash push failed", it) }
+        }
+        val f = java.io.File(context.filesDir, "last_crash.txt")
+        if (f.exists() && prefs.getLong(KEY_CRASH_CLOUD, 0L) != f.lastModified()) {
+            send(CrashInfo.CRASH, f.readText(), f.lastModified())
+            prefs.edit().putLong(KEY_CRASH_CLOUD, f.lastModified()).apply()
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return
+            val seen = prefs.getLong(KEY_EXIT_SEEN, 0L)
+            val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 10).filter { it.timestamp > seen }
+            for (e in exits) {
+                val kind = when (e.reason) {
+                    android.app.ApplicationExitInfo.REASON_ANR -> CrashInfo.ANR
+                    android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> CrashInfo.NATIVE
+                    android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> CrashInfo.HEAVY
+                    // Closed for memory only counts while it was on screen; in the background that's normal.
+                    android.app.ApplicationExitInfo.REASON_LOW_MEMORY ->
+                        if (e.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE) CrashInfo.MEMORY else null
+                    else -> null
+                } ?: continue
+                send(kind, "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}\n${e.description.orEmpty()}", e.timestamp)
+            }
+            exits.maxOfOrNull { it.timestamp }?.let { prefs.edit().putLong(KEY_EXIT_SEEN, it).apply() }
+        }
+    }
+
+    /** Every person's recent crashes (newest 15 each), for the owner's page. */
+    suspend fun adminCrashes(users: List<AdminUser>): List<AdminCrash> = kotlinx.coroutines.coroutineScope {
+        val base = db ?: return@coroutineScope emptyList()
+        users.map { u ->
+            async {
+                try {
+                    base.collection("users").document(u.uid).collection("crashes")
+                        .orderBy("at", com.google.firebase.firestore.Query.Direction.DESCENDING).limit(15).get().await().documents.map { d ->
+                            AdminCrash(u.email, u.name, d.getString("device")?.takeIf { it.isNotBlank() } ?: "غير معروف", d.getString("version"),
+                                d.getBoolean("tv") == true, d.getString("kind") ?: CrashInfo.CRASH, d.getString("text").orEmpty(), d.getLong("at") ?: 0)
+                        }
+                } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+            }
+        }.awaitAll().flatten()
+    }
+
+    /** Crashes the site got from devices with no account (kept in memory there, the last 50). */
+    suspend fun siteCrashes(): List<AdminCrash> = try {
+        val arr = kotlinx.serialization.json.Json.parseToJsonElement(getText("/crash/list")) as? kotlinx.serialization.json.JsonArray
+        arr.orEmpty().mapNotNull { el ->
+            val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            fun str(k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            AdminCrash(null, null, str("device")?.substringBefore(" · ")?.takeIf { it.isNotBlank() } ?: "غير معروف", str("version"), false,
+                CrashInfo.CRASH, str("text").orEmpty(), str("at")?.toLongOrNull() ?: 0)
+        }
+    } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+
     suspend fun adminReportDone(id: String, done: Boolean) { db?.collection("reports")?.document(id)?.update("done", done)?.await() }
     suspend fun adminReportDelete(id: String) { db?.collection("reports")?.document(id)?.delete()?.await() }
 
@@ -815,6 +889,7 @@ class CloudSync(
         val base = db?.collection("users")?.document(uid) ?: return
         pushProfile(base)
         pushDevice(base)
+        Thread { runCatching { pushProblems(base) } }.start()
         scope.launch {
             // The account PIN comes first, before the long first sync, so a protected account is locked at once.
             runCatching {
@@ -1508,6 +1583,8 @@ class CloudSync(
         const val HIST_MARGIN_MS = 60 * 60_000L
         const val KEY_DEVICE_ID = "deviceId"
         const val KEY_COUNTED_BUILD = "countedBuild"
+        const val KEY_CRASH_CLOUD = "crashCloudAt"
+        const val KEY_EXIT_SEEN = "exitSeenAt"
         const val KEY_DEVICE_NAME = "deviceName"
         const val KEY_SIGNIN_AT = "signedInAt"
         const val KEY_RELOGIN = "reloginArmed"

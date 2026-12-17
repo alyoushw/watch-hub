@@ -2,6 +2,7 @@ package com.alyoushw.watchhub.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.alyoushw.watchhub.data.CloudSync
+import com.alyoushw.watchhub.data.CrashInfo
 import com.alyoushw.watchhub.data.MediaType
 import com.alyoushw.watchhub.data.TmdbApi
 import com.alyoushw.watchhub.data.WatchEntry
@@ -231,6 +233,70 @@ private fun AdminDownloads(users: List<CloudSync.AdminUser>?, error: String?) {
     Text("التحميلات عند كل إيميل تنحسب من هالتحديث وطالع. اللي ما سجّل دخول يدخل في المجموع فوق بس.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+/** «الأعطال»: every crash and forced close, from accounts (kept) and from the site (devices with no account), newest first. */
+@Composable
+private fun AdminCrashes(users: List<CloudSync.AdminUser>?) {
+    val cloud = appContainer().cloud
+    var list by remember { mutableStateOf<List<CloudSync.AdminCrash>?>(null) }
+    LaunchedEffect(users) {
+        if (users == null) return@LaunchedEffect
+        val mine = cloud.adminCrashes(users)
+        // The same crash also reaches the site; keep the account's copy (it has the email).
+        val site = cloud.siteCrashes().filter { s ->
+            mine.none { m -> kotlin.math.abs(m.at - s.at) < 60_000 && CrashInfo.errorLine(m.text) == CrashInfo.errorLine(s.text) }
+        }
+        list = (mine + site).sortedByDescending { it.at }.take(80)
+    }
+    var expanded by remember { mutableStateOf<String?>(null) }
+    val now = System.currentTimeMillis()
+    val all = list
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        StatTile(all?.count { now - it.at < 86_400_000L }?.toString() ?: "…", "اليوم", Modifier.weight(1f))
+        StatTile(all?.count { now - it.at < 7 * 86_400_000L }?.toString() ?: "…", "هالأسبوع", Modifier.weight(1f))
+        StatTile(all?.map { (it.email ?: "") + it.device }?.distinct()?.size?.toString() ?: "…", "جهاز", Modifier.weight(1f))
+    }
+    Card {
+        if (all == null) Text("نحمّل…", fontSize = 13.sp)
+        else if (all.isEmpty()) Text("ما فيه أعطال، الحمد لله", fontSize = 13.sp)
+        all?.forEach { c ->
+            val key = "${c.device}_${c.at}"
+            val isOpen = expanded == key
+            Row(
+                Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))
+                    .clickable { expanded = if (isOpen) null else key }.padding(vertical = 8.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(if (c.tv) WhIcons.Tv else WhIcons.Phone, contentDescription = null, tint = Gold, modifier = Modifier.size(22.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(CrashInfo.reason(c.kind, c.text), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(listOfNotNull(CrashInfo.place(c.text), c.device, c.version?.let { "v${verOf(it)}" }).joinToString(" · "),
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(c.email ?: c.person ?: "بدون حساب", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CountPill(CrashInfo.kindLabel(c.kind), gold = true)
+                    Text(shortWhen(c.at), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Icon(
+                    if (isOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null,
+                    tint = if (isOpen) Gold else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp),
+                )
+            }
+            if (isOpen) androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
+            ) {
+                Text(
+                    CrashInfo.errorLine(c.text) + "\n" + CrashInfo.shortTrace(c.text).lineSequence().filter { it.trim().startsWith("at ") }.joinToString("\n"),
+                    fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(10.dp),
+                )
+            }
+        }
+    }
+    Text("الأعطال من الحسابات تنحفظ دايم. اللي بدون حساب تجي من الموقع (آخر 50، وتنمسح إذا الموقع رجع اشتغل من جديد).", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 /** Owner only: who is registered, and each person's account laid out like the app, tap a title to open it. */
 @Composable
 fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) -> Unit = { _, _ -> }) {
@@ -261,10 +327,15 @@ fun AdminSection(startOnReports: Boolean = false, onOpenTitle: (MediaType, Int) 
     val scope = rememberCoroutineScope()
     LaunchedEffect(reload) { runCatching { cloud.adminReports() }.onSuccess { reports = it } }
     val openCount = reports.count { !it.done }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(modifier = Modifier.focusFrame(), selected = tab == 0, onClick = { tab = 0 }, label = { Text("المسجلين") })
         FilterChip(modifier = Modifier.focusFrame(), selected = tab == 1, onClick = { tab = 1 }, label = { Text("البلاغات" + if (openCount > 0) " ($openCount)" else "") })
         FilterChip(modifier = Modifier.focusFrame(), selected = tab == 2, onClick = { tab = 2 }, label = { Text("التحميلات") })
+        FilterChip(modifier = Modifier.focusFrame(), selected = tab == 3, onClick = { tab = 3 }, label = { Text("الأعطال") })
+    }
+    if (tab == 3) {
+        AdminCrashes(users)
+        return
     }
     if (tab == 2) {
         AdminDownloads(users, error)
