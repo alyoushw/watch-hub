@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -64,7 +65,8 @@ fun ForYouRow(type: MediaType?, onOpen: (MediaType, Int) -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("🎉 خلصت «${f.title}»؟ أنصحك الحين بـ:", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Check, contentDescription = null, tint = Gold, modifier = Modifier.padding(end = 6.dp).size(20.dp))
+                    Text("خلصت «${f.title}»؟ أنصحك الحين بـ:", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     TextButton(modifier = Modifier.focusFrame(), onClick = rec::acknowledgeFinished) { Text("تمام") }
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -74,7 +76,7 @@ fun ForYouRow(type: MediaType?, onOpen: (MediaType, Int) -> Unit) {
         }
         if (shown.isNotEmpty()) {
             Column(Modifier.padding(horizontal = 16.dp)) {
-                SectionTitle("✨ مختار لك")
+                SectionTitle("مختار لك")
                 Text("مبني على اللي تشوفه، وتحت كل واحد ليش يناسبك", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -113,8 +115,8 @@ private fun PickCard(p: Pick, onOpen: (MediaType, Int) -> Unit, onNope: () -> Un
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.material3.OutlinedButton(modifier = Modifier.fillMaxWidth().focusFrame(), onClick = { menu = false; item.type?.let { onOpen(it, item.id) } }) { Text("افتح") }
-                    androidx.compose.material3.OutlinedButton(modifier = Modifier.fillMaxWidth().focusFrame(), onClick = { menu = false; onNope() }) { Text("مو لي ✕") }
-                    if (!tv) androidx.compose.material3.OutlinedButton(modifier = Modifier.fillMaxWidth().focusFrame(), onClick = { menu = false; context.shareTitle(item.displayTitle, item.type, item.id) }) { Text("↗ مشاركة") }
+                    androidx.compose.material3.OutlinedButton(modifier = Modifier.fillMaxWidth().focusFrame(), onClick = { menu = false; onNope() }) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Text("  مو لي") }
+                    if (!tv) androidx.compose.material3.OutlinedButton(modifier = Modifier.fillMaxWidth().focusFrame(), onClick = { menu = false; context.shareTitle(item.displayTitle, item.type, item.id) }) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp)); Text("  مشاركة") }
                 }
             },
             confirmButton = {},
@@ -131,24 +133,26 @@ private fun PickCard(p: Pick, onOpen: (MediaType, Int) -> Unit, onNope: () -> Un
         Box {
             Poster(item.posterPath, width = 150.dp)
             inAccount?.let {
-                Text(
-                    "🟢 في حسابك",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.TopStart).padding(5.dp).clip(RoundedCornerShape(6.dp))
+                Row(
+                    Modifier.align(Alignment.TopStart).padding(5.dp).clip(RoundedCornerShape(6.dp))
                         .background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 6.dp, vertical = 2.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(0xFF3DDC84)))
+                    Text(" في حسابك", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
         // Fixed heights: cards of one row stay the same size, so the page does not jump while moving.
         Text(item.displayTitle, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(p.reason, style = MaterialTheme.typography.labelSmall, color = Gold, minLines = 3, maxLines = 3, overflow = TextOverflow.Ellipsis)
-        Text(
-            "مو لي ✕",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.focusFrame(RoundedCornerShape(6.dp)).clip(RoundedCornerShape(6.dp)).clickable(onClick = onNope).padding(horizontal = 4.dp, vertical = 2.dp),
-        )
+        Row(
+            Modifier.focusFrame(RoundedCornerShape(6.dp)).clip(RoundedCornerShape(6.dp)).clickable(onClick = onNope).padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Close, contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(12.dp))
+            Text(" مو لي", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }

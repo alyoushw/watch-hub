@@ -242,6 +242,7 @@ fun PosterCard(item: SearchResult, rank: Int? = null, width: Dp = if (isTv()) 12
                     modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
                 )
             }
+            if (rank == null) AgeBadge(item.type, item.id, Modifier.align(Alignment.BottomStart).padding(4.dp))
             if (rank != null) {
                 Text(
                     "$rank",
@@ -402,6 +403,29 @@ fun StatusBadge(tvId: Int, modifier: Modifier = Modifier) {
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
             .background(Color(color).copy(alpha = 0.92f))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+    )
+}
+
+/** «عائلي» / «+13» / «+18» on a poster: asked once per title, then from the saved list. */
+@Composable
+fun AgeBadge(type: MediaType?, id: Int, modifier: Modifier = Modifier) {
+    if (type == null || type == MediaType.ANIME) return
+    val cache = appContainer().ageCache
+    var label by remember(type, id) { mutableStateOf(cache.cached(type, id)) }
+    LaunchedEffect(type, id) {
+        if (label == null) label = cache.label(type, id).orEmpty()
+    }
+    val l = label?.takeIf { it.isNotEmpty() } ?: return
+    val color = when (l) { "+18" -> Color(0xFFB3261E); "+13" -> Color(0xFFB26A00); else -> Color(0xFF2E7D32) }
+    Text(
+        l,
+        color = Color.White,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(color.copy(alpha = 0.92f))
             .padding(horizontal = 5.dp, vertical = 1.dp),
     )
 }

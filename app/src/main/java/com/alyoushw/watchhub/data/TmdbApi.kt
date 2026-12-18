@@ -312,7 +312,15 @@ data class Details(
     @SerialName("last_episode_to_air") val lastEpisodeToAir: EpisodeRef? = null,
     @SerialName("next_episode_to_air") val nextEpisodeToAir: EpisodeRef? = null,
     @SerialName("watch/providers") val watchProviders: WatchProvidersDto? = null,
+    @SerialName("release_dates") val releaseDates: ReleaseDatesDto? = null,
+    @SerialName("content_ratings") val contentRatings: ContentRatingsDto? = null,
 ) {
+    /** «عائلي» / «+13» / «+18», when TMDB knows it. */
+    val ageText: String? get() = ageLabel(
+        releaseDates?.results.orEmpty().flatMap { c -> c.dates.mapNotNull { d -> d.certification?.let { c.country to it } } } +
+            contentRatings?.results.orEmpty().mapNotNull { r -> r.rating?.let { r.country to it } },
+    )
+
     val displayTitle: String get() = title ?: name ?: ""
     val year: String? get() = (releaseDate ?: firstAirDate)?.take(4)?.takeIf { it.length == 4 }
 
@@ -381,13 +389,16 @@ class TmdbApi(private val settings: SettingsStore) {
         val variants = if (page == 1 && query.any { it in '\u0600'..'\u06FF' }) arabicVariants(query) - query else emptyList()
         val extra = variants.take(3).flatMap { v -> runCatching { one(v).results }.getOrDefault(emptyList()) }
         var merged = (response.results + extra).filter { it.type != null }.distinctBy { "${it.type}:${it.id}" }
-        // Still little for an Arabic name: TMDB may not have its Arabic title. Arabic Wikipedia
-        // gives the English name of the film or series, which TMDB knows.
-        if (variants.isNotEmpty() && merged.size < 3) {
-            val english = runCatching { englishNameFromWikipedia(query) }.getOrNull()
+        // An Arabic name that no result is called (or little at all): TMDB may have another Arabic title
+        // («بيبي درايفر» is «سائق مأجور» there). Arabic Wikipedia gives the English name, which TMDB knows.
+        if (page == 1 && query.any { it in '\u0600'..'\u06FF' } && (merged.size < 3 || merged.none { namedLike(query, it) })) {
+            val english = try { englishNameFromWikipedia(query) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
             if (!english.isNullOrBlank()) {
-                val found = runCatching { one(english).results }.getOrDefault(emptyList()).filter { it.type != null }
-                merged = (found + merged).distinctBy { "${it.type}:${it.id}" }
+                val found = try { one(english).results } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                    .filter { it.type != null }
+                // The work with exactly that English name first; the rest of its results after what was found by the Arabic name.
+                val exact = found.filter { r -> listOfNotNull(r.title, r.name, r.originalTitle, r.originalName).any { looseName(it) == looseName(english) } }
+                merged = (exact + merged + (found - exact.toSet())).distinctBy { "${it.type}:${it.id}" }
             }
         }
         return response.copy(results = merged, totalResults = maxOf(response.totalResults, merged.size))
@@ -410,6 +421,8 @@ class TmdbApi(private val settings: SettingsStore) {
         // «Inception (film)» → «Inception».
         title?.replace(Regex("""\s*\([^)]*\)\s*$"""), "")?.trim()
     }
+
+    private fun namedLike(query: String, r: SearchResult): Boolean = namesMatch(query, listOfNotNull(r.title, r.name, r.originalTitle, r.originalName))
 
     private fun arabicVariants(q: String): List<String> {
         val words = q.trim().split(Regex("\\s+"))
@@ -460,7 +473,7 @@ class TmdbApi(private val settings: SettingsStore) {
             mapOf(
                 "language" to "ar",
                 // Series: the cast of all seasons too ("credits" only has the latest one).
-                "append_to_response" to "watch/providers,credits,videos,recommendations,external_ids" + if (type == MediaType.TV) ",aggregate_credits" else "",
+                "append_to_response" to "watch/providers,credits,videos,recommendations,external_ids" + if (type == MediaType.TV) ",aggregate_credits,content_ratings" else ",release_dates",
                 "include_video_language" to "ar,en",
             ),
             Details.serializer(),
@@ -613,6 +626,13 @@ class TmdbApi(private val settings: SettingsStore) {
     }.getOrNull()?.takeIf { it.isNotBlank() }?.also { englishCache["${type.path}:$id"] = it }
 
     /** A series' status in English ("Returning Series", "Ended", …), for the poster badge. */
+    /** The age badge of a film or series (see [ageLabel]), or null when TMDB has none. */
+    suspend fun ageRating(type: MediaType, id: Int): String? = if (type == MediaType.TV)
+        ageLabel(get("tv/$id/content_ratings", emptyMap(), ContentRatingsDto.serializer()).results.mapNotNull { r -> r.rating?.let { r.country to it } })
+    else
+        ageLabel(get("movie/$id/release_dates", emptyMap(), ReleaseDatesDto.serializer()).results
+            .flatMap { c -> c.dates.mapNotNull { d -> d.certification?.let { c.country to it } } })
+
     suspend fun tvStatus(id: Int): String? =
         get("tv/$id", mapOf("language" to "en-US"), Details.serializer()).status
 
@@ -703,4 +723,19 @@ class TmdbApi(private val settings: SettingsStore) {
             else -> "https://image.tmdb.org/t/p/$size$path"
         }
     }
+}
+
+/** A name for loose comparing: lower case, no marks or tatweel, one form of alef / yaa / taa marbuta, letters and digits only. */
+internal fun looseName(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKD)
+    .lowercase(java.util.Locale.ROOT)
+    .replace(Regex("[\\p{M}\u0640]"), "")
+    .replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا').replace('ى', 'ي').replace('ة', 'ه')
+    .replace(Regex("[^\\p{L}\\p{N}]"), "")
+
+/** True when one of [names] is what was typed, holds it, or is most of it. */
+internal fun namesMatch(query: String, names: List<String>): Boolean {
+    val q = looseName(query)
+    if (q.length < 2) return true
+    // A name inside what was typed counts only when it is most of it («بيبي» is not «بيبي درايفر»).
+    return names.map(::looseName).any { n -> n == q || (n.length >= 3 && (n.contains(q) || (q.contains(n) && n.length * 10 >= q.length * 7))) }
 }

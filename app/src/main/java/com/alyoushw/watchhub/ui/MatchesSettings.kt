@@ -65,6 +65,14 @@ fun MatchesSettingsSection() {
             MenuRow("🧩", "ويدجت الشاشة الرئيسية", "الحجم والمحتوى والألوان") { sub = 4 }
         }
         Text("المباريات تطلع للنادي في كل البطولات (الدوري والأبطال وغيرها) من اختيار واحد.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        var goalOn by remember { mutableStateOf(com.alyoushw.watchhub.ui.GoalAlert.on(context)) }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(12.dp)).clickable { goalOn = !goalOn; com.alyoushw.watchhub.ui.GoalAlert.set(context, goalOn) }, verticalAlignment = Alignment.CenterVertically) {
+                Text("تنبيه الهدف وأنت تتفرج", Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                Switch(checked = goalOn, onCheckedChange = { goalOn = it; com.alyoushw.watchhub.ui.GoalAlert.set(context, it) })
+            }
+            Text("وأنت تتفرج قناة أو يوتيوب: إذا سجّل ناديك المفضل يطلع شريط صغير فوق فيه النتيجة والهداف. يتابع نتيجة مبارياتهم بس، مرة كل دقيقة وقت المباراة.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         return
     }
     Text(

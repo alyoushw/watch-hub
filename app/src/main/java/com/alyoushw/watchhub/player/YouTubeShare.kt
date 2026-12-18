@@ -62,6 +62,15 @@ internal fun startSeconds(t: String?): Int {
 
 /** The video's address in YouTube's look [look] (0 regular, 1 TV, 2 phone); other links stay as they are. */
 internal fun youTubeWatchUrl(url: String, look: Int): String {
+    // A search («ابحث عن الإعلان في يوتيوب») opens in the look in use.
+    Regex("""[?&]search_query=([^&#]+)""").find(url)?.let { m ->
+        val q = m.groupValues[1]
+        return when (look) {
+            1 -> "https://www.youtube.com/tv#/search?q=$q"
+            0 -> "https://www.youtube.com/results?search_query=$q"
+            else -> "https://m.youtube.com/results?search_query=$q"
+        }
+    }
     val (id, t) = youTubeVideo(url) ?: return url
     val start = if (t > 0) "&t=${t}s" else ""
     return when (look) {

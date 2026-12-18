@@ -251,6 +251,7 @@ class YouTubeTvActivity : ComponentActivity() {
                         closeRail = close
                     },
                 )
+                com.alyoushw.watchhub.ui.GoalAlertHost()
             }
         }
         view.requestFocus()
@@ -295,6 +296,7 @@ class YouTubeTvActivity : ComponentActivity() {
         if (!tvInterface) {
             view.evaluateJavascript(AutoplayScript, null)
             view.evaluateJavascript(NextScript, null)
+            view.evaluateJavascript(RepeatScript, null)
         }
         view.evaluateJavascript("window.__whAuto=${tools.autoFull.value && !tvInterface}", null)
         if (!tvInterface) {
@@ -550,6 +552,21 @@ class YouTubeTvActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The app's additions (its tap, bar and title in full screen, swipes, voice, next / repeat) live in the page. YouTube can
+     * load a new page without the app hearing of it, and then they were gone until the next page. Every 4 s a tiny check asks
+     * the page whether they are there, and puts them back if not.
+     */
+    private val keepScripts = object : Runnable {
+        override fun run() {
+            val w = web ?: return
+            if (!tvInterface) runCatching {
+                w.evaluateJavascript("!!(window.__whSk && window.__whFs)") { r -> if (r != "true" && web === w && !isFinishing) autoFull(w) }
+            }
+            w.postDelayed(this, 4_000)
+        }
+    }
+
     private fun notePlace() {
         val w = web ?: return
         runCatching {
@@ -563,6 +580,7 @@ class YouTubeTvActivity : ComponentActivity() {
 
     override fun onPause() {
         web?.removeCallbacks(keepPlace)
+        web?.removeCallbacks(keepScripts)
         notePlace()
         super.onPause()
         web?.onPause()
@@ -574,6 +592,8 @@ class YouTubeTvActivity : ComponentActivity() {
         web?.onResume()
         web?.removeCallbacks(keepPlace)
         web?.postDelayed(keepPlace, 10_000)
+        web?.removeCallbacks(keepScripts)
+        web?.postDelayed(keepScripts, 4_000)
         // The video went to the screen: it does not play here too.
         if (ScreenShareActivity.sent) {
             ScreenShareActivity.sent = false
@@ -741,12 +761,14 @@ class YouTubeTvActivity : ComponentActivity() {
                 if (mp && typeof mp[f] === 'function') { try { mp[f](); } catch (e) {} later(done); } else done();
               }
               if (next) {
+                window.__whAutoAt = Date.now();
                 if (tap('.ytp-next-button:not([aria-disabled="true"])') || tap('button[aria-label*="Next" i], button[aria-label*="التالي"]')) {
                   later(function(){ api('nextVideo', suggested); });
                   return;
                 }
                 api('nextVideo', suggested);
               } else {
+                window.__whAutoAt = 0;
                 if (v && v.currentTime > 5) { v.currentTime = 0; return; }
                 if (tap('.ytp-prev-button:not([aria-disabled="true"])') || tap('button[aria-label*="Previous" i], button[aria-label*="السابق"]')) {
                   later(function(){ history.back(); });
@@ -774,6 +796,60 @@ class YouTubeTvActivity : ComponentActivity() {
                   try { (STEP)(true); } catch (x) {}
                 }, 6000);
               }, true);
+            })();
+        """.trimIndent().replace("(STEP)", "(" + StepScript + ")")
+
+        /**
+         * The video that comes after «التالي» or after one ends is never one played in the last 15 (this session): then a
+         * suggested video not among them plays instead (at most 3 times in a row). A video picked by hand is left alone.
+         */
+        internal val RepeatScript = """
+            (function(){
+              if (window.__whRg) return; window.__whRg = 1;
+              function vid(){ var m = /[?&]v=([A-Za-z0-9_-]{6,20})/.exec(location.search); return m ? m[1] : null; }
+              var recent = [];
+              try { recent = JSON.parse(sessionStorage.getItem('__whRecent') || '[]') || []; } catch (x) {}
+              function keep(id){
+                recent = recent.filter(function(x){ return x !== id; });
+                recent.push(id);
+                if (recent.length > 15) recent.shift();
+                try { sessionStorage.setItem('__whRecent', JSON.stringify(recent)); } catch (x) {}
+              }
+              var cur = vid(), skips = 0;
+              if (cur) keep(cur);
+              document.addEventListener('ended', function(e){ if (e.target && e.target.tagName === 'VIDEO') window.__whAutoAt = Date.now(); }, true);
+              function fresh(){
+                var as = document.querySelectorAll('ytm-video-with-context-renderer a[href*="/watch"], ytm-compact-video-renderer a[href*="/watch"], ' +
+                  'ytd-compact-video-renderer a[href*="/watch"], #related a[href*="/watch"], yt-lockup-view-model a[href*="/watch"]');
+                var later = null;
+                for (var i = 0; i < as.length; i++) {
+                  var m = /[?&]v=([A-Za-z0-9_-]{6,20})/.exec(as[i].href);
+                  if (!m || recent.indexOf(m[1]) >= 0) continue;
+                  if (as[i].getClientRects().length) return as[i];
+                  if (!later) later = as[i];
+                }
+                return later;
+              }
+              function check(){
+                var id = vid();
+                if (!id || id === cur) return;
+                cur = id;
+                var auto = Date.now() - (window.__whAutoAt || 0) < 15000;
+                if (auto && recent.indexOf(id) >= 0 && skips < 3) {
+                  skips++;
+                  window.__whAutoAt = Date.now();
+                  setTimeout(function(){
+                    if (vid() !== id) return;
+                    var a = fresh();
+                    if (a) a.click(); else try { (STEP)(true); } catch (x) {}
+                  }, 1200);
+                  return;
+                }
+                skips = 0;
+                keep(id);
+              }
+              ['yt-navigate-finish', 'state-navigateend', 'popstate'].forEach(function(t){ window.addEventListener(t, function(){ setTimeout(check, 300); }); });
+              document.addEventListener('loadedmetadata', function(e){ if (e.target && e.target.tagName === 'VIDEO') check(); }, true);
             })();
         """.trimIndent().replace("(STEP)", "(" + StepScript + ")")
 

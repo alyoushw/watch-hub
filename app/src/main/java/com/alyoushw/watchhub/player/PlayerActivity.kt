@@ -462,6 +462,7 @@ class PlayerActivity : ComponentActivity() {
                         })
                 }
                 reportCtx.value?.let { c -> com.alyoushw.watchhub.ui.ReportDialog(c) { reportCtx.value = null } }
+                com.alyoushw.watchhub.ui.GoalAlertHost()
                 }
             }
             }

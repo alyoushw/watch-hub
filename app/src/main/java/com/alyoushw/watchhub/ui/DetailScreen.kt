@@ -277,6 +277,7 @@ data class DetailInfo(
 
         private fun facts(type: MediaType, d: Details): List<Pair<String, String>> = buildList {
             statusLabel(d.status)?.let { add("الحالة" to it) }
+            d.ageText?.let { add("العمر" to it) }
             (d.releaseDate ?: d.firstAirDate)?.takeIf { it.isNotBlank() }?.let {
                 add((if (type == MediaType.TV) "أول عرض" else "تاريخ الصدور") to it)
             }
@@ -291,6 +292,7 @@ data class DetailInfo(
                 d.episodeRunTime.firstOrNull()?.takeIf { it > 0 }?.let { add("مدة الحلقة" to "~${durationLabel(it)}") }
                 d.createdBy.map { it.name }.takeIf { it.isNotEmpty() }?.let { add("من تأليف" to it.joinToString("، ")) }
                 d.networks.map { it.name }.takeIf { it.isNotEmpty() }?.let { add("القناة" to it.joinToString("، ")) }
+                nextEpisodeLabel(d.nextEpisodeToAir, java.time.LocalDate.now())?.let { add("الحلقة الجاية" to it) }
             }
             d.originalLanguage?.let { add("اللغة الأصلية" to languageLabel(it)) }
             d.productionCountries.map { c -> countryLabel(c.code) ?: c.name }.distinct().takeIf { it.isNotEmpty() }
@@ -681,8 +683,11 @@ private fun DetailContent(
             }
         }
 
-        if (info.trailers.isEmpty()) {
-            // No trailer on TMDB: search YouTube for one.
+        if (info.trailers.isNotEmpty()) {
+            item { Trailers(info.trailers) { com.alyoushw.watchhub.player.YouTubeTvActivity.open(context, it.url) } }
+        }
+        run {
+            // Always: TMDB's trailer can be removed from YouTube, so a search for it is offered too.
             item {
                 OutlinedButton(
                     modifier = Modifier.padding(horizontal = 16.dp).focusFrame(),
@@ -693,17 +698,14 @@ private fun DetailContent(
                         } else {
                             "${info.searchTitle} ${info.year.orEmpty()} trailer"
                         }
-                        val q = java.net.URLEncoder.encode(text.replace("  ", " ").trim(), "UTF-8")
-                        context.openUrl("https://www.youtube.com/results?search_query=$q")
+                        val q = java.net.URLEncoder.encode(text.replace("  ", " ").trim(), "UTF-8").replace("+", "%20")
+                        com.alyoushw.watchhub.player.YouTubeTvActivity.openHere(context, "https://www.youtube.com/results?search_query=$q")
                     },
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color(0xFFFF0000))
                     Text("  ابحث عن الإعلان في يوتيوب")
                 }
             }
-        }
-        if (info.trailers.isNotEmpty()) {
-            item { Trailers(info.trailers) { context.openUrl(it.url) } }
         }
 
         if (!newPage) item { Story(info) }
@@ -1171,6 +1173,23 @@ private val ARABIC_MONTHS = listOf(
 )
 
 private fun arabicDate(d: java.time.LocalDate): String = "${d.dayOfMonth} ${ARABIC_MONTHS[d.monthValue - 1]} ${d.year}"
+
+private val ARABIC_DAYS = listOf("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
+
+/** «الحلقة 31 من الموسم 2 · الخميس 20 ديسمبر»: TMDB's next episode of a running series, only when its date is today or later. */
+internal fun nextEpisodeLabel(ref: com.alyoushw.watchhub.data.EpisodeRef?, today: java.time.LocalDate): String? {
+    if (ref == null || ref.episodeNumber <= 0) return null
+    val date = ref.airDate?.let { runCatching { java.time.LocalDate.parse(it.take(10)) }.getOrNull() } ?: return null
+    if (date.isBefore(today)) return null
+    val ep = "الحلقة ${ref.episodeNumber}" + if (ref.seasonNumber > 1) " من الموسم ${ref.seasonNumber}" else ""
+    val day = when (val gap = date.toEpochDay() - today.toEpochDay()) {
+        0L -> "اليوم"
+        1L -> "بكرة"
+        else -> ARABIC_DAYS[date.dayOfWeek.value - 1] + " ${date.dayOfMonth} ${ARABIC_MONTHS[date.monthValue - 1]}" +
+            (if (date.year != today.year) " ${date.year}" else "")
+    }
+    return "$ep · $day"
+}
 
 @Composable
 private fun CastRow(cast: List<CastMember>, onOpenPerson: (Int) -> Unit) {

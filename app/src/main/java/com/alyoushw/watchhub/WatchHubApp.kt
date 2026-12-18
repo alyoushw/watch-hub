@@ -76,6 +76,7 @@ class AppContainer(context: Context) {
     val history = WatchHistory(context).also { it.remapAccounts(settings.accountIdChanges) }
     val cloud = CloudSync(context, settings, history, store)
     val statusCache = StatusCache(context, api)
+    val ageCache = com.alyoushw.watchhub.data.AgeCache(context, api)
     val updater = com.alyoushw.watchhub.data.Updater(context)
     val recommender = com.alyoushw.watchhub.data.Recommender(context, api, history, store).also { cloud.recommender = it }
     val marks = com.alyoushw.watchhub.player.SeriesMarks(context).also { cloud.marks = it }

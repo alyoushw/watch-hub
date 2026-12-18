@@ -576,8 +576,12 @@ internal val SeekScript = """
       // YouTube's own menu is never drawn; in full screen its own bar is not either (the app shows its own buttons and bar).
       (function(){
         var st = document.createElement('style');
-        st.textContent = '.ytp-contextmenu{display:none!important}' +
-          '.ytp-fullscreen .ytp-chrome-bottom,.ytp-fullscreen .ytp-chrome-top,.ytp-fullscreen .ytp-gradient-bottom,.ytp-fullscreen .ytp-gradient-top{display:none!important}';
+        // Full screen asked by the app on the player itself may not carry YouTube's .ytp-fullscreen: matched by :fullscreen too.
+        var parts = ['.ytp-chrome-bottom', '.ytp-chrome-top', '.ytp-gradient-bottom', '.ytp-gradient-top', '.ytp-fullerscreen-edu-button',
+          '.ytp-fullscreen-grid', '.ytp-fullscreen-quick-actions', '.ytp-speedmaster-overlay', '.ytp-overlay-bottom-right', '.ytp-overlay-top-right'];
+        var sel = [];
+        ['.ytp-fullscreen ', ':fullscreen ', ':-webkit-full-screen '].forEach(function(f){ parts.forEach(function(x){ sel.push(f + x); }); });
+        st.textContent = '.ytp-contextmenu{display:none!important}' + sel.join(',') + '{display:none!important}';
         (document.head || document.documentElement).appendChild(st);
       })();
       var MONTHS = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
@@ -616,8 +620,10 @@ internal val SeekScript = """
       function adHit(t){ return !!(t && t.closest && t.closest('.ytp-ad-module, .ytp-ad-overlay-container, [class*="skip"]')); }
       // Full screen: a press on the video (a finger or a car screen's mouse) shows the app's own buttons, never YouTube's
       // pause, and a quick double press does not leave full screen.
+      // YouTube's own buttons still left in full screen (its «unmute» one) are pressed as usual.
+      function ytButton(t){ return !!(t && t.closest && t.closest('.ytp-unmute, .ytp-button, button, a, [role="button"]')); }
       window.addEventListener('click', function(e){
-        if (!fs() || !window.WHTap || e.button !== 0 || adHit(e.target)) return;
+        if (!fs() || !window.WHTap || e.button !== 0 || adHit(e.target) || ytButton(e.target)) return;
         var v = document.querySelector('#movie_player video') || document.querySelector('video');
         if (!v) return;
         e.preventDefault(); e.stopImmediatePropagation();
@@ -712,7 +718,7 @@ internal val SeekScript = """
         }
         count = 0; lastT = now; lastSide = side;
         // One tap in full screen: the app's own buttons (play / pause, next, previous), not YouTube's pause.
-        if (fs() && window.WHTap) {
+        if (fs() && window.WHTap && !ytButton(e.target)) {
           e.preventDefault(); e.stopImmediatePropagation();
           sendMeta();
           WHTap.tap(!!v.paused);
@@ -726,6 +732,39 @@ internal val SeekScript = """
           wake(boxOf(v), t.clientX, t.clientY);
         }
       }, {capture: true, passive: false});
+      // Full screen: a press held a little (a slow swipe) is not YouTube's «hold for 2x»: the speed it had stays.
+      var pressing = false, keepRate = 1;
+      function fsVideo(){ return document.querySelector('#movie_player video') || document.querySelector('video'); }
+      ['touchstart', 'mousedown'].forEach(function(t){
+        document.addEventListener(t, function(){
+          if (!fs()) return;
+          var v = fsVideo();
+          pressing = true;
+          if (v) keepRate = v.playbackRate;
+        }, {capture: true, passive: true});
+      });
+      ['touchend', 'touchcancel', 'mouseup'].forEach(function(t){
+        document.addEventListener(t, function(){ setTimeout(function(){ pressing = false; }, 400); }, {capture: true, passive: true});
+      });
+      document.addEventListener('ratechange', function(e){
+        var v = e.target;
+        if (!pressing || !fs() || !v || v.tagName !== 'VIDEO' || v.playbackRate === keepRate) return;
+        v.playbackRate = keepRate;
+        try { var p = document.getElementById('movie_player'); if (p && p.setPlaybackRate) p.setPlaybackRate(keepRate); } catch (x) {}
+      }, true);
+      // The first video of a page that YouTube started muted by itself (the car's start resumes the last video): the
+      // sound is turned on, once. Muting by hand afterwards stays.
+      var soundDone = false;
+      function sound(v){
+        if (soundDone || !v || v.tagName !== 'VIDEO') return;
+        soundDone = true;
+        if (!v.muted) return;
+        try { var p = document.getElementById('movie_player'); if (p && p.unMute) p.unMute(); if (p && p.setVolume) p.setVolume(100); } catch (x) {}
+        v.muted = false;
+      }
+      document.addEventListener('playing', function(e){ sound(e.target); }, true);
+      // Already playing when this was put in the page.
+      (function(){ var v = fsVideo(); if (v && !v.paused) sound(v); })();
       // The chosen picture quality (0 = YouTube decides).
       document.addEventListener('playing', function(e){
         var q = cfg().q, name = {480: 'large', 720: 'hd720', 1080: 'hd1080'}[q];

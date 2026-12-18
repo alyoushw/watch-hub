@@ -1306,6 +1306,7 @@ private fun Controls(
                     if (hasPrevious) PillButton("⏮ السابقة", small = true, onClick = onPrevious)
                     if (hasNext) PillButton("الحلقة التالية ⏭", small = true, onClick = onNext)
                     Text(if (duration > 0) "-" + formatTime(duration - position) else "--:--", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+                    if (duration > 0) Text("ينتهي ${endsAtLabel(duration - position, speed, System.currentTimeMillis())}", color = Gold, fontSize = 13.sp)
                 }
             }
         }
@@ -1980,6 +1981,14 @@ private fun SourcesPanel(title: String, load: suspend () -> List<ChannelSource>,
             }
         }
     }
+}
+
+/** «ينتهي 11:42 م»: the wall clock when what is left ends at this speed (12-hour, Arabic morning / evening). */
+internal fun endsAtLabel(leftMs: Long, speed: Float, now: Long): String {
+    val c = java.util.Calendar.getInstance().apply { timeInMillis = now + (leftMs.coerceAtLeast(0) / speed.coerceIn(0.25f, 4f)).toLong() }
+    val h = c.get(java.util.Calendar.HOUR).let { if (it == 0) 12 else it }
+    val m = c.get(java.util.Calendar.MINUTE)
+    return "$h:" + (if (m < 10) "0$m" else "$m") + if (c.get(java.util.Calendar.AM_PM) == java.util.Calendar.AM) " ص" else " م"
 }
 
 fun formatTime(ms: Long): String {
