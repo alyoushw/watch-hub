@@ -712,22 +712,48 @@ class YouTubeTvActivity : ComponentActivity() {
             Intent(context, YouTubeTvActivity::class.java).putExtra(EXTRA_URL, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
 
-        /** `(next) => …`: the next / previous video on YouTube's regular and phone pages. */
+        /**
+         * `(next) => …`: the next / previous video on YouTube's regular and phone pages. Tried in turn until the video
+         * changes: YouTube's own button when it shows, the player's own next / previous (works in full screen and when
+         * YouTube hides or moves its buttons), then the first suggested video (next) or going back (previous).
+         */
         internal val StepScript = """
             function(next){
+              function vid(){ var m = /[?&]v=([^&#]+)/.exec(location.href); return m ? m[1] : location.pathname; }
+              var start = vid();
+              function later(f){ setTimeout(function(){ if (vid() === start) f(); }, 2500); }
               function tap(sel){ var b = document.querySelector(sel); if (b && b.getClientRects().length) { b.click(); return true; } return false; }
               var v = document.querySelector('video');
-              if (next) {
-                if (tap('.ytp-next-button:not([aria-disabled="true"])')) return;
-                if (tap('button[aria-label*="Next" i], button[aria-label*="التالي"]')) return;
+              var mp = document.getElementById('movie_player');
+              function suggested(){
                 if (location.pathname.indexOf('/watch') !== 0) return;
-                var a = document.querySelector('ytm-video-with-context-renderer a[href*="/watch"], ytm-compact-video-renderer a[href*="/watch"], ytd-compact-video-renderer a[href*="/watch"], #related a[href*="/watch"]');
-                if (a) a.click();
+                var as = document.querySelectorAll('ytm-video-with-context-renderer a[href*="/watch"], ytm-compact-video-renderer a[href*="/watch"], ' +
+                  'ytd-compact-video-renderer a[href*="/watch"], #related a[href*="/watch"], yt-lockup-view-model a[href*="/watch"]');
+                var pick = null;
+                for (var i = 0; i < as.length; i++) {
+                  if (as[i].href.indexOf('v=' + start) >= 0) continue;
+                  if (as[i].getClientRects().length) { pick = as[i]; break; }
+                  if (!pick) pick = as[i];
+                }
+                if (pick) pick.click();
+              }
+              function api(f, done){
+                if (mp && typeof mp[f] === 'function') { try { mp[f](); } catch (e) {} later(done); } else done();
+              }
+              if (next) {
+                if (tap('.ytp-next-button:not([aria-disabled="true"])') || tap('button[aria-label*="Next" i], button[aria-label*="التالي"]')) {
+                  later(function(){ api('nextVideo', suggested); });
+                  return;
+                }
+                api('nextVideo', suggested);
               } else {
                 if (v && v.currentTime > 5) { v.currentTime = 0; return; }
-                if (tap('.ytp-prev-button:not([aria-disabled="true"])')) return;
-                if (tap('button[aria-label*="Previous" i], button[aria-label*="السابق"]')) return;
-                history.back();
+                if (tap('.ytp-prev-button:not([aria-disabled="true"])') || tap('button[aria-label*="Previous" i], button[aria-label*="السابق"]')) {
+                  later(function(){ history.back(); });
+                  return;
+                }
+                if (/[?&]list=/.test(location.search)) api('previousVideo', function(){ history.back(); });
+                else history.back();
               }
             }
         """.trimIndent()
