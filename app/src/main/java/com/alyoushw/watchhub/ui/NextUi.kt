@@ -678,6 +678,8 @@ private fun NextHome(nav: NavHostController) {
                 onOpenEpisode = { e -> openContinue(continueScope, container, nav, e) },
             )
         }
+        // «مختار لك» (and «خلصت كذا؟ أنصحك الحين بـ…»), as on the old home.
+        item(key = "foryou") { ForYouRow(null) { t, i -> nav.openDetail(t, i) } }
         item(key = "matches") { MatchesStrip(nav) }
         item(key = "tiles") {
             var animeBackdrop by remember { mutableStateOf<String?>(null) }

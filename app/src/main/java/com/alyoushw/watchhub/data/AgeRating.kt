@@ -47,6 +47,8 @@ fun ageLabel(certs: List<Pair<String, String>>): String? {
     val sorted = clean.sortedBy { order.indexOf(it.first).let { i -> if (i < 0) order.size else i } }
     for ((_, c) in sorted) {
         val label = when {
+            // Turkey: «Genel İzleyici Kitlesi» (everyone).
+            c.startsWith("GENEL") -> "عائلي"
             c in setOf("G", "PG", "TV-Y", "TV-Y7", "TV-G", "TV-PG", "U", "UC", "0", "6", "7", "8", "10", "AL", "TP", "E", "C", "C8") -> "عائلي"
             c in setOf("PG-13", "TV-14", "12", "12A", "13", "14", "15", "16", "PG12", "M", "PG-15", "PG15", "PG13", "PG-12", "14A") -> "+13"
             c in setOf("R", "NC-17", "TV-MA", "18", "R18", "R-18", "18+", "R21", "21", "X", "17", "MA15+", "R18+", "NC16") -> "+18"
