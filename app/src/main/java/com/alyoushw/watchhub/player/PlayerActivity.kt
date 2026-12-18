@@ -1056,7 +1056,7 @@ class PlayerActivity : ComponentActivity() {
     private fun seriesKey(e: WatchEntry) = "${e.accountId}:${e.seriesId}"
     /** The same show from any source (IPTV, Animeify…): what was learned on one is used on the others when they have nothing of their own. */
     private fun showKey(e: WatchEntry) = e.tmdbId?.let { "tmdb:$it" }
-    private fun introOf(e: WatchEntry) = marks.intro(seriesKey(e)) ?: showKey(e)?.let(marks::intro)
+    private fun introsOf(e: WatchEntry) = marks.intros(seriesKey(e)).ifEmpty { showKey(e)?.let(marks::intros).orEmpty() }
     private fun creditsOf(e: WatchEntry) = marks.credits(seriesKey(e)) ?: showKey(e)?.let(marks::credits)
 
     /** Twice a second: shows / hides the intro and next-episode buttons, counts down. */
@@ -1080,29 +1080,29 @@ class PlayerActivity : ComponentActivity() {
             val prev = lastPos
             lastPos = pos
 
-            // Intro: where this series' intro was learned, else the first four minutes.
-            val learned = introOf(e)
-            // Skipped by hand in the opening minutes where the learned intro is not: this show's intro moves, so the
-            // button stays offered from now on (and the new place is learned) until a skip lands on the pattern again.
-            if (seeked && introPending == null && learned != null && session.skipIntroLabel == null && prev in 0..420_000 &&
-                pos - prev in 20_000..180_000 && prev !in (learned.first - 3_000)..learned.last) {
+            // Intro: the places this show's intro was learned (it can have several), else the first four minutes.
+            val intros = introsOf(e)
+            // Skipped by hand in the opening minutes where no learned intro is: this show's intro moves, so the button
+            // stays offered (and the new place is added beside the others) until a skip lands on a known place again.
+            if (seeked && introPending == null && intros.isNotEmpty() && session.skipIntroLabel == null && prev in 0..420_000 &&
+                pos - prev in 20_000..180_000 && intros.none { prev in (it.start - 3_000)..it.end }) {
                 marks.setIntroVaries(key, true)
-                marks.setIntro(key, prev, pos)
+                marks.learnIntro(key, prev, pos)
             }
-            val varies = learned != null && marks.introVaries(key)
+            val varies = intros.isNotEmpty() && marks.introVaries(key)
             session.skipIntroLabel = when {
                 introPending != null -> null
-                learned != null && pos in (learned.first - 3_000)..(learned.last - 5_000) -> "تخطي المقدمة"
-                varies && pos in 5_000..360_000 && pos !in learned!!.first..learned.last && dur > 600_000 -> "تخطي المقدمة"
-                learned == null && pos in 5_000..240_000 && dur > 600_000 -> "تخطي المقدمة +٨٥ث"
+                intros.any { it.offersAt(pos) } -> "تخطي المقدمة"
+                varies && pos in 5_000..360_000 && intros.none { pos in it.start..it.end } && dur > 600_000 -> "تخطي المقدمة"
+                intros.isEmpty() && pos in 5_000..240_000 && dur > 600_000 -> "تخطي المقدمة +٨٥ث"
                 else -> null
             }
             // Learning: after a skip, a seek within 30 s corrects where the intro ends; then it is kept.
             introPending?.let { p ->
                 if (seeked && pos > p.start && pos - p.start < 600_000) p.end = pos
                 if (System.currentTimeMillis() - p.at > 30_000) {
-                    marks.setIntro(p.series, p.start, p.end)
-                    p.show?.let { marks.setIntro(it, p.start, p.end) }
+                    marks.learnIntro(p.series, p.start, p.end)
+                    p.show?.let { marks.learnIntro(it, p.start, p.end) }
                     introPending = null
                 }
             }
@@ -1129,17 +1129,18 @@ class PlayerActivity : ComponentActivity() {
     private fun skipIntro() {
         val e = entry ?: return
         val key = seriesKey(e)
-        val learned = introOf(e)
+        val intros = introsOf(e)
         val from = player.currentPosition
-        val inPattern = learned != null && from in (learned.first - 3_000)..learned.last
-        // On the learned pattern again: the intro is steady. Elsewhere (it moved): skip its usual length from here.
-        if (inPattern) marks.setIntroVaries(key, false)
-        val to = if (inPattern) learned!!.last else from + (learned?.let { it.last - it.first }?.coerceIn(20_000, 180_000) ?: 85_000)
+        val hit = intros.firstOrNull { from in (it.start - 3_000)..it.end }
+        // On a known place again: the intro is where it usually is. Elsewhere (it moved): skip its usual length from here.
+        if (hit != null) marks.setIntroVaries(key, false)
+        val usual = intros.firstOrNull()
+        val to = hit?.end ?: (from + (usual?.let { it.end - it.start }?.coerceIn(20_000, 180_000) ?: 85_000))
         player.seekTo(to)
         session.skipIntroLabel = null
         // Watched for 30 s: a seek right after corrects where this series' intro ends.
         // Where it was pressed is where the intro starts (after any opening scene), so the button waits for it next time.
-        introPending = IntroLearn(key, if (inPattern) learned!!.first else from, to, System.currentTimeMillis(), showKey(e))
+        introPending = IntroLearn(key, hit?.start ?: from, to, System.currentTimeMillis(), showKey(e))
     }
 
     // ---------- the same channel in other accounts ----------

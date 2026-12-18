@@ -96,32 +96,41 @@ class SeriesMarks(context: Context) {
     /** Set by the account sync: a learned intro/credits applies on every device. */
     var onChange: ((String) -> Unit)? = null
 
-    fun intro(series: String): LongRange? = prefs.getString("intro:$series", null)?.split(',')
-        ?.mapNotNull { it.toLongOrNull() }?.takeIf { it.size == 2 && it[1] > it[0] }?.let { it[0]..it[1] }
+    /** Every intro place learned for this show (up to 4: a show can have more than one), most seen first. */
+    fun intros(series: String): List<IntroMark> = parseIntros(prefs.getString("intro:$series", null))
 
-    fun setIntro(series: String, start: Long, end: Long) {
-        if (end > start) {
-            prefs.edit().putString("intro:$series", "$start,$end").putLong("introAt:$series", System.currentTimeMillis()).apply()
-            onChange?.invoke(series)
-        }
+    /** Adds what was just learned to the show's places: the same place (within 5 s) counts once more, a new one is kept beside them. */
+    fun learnIntro(series: String, start: Long, end: Long) {
+        if (end <= start) return
+        val all = mergeIntro(intros(series), start, end)
+        prefs.edit().putString("intro:$series", encodeIntros(all)).putLong("introAt:$series", System.currentTimeMillis()).apply()
+        onChange?.invoke(series)
     }
 
     /** The intro moved in an episode (the user skipped it by hand elsewhere): the button stays offered through the opening minutes. */
     fun introVaries(series: String): Boolean = prefs.getBoolean("introVaries:$series", false)
     fun setIntroVaries(series: String, on: Boolean) { prefs.edit().putBoolean("introVaries:$series", on).apply() }
 
-    /** How long before the end the credits start, in ms (learned), or null. */
-    fun credits(series: String): Long? = prefs.getLong("credits:$series", -1).takeIf { it > 0 }
+    /** How long before the end the credits start, in ms: the middle of the last 5 learned (one odd press does not move it), or null. */
+    fun credits(series: String): Long? {
+        val list = creditsList(series)
+        return if (list.isNotEmpty()) middle(list) else prefs.getLong("credits:$series", -1).takeIf { it > 0 }
+    }
+
+    private fun creditsList(series: String): List<Long> =
+        prefs.getString("creditsList:$series", null)?.split(',')?.mapNotNull { it.toLongOrNull() }.orEmpty()
 
     fun setCredits(series: String, remainingMs: Long) {
         if (remainingMs in 10_000..240_000) {
-            prefs.edit().putLong("credits:$series", remainingMs).putLong("creditsAt:$series", System.currentTimeMillis()).apply()
+            val list = (creditsList(series).ifEmpty { listOfNotNull(prefs.getLong("credits:$series", -1).takeIf { it > 0 }) } + remainingMs).takeLast(5)
+            prefs.edit().putString("creditsList:$series", list.joinToString(",")).putLong("credits:$series", middle(list))
+                .putLong("creditsAt:$series", System.currentTimeMillis()).apply()
             onChange?.invoke(series)
         }
     }
 
     // ---- account sync ----
-    fun seriesKeys(): Set<String> = prefs.all.keys.mapNotNull { k ->
+    fun seriesKeys(): Set<String> = prefs.all.keys.filter { !it.startsWith("creditsList:") }.mapNotNull { k ->
         listOf("intro:", "credits:").firstOrNull { k.startsWith(it) }?.let { k.removePrefix(it) }
     }.toSet()
 
@@ -145,6 +154,38 @@ class SeriesMarks(context: Context) {
         return changed
     }
 }
+
+/** One place a show's intro was learned: from [start] to [end] (ms), seen [count] times. */
+data class IntroMark(val start: Long, val end: Long, val count: Int = 1) {
+    /** Where the skip button is offered: from 3 s before it starts to 5 s before it ends. */
+    fun offersAt(pos: Long) = pos in (start - 3_000)..(end - 5_000)
+}
+
+/** «s,e» (older apps) or «s,e,n;s,e,n» → the places, most seen first; anything unreadable is skipped. */
+fun parseIntros(text: String?): List<IntroMark> = text.orEmpty().split(';').mapNotNull { part ->
+    val n = part.split(',').mapNotNull { it.trim().toLongOrNull() }
+    if (n.size < 2 || n[1] <= n[0] || n[0] < 0) null else IntroMark(n[0], n[1], n.getOrNull(2)?.toInt()?.coerceAtLeast(1) ?: 1)
+}.sortedByDescending { it.count }
+
+fun encodeIntros(list: List<IntroMark>): String = list.joinToString(";") { "${it.start},${it.end},${it.count}" }
+
+/**
+ * Adds a learned intro: a place within 5 s of a known one (start and end) is that one seen again (moved to the new
+ * numbers); else a new place. At most 4 kept: a 5th drops the least seen (the older of equals).
+ */
+fun mergeIntro(list: List<IntroMark>, start: Long, end: Long): List<IntroMark> {
+    val same = list.indexOfFirst { kotlin.math.abs(it.start - start) <= 5_000 && kotlin.math.abs(it.end - end) <= 5_000 }
+    val out = list.toMutableList()
+    if (same >= 0) out[same] = IntroMark(start, end, (out[same].count + 1).coerceAtMost(1000))
+    else {
+        if (out.size >= 4) out.removeAt(out.indices.minByOrNull { i -> out[i].count * 10 + i } ?: 0)
+        out.add(IntroMark(start, end, 1))
+    }
+    return out.sortedByDescending { it.count }
+}
+
+/** The middle value (the lower of the two middles for an even count). */
+fun middle(list: List<Long>): Long = list.sorted()[(list.size - 1) / 2]
 
 /**
  * Each account's live channels grouped by [channelKey], built once (off the main thread) and kept,
