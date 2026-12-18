@@ -60,6 +60,10 @@ fun ageLabel(certs: List<Pair<String, String>>): String? {
     return null
 }
 
+/** No certificate anywhere: a family, kids or cartoon work (TMDB genres 10751, 10762, 16) is «عائلي»; anything else stays unknown. */
+fun ageOrFamily(label: String?, genreIds: Collection<Int>): String? =
+    label ?: if (genreIds.any { it == 10751 || it == 10762 || it == 16 }) "عائلي" else null
+
 @Serializable
 private data class AgeEntry(val label: String, val at: Long)
 

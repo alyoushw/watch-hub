@@ -242,7 +242,7 @@ fun PosterCard(item: SearchResult, rank: Int? = null, width: Dp = if (isTv()) 12
                     modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
                 )
             }
-            if (rank == null) AgeBadge(item.type, item.id, Modifier.align(Alignment.BottomStart).padding(4.dp))
+            if (rank == null) AgeBadge(item.type, item.id, Modifier.align(Alignment.BottomStart).padding(4.dp), item.genreIds)
             if (rank != null) {
                 Text(
                     "$rank",
@@ -409,14 +409,14 @@ fun StatusBadge(tvId: Int, modifier: Modifier = Modifier) {
 
 /** «عائلي» / «+13» / «+18» on a poster: asked once per title, then from the saved list. */
 @Composable
-fun AgeBadge(type: MediaType?, id: Int, modifier: Modifier = Modifier) {
+fun AgeBadge(type: MediaType?, id: Int, modifier: Modifier = Modifier, genreIds: List<Int> = emptyList()) {
     if (type == null || type == MediaType.ANIME) return
     val cache = appContainer().ageCache
     var label by remember(type, id) { mutableStateOf(cache.cached(type, id)) }
     LaunchedEffect(type, id) {
         if (label == null) label = cache.label(type, id).orEmpty()
     }
-    val l = label?.takeIf { it.isNotEmpty() } ?: return
+    val l = (if (label == null) null else com.alyoushw.watchhub.data.ageOrFamily(label?.ifEmpty { null }, genreIds)) ?: return
     val color = when (l) { "+18" -> Color(0xFFB3261E); "+13" -> Color(0xFFB26A00); else -> Color(0xFF2E7D32) }
     Text(
         l,

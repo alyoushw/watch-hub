@@ -1,5 +1,6 @@
 package com.alyoushw.watchhub.ui
 
+import com.alyoushw.watchhub.data.ageOrFamily
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -277,7 +278,7 @@ data class DetailInfo(
 
         private fun facts(type: MediaType, d: Details): List<Pair<String, String>> = buildList {
             statusLabel(d.status)?.let { add("الحالة" to it) }
-            d.ageText?.let { add("العمر" to it) }
+            ageOrFamily(d.ageText, d.genres.map { it.id })?.let { add("العمر" to it) }
             (d.releaseDate ?: d.firstAirDate)?.takeIf { it.isNotBlank() }?.let {
                 add((if (type == MediaType.TV) "أول عرض" else "تاريخ الصدور") to it)
             }
