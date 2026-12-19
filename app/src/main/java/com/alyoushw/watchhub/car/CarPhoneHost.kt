@@ -205,8 +205,8 @@ internal fun PhoneAppPage(s: CarUiState, modifier: Modifier) {
             LocalActivityResultRegistryOwner provides owner,
             com.alyoushw.watchhub.ui.LocalCarRailExtras provides remember(s) {
                 listOf(
-                    Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>("يوتيوب", CarIcons.YouTube, { s.select(CarTab.YOUTUBE) }),
                     Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>("الجوال", CarIcons.Phone, { s.select(CarTab.PHONE) }),
+                    Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>("يوتيوب", CarIcons.YouTube, { s.select(CarTab.YOUTUBE) }),
                 )
             },
         ) {

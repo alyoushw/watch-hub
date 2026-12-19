@@ -232,7 +232,11 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
             if (rail) {
                 // TV / car: the tabs in a side rail, plus search, always one press away.
                 NavigationRail(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    tabsList.map { Triple(it.route, it.label, it.icon) }.forEach { (route, label, icon) ->
+                    // On the car screen its extra entries (the phone's mirror, YouTube) come just before «المزيد», which stays last.
+                    val extras = LocalCarRailExtras.current
+                    val railTabs = if (extras.isEmpty()) tabsList else tabsList.filter { it != NextTab.MORE }
+                    val moreLast = extras.isNotEmpty() && NextTab.MORE in tabsList
+                    railTabs.map { Triple(it.route, it.label, it.icon) }.forEach { (route, label, icon) ->
                         NavigationRailItem(
                             modifier = Modifier.focusFrame(),
                             selected = current == route,
@@ -252,6 +256,14 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                             colors = NavigationRailItemDefaults.colors(selectedIconColor = Gold, selectedTextColor = Gold, indicatorColor = Gold.copy(alpha = 0.18f)),
                         )
                     }
+                    if (moreLast) NavigationRailItem(
+                        modifier = Modifier.focusFrame(),
+                        selected = current == NextTab.MORE.route,
+                        onClick = { nav.goTab(NextTab.MORE.route) },
+                        icon = { Icon(NextTab.MORE.icon, contentDescription = null) },
+                        label = { Text(NextTab.MORE.label, maxLines = 1) },
+                        colors = NavigationRailItemDefaults.colors(selectedIconColor = Gold, selectedTextColor = Gold, indicatorColor = Gold.copy(alpha = 0.18f)),
+                    )
                 }
             }
             val pinHash by container.cloud.pinHash.collectAsStateWithLifecycle()
