@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -222,18 +223,34 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
     val preferred = MatchPrefs.get(context, m.leagueSlug)
     val ordered = remember(groups, preferred) { groups.sortedByDescending { it.key == preferred } }
 
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("${m.home} - ${m.away}") },
-        text = {
-            Column(Modifier.steeringKeys(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (m.broadcasts.isNotEmpty()) Text("الناقلة حسب المصدر: ${m.broadcasts.joinToString("، ")}", fontSize = 12.sp)
+    // Almost the whole screen (a TV showed it as a small box): one short header line, and the rest for the qualities and servers.
+    var showSearch by remember { mutableStateOf(false) }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onClose, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        androidx.compose.material3.Surface(
+            shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 1100.dp),
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp).steeringKeys(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${m.home} - ${m.away}", fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
+                    Text(
+                        if (m.broadcasts.isNotEmpty()) "الناقلة: ${m.broadcasts.joinToString("، ")}" else "",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, modifier = Modifier.weight(1f),
+                    )
+                    if (exact != null && !showSearch) TextButton(modifier = Modifier.focusFrame(), onClick = { showSearch = true }) {
+                        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("بحث", modifier = Modifier.padding(start = 4.dp))
+                    }
+                    TextButton(modifier = Modifier.focusFrame(), onClick = onClose) {
+                        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("إغلاق", modifier = Modifier.padding(start = 4.dp))
+                    }
+                }
                 if (carriers.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     carriers.forEach { c -> FilterChip(modifier = Modifier.focusFrame(), selected = exact == c, onClick = { exact = c; query = "" }, label = { Text(c) }) }
                 }
                 // With the carrying channel chosen, the search box and league chips stay folded away so the qualities get the room
-                // (a car screen is very short); «بحث آخر» opens them.
-                var showSearch by remember { mutableStateOf(false) }
+                // (a car screen is very short); «بحث» opens them.
                 if (exact == null || showSearch) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         // The channels that carry this competition here (Thmanyah: the Saudi league; beIN: the European leagues), then your own search.
@@ -241,15 +258,13 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
                     }
                     OutlinedTextField(value = query, onValueChange = { exact = null; query = it }, label = { Text("بحث آخر عن قناة (اختياري)") },
                         modifier = Modifier.fillMaxWidth().tvTextField(), keyboardOptions = tvKeyboard(), singleLine = true)
-                } else {
-                    TextButton(modifier = Modifier.focusFrame(), onClick = { showSearch = true }) { Text("🔍 بحث آخر") }
                 }
                 val searchList: @Composable () -> Unit = {
                 when {
                     accounts.isEmpty() -> Text("أضف حساب IPTV من الإعدادات أول.")
                     all == null && ordered.isEmpty() -> Text("نجمع قنواتك…")
                     ordered.isEmpty() -> Text(if (exact != null) "ما لقينا ${exact} في حساباتك. جرّب بحثاً آخر أو اختر قناة ثانية." else "ما لقينا قناة بهذا الاسم في حساباتك.")
-                    else -> LazyColumn(Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.45f).coerceIn(150f, 380f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    else -> LazyColumn(Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp - 190f).coerceIn(150f, 560f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(ordered, key = { it.key }) { g ->
                             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
                                 Text(
@@ -284,8 +299,6 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
                 // The carrying channel opens like the live folders (quality ▸ server); the plain search is the fallback.
                 if (ex != null && accounts.isNotEmpty()) CarrierFolder(ex, onPlayed = onClose, fallback = searchList) else searchList()
             }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = onClose) { Text("إغلاق") } },
-    )
+        }
+    }
 }

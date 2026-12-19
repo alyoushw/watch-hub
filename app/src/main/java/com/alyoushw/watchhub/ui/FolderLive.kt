@@ -154,8 +154,10 @@ private fun qualityLabel(name: String): String {
     return tags.sortedBy { QUALITY_ORDER.indexOf(it).let { i -> if (i < 0) 99 else i } }.joinToString(" ") { it.uppercase() }
 }
 
+private const val REAL_4K = "4K حقيقي"
+
 private fun qualityRank(label: String): Int =
-    QUALITY_ORDER.indexOf(label.lowercase().substringBefore(' ')).let { if (it < 0) 90 else it }
+    if (label == REAL_4K) -2 else if (label == "HDR") -1 else QUALITY_ORDER.indexOf(label.lowercase().substringBefore(' ')).let { if (it < 0) 90 else it }
 
 private val BRAND_DECORATORS = setOf("ar", "en", "eng", "عربي", "عربيه", "vip", "hd", "fhd", "uhd", "sd", "4k", "8k", "hevc", "raw", "h265", "hdr", "tv", "plus", "backup", "new")
 
@@ -269,7 +271,7 @@ private val folderJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = t
 @kotlinx.serialization.Serializable
 private class FolderDisk(val key: String, val at: Long, val sections: List<Section>)
 
-private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v5|$it" }
+private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v6|$it" }
 
 /** The lookup map is derived from the tree, so only the tree itself is stored on disk. */
 private fun rebuildAll(sections: List<Section>): Map<String, ChannelNode> {
@@ -495,16 +497,13 @@ private fun buildFolderTree(loaded: List<Triple<XtreamAccount, Map<String, Strin
                 val combined = "$catName $name"
                 val section = sectionOf(combined)
                 val bLabel = brandOf(catName, name)
-                // Sports: every HDR feed in one «HDR» folder; «4K» with no number (or 3840/2160p, event only) is the real 4K.
+                // Sports: HDR feeds and the real 4K («4K» with no number, 3840/2160p, event only) are two qualities listed inside
+                // every numbered channel of that name (they carry no number of their own).
                 val special = if (section == "رياضة") specialQuality(name)?.takeUnless { it == "4k-real" && bLabel == "ألوان" } else null // ألوان has no real 4K
                 val num = if (special != null) null else numberOf(name)
-                val qLabel = when (special) { "hdr" -> "HDR"; "4k-real" -> "4K"; else -> qualityLabel(name) }
-                val chTitle = when (special) {
-                    "hdr" -> "$bLabel HDR"
-                    "4k-real" -> "$bLabel 4K الأصلي"
-                    else -> if (num != null) "$bLabel $num" else cleanTitle(name)
-                }
-                val chKey = special ?: num?.toString() ?: ("n:" + normKey(chTitle).filter { it.isLetterOrDigit() })
+                val qLabel = when (special) { "hdr" -> "HDR"; "4k-real" -> REAL_4K; else -> qualityLabel(name) }
+                val chTitle = if (special != null) "$bLabel HDR" else if (num != null) "$bLabel $num" else cleanTitle(name)
+                val chKey = (if (special != null) "special" else null) ?: num?.toString() ?: ("n:" + normKey(chTitle).filter { it.isLetterOrDigit() })
                 val s = sectionMap.getOrPut(section) { SAcc(section) }
                 val b = s.brands.getOrPut(bLabel) { BAcc(bLabel) }
                 val c = b.channels.getOrPut(chKey) { CAcc(chTitle, num) }
@@ -519,12 +518,17 @@ private fun buildFolderTree(loaded: List<Triple<XtreamAccount, Map<String, Strin
                 val brands = s.brands.entries
                     .sortedWith(compareBy({ brandPriority(it.key) }, { it.value.label }))
                     .map { (_, b) ->
+                        val extra = b.channels["special"]
+                        val numbered = b.channels.values.any { it.num != null }
                         val channels = b.channels.entries
-                            .sortedWith(compareBy({ when (it.key) { "4k-real" -> -2; "hdr" -> -1; else -> it.value.num ?: Int.MAX_VALUE } }, { natKey(it.value.title) }))
-                            .map { (_, c) ->
-                                val qualities = c.qualities.entries.sortedBy { qualityRank(it.value.label) }
-                                    .map { (_, q) -> Quality(q.label, q.hits.sortedBy { natKey(it.channel.name) }) }
-                                val node = ChannelNode("${s.label}\u0001${b.label}\u0001${c.title}", c.title, c.num, qualities)
+                            .filter { !(it.key == "special" && numbered) } // shown inside each number instead
+                            .sortedWith(compareBy({ if (it.key == "special") -1 else it.value.num ?: Int.MAX_VALUE }, { natKey(it.value.title) }))
+                            .map { (k, c) ->
+                                val own = c.qualities.values.toList() + (if (extra != null && c.num != null) extra.qualities.values.toList() else emptyList())
+                                val qualities = own.sortedBy { qualityRank(it.label) }
+                                    .map { q -> Quality(q.label, q.hits.sortedBy { natKey(it.channel.name) }) }
+                                val title = if (k == "special" && REAL_4K in c.qualities) "${b.label} $REAL_4K و HDR" else c.title
+                                val node = ChannelNode("${s.label}\u0001${b.label}\u0001$title", title, c.num, qualities)
                                 all[node.key] = node
                                 node
                             }
@@ -803,11 +807,8 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         val num = numberOf(stripFeedPrefix(deSuper(carrier)))
         val brand = canonicalBrand(carrier)
         val family = if (brand in BEIN_FAMILY) listOf(brand) + BEIN_FAMILY.filter { it != brand } else listOf(brand)
-        fun pickOne(tree: Map<String, ChannelNode>?, b: String, title: String? = null): ChannelNode? {
-            val same = tree?.values?.filter {
-                val parts = it.key.split('\u0001')
-                parts.getOrNull(1) == b && (if (title != null) parts.getOrNull(2) == title else it.number == num)
-            }.orEmpty()
+        fun pickOne(tree: Map<String, ChannelNode>?, b: String): ChannelNode? {
+            val same = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == b }.orEmpty()
             if (same.size <= 1) return same.firstOrNull()
             // The same channel filed in two sections on different servers (with «sport» on one, without on another): one folder.
             val main = same.firstOrNull { it.key.startsWith("رياضة\u0001") } ?: same.first()
@@ -816,12 +817,7 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
                 .sortedBy { qualityRank(it.label) }
             return main.copy(qualities = merged)
         }
-        // Then the real 4K and the HDR folder of each of those names.
-        fun pick(tree: Map<String, ChannelNode>?): List<ChannelNode> =
-            if (num == null) listOfNotNull(pickOne(tree, brand))
-            else family.mapNotNull { pickOne(tree, it) } +
-                family.mapNotNull { pickOne(tree, it, "$it 4K الأصلي") } +
-                family.mapNotNull { pickOne(tree, it, "$it HDR") }
+        fun pick(tree: Map<String, ChannelNode>?): List<ChannelNode> = if (num == null) listOfNotNull(pickOne(tree, brand)) else family.mapNotNull { pickOne(tree, it) }
         // After the app was closed: the small saved sports part opens at once (the whole tree took ~6 s on a TV).
         val quick = folderCache?.takeIf { it.key == key }?.all ?: withContext(Dispatchers.IO) { loadSportsDisk(container.liveFolderCache, key) }
         nodes = pick(quick)
@@ -855,7 +851,6 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         n == null -> fallback()
         else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (nodes.size > 1) {
-                Text("نفس القناة في مجلداتك", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val first = remember { FocusRequester() }
                 LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -875,9 +870,10 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
                     }
                 }
             }
-            Text(n.title + (picked?.let { "  ‹  ${it.label}" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            // The chosen chip already names the channel; only a single one (no chips) needs its title.
+            if (nodes.size <= 1 || picked != null) Text(n.title + (picked?.let { "  ·  ${it.label}" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 14.sp)
             val q = picked
-            LazyColumn(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.45f).coerceIn(150f, 360f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp - 190f).coerceIn(150f, 560f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (q == null) {
                     items(n.qualities) { ql -> QualityRow(ql, colorOf, accent) { if (ql.hits.size <= 1) play(ql.hits.first(), ql.hits) else picked = ql } }
                 } else {
