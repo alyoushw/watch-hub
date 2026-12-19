@@ -148,6 +148,8 @@ fun SettingsScreen(onOpenXtream: () -> Unit = {}, onOpenHistory: () -> Unit = {}
                     HorizontalDivider()
                     LiveLookSection()
                     HorizontalDivider()
+                    HiddenChannelsSection()
+                    HorizontalDivider()
                     NightDownloadsSection()
                 }
                 SettingsPage.TV_ROW -> TvRowSection()

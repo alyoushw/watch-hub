@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.rememberScrollState
@@ -208,6 +210,7 @@ private fun cleanBrand(text: String): String {
 
 /** "hdr" for any HDR feed, "4k-real" for 4K/UHD with no channel number or with 3840/2160p or «event only»; else null. */
 internal fun specialQuality(name: String): String? {
+    if (FlNba.containsMatchIn(name)) return null // «beIN NBA 4K» is its own channel, not the match feed
     val tags = qualityTags(name)
     if ("hdr" in tags) return "hdr"
     val n = name.lowercase()
@@ -216,6 +219,7 @@ internal fun specialQuality(name: String): String? {
     return null
 }
 
+private val FlNba = Regex("(?i)(?<![a-z])nba(?![a-z])")
 private val FlRealRes = Regex("(?<!\\d)(3840|2160)(?!\\d)")
 
 private fun numberOf(name: String): Int? =
@@ -580,6 +584,7 @@ fun FolderLiveScreen() {
     if (vm.error != null && vm.sections.isEmpty()) { MessageBox(vm.error.orEmpty(), actionLabel = "حاول مرة ثانية", onAction = vm::load); return }
 
     val accent = MaterialTheme.colorScheme.primary
+    val hiddenKeys = rememberHiddenKeys()
     fun push(l: Level) { stack = stack + l }
     fun fav(k: String) = container.settings.toggleFolderFavorite(k)
 
@@ -663,12 +668,15 @@ fun FolderLiveScreen() {
                     val ck = channelFav(ch)
                     ChannelRow(ch, colorOf, favorite = ck in favorites, onClick = { go(Level.ChannelLevel(ch)) }, onLong = { fav(ck) })
                 }
-                is Level.ChannelLevel -> items(level.channel.qualities) { q ->
+                is Level.ChannelLevel -> items(level.channel.without(hiddenKeys).qualities) { q ->
                     val qk = qualityFav(level.channel, q)
                     QualityRow(q, colorOf, accent, favorite = qk in favorites, onLong = { fav(qk) }) { openQuality(level.channel, q, go) }
                 }
-                is Level.QualityLevel -> items(level.quality.hits) { hit ->
-                    ServerRow(hit, colorOf[hit.account.id] ?: accent, accent) { play(hit, level.quality.hits) }
+                is Level.QualityLevel -> {
+                    val shown = level.quality.without(hiddenKeys)
+                    items(shown.hits) { hit ->
+                        ServerRow(hit, colorOf[hit.account.id] ?: accent, accent, onHide = { hideServer(context, container.settings, hit) }) { play(hit, shown.hits) }
+                    }
                 }
             }
         }
@@ -770,16 +778,63 @@ private fun QualityRow(q: Quality, colorOf: Map<String, Color>, accent: Color, f
     }
 }
 
+/** A hidden server: «accountId\u0001channelId»; the saved entry adds «\u0001server · name» for the settings list. */
+private fun hideKey(h: LiveHit) = "${h.account.id}\u0001${h.channel.id}"
+private fun Quality.without(hidden: Set<String>) = if (hidden.isEmpty()) this else copy(hits = hits.filter { hideKey(it) !in hidden })
+private fun ChannelNode.without(hidden: Set<String>) =
+    if (hidden.isEmpty()) this else copy(qualities = qualities.map { it.without(hidden) }.filter { it.hits.isNotEmpty() })
+
 @Composable
-private fun ServerRow(hit: LiveHit, color: Color, accent: Color, onClick: () -> Unit) {
-    RowCard(onClick) {
-        Box(Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.18f)).padding(horizontal = 10.dp, vertical = 3.dp)) {
-            Text(hit.account.label, color = color, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+private fun rememberHiddenKeys(): Set<String> {
+    val hidden by appContainer().settings.hiddenChannels.collectAsStateWithLifecycle()
+    return remember(hidden) { hidden.map { it.substringBeforeLast('\u0001') }.toSet() }
+}
+
+private fun hideServer(context: android.content.Context, settings: com.alyoushw.watchhub.data.SettingsStore, hit: LiveHit) {
+    val entry = hideKey(hit) + "\u0001" + hit.account.label + " · " + deSuper(hit.channel.name).replace('\u0001', ' ')
+    settings.setHiddenChannels(settings.hiddenChannels.value + entry)
+    android.widget.Toast.makeText(context, "انشال · ترجعه من الإعدادات ← حسابات IPTV", android.widget.Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+private fun ServerRow(hit: LiveHit, color: Color, accent: Color, onHide: (() -> Unit)? = null, onClick: () -> Unit) {
+    // The hide button sits beside the row, not inside it, so the TV remote reaches both.
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.weight(1f)) {
+            RowCard(onClick) {
+                Box(Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.18f)).padding(horizontal = 10.dp, vertical = 3.dp)) {
+                    Text(hit.account.label, color = color, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(deSuper(hit.channel.name), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text("▶", color = accent)
+            }
         }
-        Column(Modifier.weight(1f)) {
-            Text(deSuper(hit.channel.name), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (onHide != null) Box(
+            Modifier.size(38.dp).focusFrame(CircleShape).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)).clickable(onClick = onHide),
+            contentAlignment = Alignment.Center,
+        ) {
+            androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.Delete, contentDescription = "إخفاء هذا السيرفر", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
         }
-        Text("▶", color = accent)
+    }
+}
+
+/** Settings ▸ IPTV: the servers hidden from the lists, each can be brought back. */
+@Composable
+internal fun HiddenChannelsSection() {
+    val settings = appContainer().settings
+    val hidden by settings.hiddenChannels.collectAsStateWithLifecycle()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("القنوات المخفية (${hidden.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        if (hidden.isEmpty()) Text("ما فيه شي مخفي. زر السلة جنب أي سيرفر في المباشر يخفيه من كل أجهزتك.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        hidden.sorted().forEach { e ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(e.substringAfterLast('\u0001'), Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                androidx.compose.material3.OutlinedButton(modifier = Modifier.focusFrame(), onClick = { settings.setHiddenChannels(settings.hiddenChannels.value - e) }) { Text("رجّعها") }
+            }
+        }
+        if (hidden.size > 1) androidx.compose.material3.OutlinedButton(modifier = Modifier.focusFrame(), onClick = { settings.setHiddenChannels(emptySet()) }) { Text("رجّع الكل") }
     }
 }
 
@@ -845,7 +900,8 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         PlayerActivity.start(context, items, siblings.indexOf(hit).coerceAtLeast(0))
     }
 
-    val n = node
+    val hiddenKeys = rememberHiddenKeys()
+    val n = node?.without(hiddenKeys)
     when {
         !loaded -> Text("نجمع قنواتك…")
         n == null -> fallback()
@@ -871,14 +927,14 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
                 }
             }
             // The chosen chip already names the channel; only a single one (no chips) needs its title.
-            if (nodes.size <= 1 || picked != null) Text(n.title + (picked?.let { "  ·  ${it.label}" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            val q = picked
+            if (nodes.size <= 1 || picked != null) Text("\u2068${n.title}\u2069" + (picked?.let { "  ·  \u2068${it.label}\u2069" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            val q = picked?.without(hiddenKeys)
             LazyColumn(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp - 190f).coerceIn(150f, 560f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (q == null) {
                     items(n.qualities) { ql -> QualityRow(ql, colorOf, accent) { if (ql.hits.size <= 1) play(ql.hits.first(), ql.hits) else picked = ql } }
                 } else {
                     item { TextButton(onClick = { picked = null }, modifier = Modifier.focusFrame()) { Text("‹ الجودات", color = accent) } }
-                    items(q.hits) { hit -> ServerRow(hit, colorOf[hit.account.id] ?: accent, accent) { play(hit, q.hits) } }
+                    items(q.hits) { hit -> ServerRow(hit, colorOf[hit.account.id] ?: accent, accent, onHide = { hideServer(context, container.settings, hit) }) { play(hit, q.hits) } }
                 }
             }
         }

@@ -507,6 +507,25 @@ class SettingsStore(context: Context) {
         _matchLeagues.value = leagues; _matchTeams.value = teams
     }
 
+    /**
+     * Servers hidden from the channel lists, as «accountId\u0001channelId\u0001shown name». The account sync carries them
+     * to every device, so a wrong feed hidden once never comes back.
+     */
+    private val _hiddenChannels = MutableStateFlow(prefs.getString("hidden_channels", "").orEmpty().split('\n').filter { it.isNotBlank() }.toSet())
+    val hiddenChannels: StateFlow<Set<String>> = _hiddenChannels.asStateFlow()
+    val hiddenChannelsAt: Long get() = prefs.getLong("hidden_channels_at", 0)
+    var onHiddenChannelsChanged: (() -> Unit)? = null
+    fun setHiddenChannels(v: Set<String>) {
+        prefs.edit().putString("hidden_channels", v.joinToString("\n")).putLong("hidden_channels_at", System.currentTimeMillis()).apply()
+        _hiddenChannels.value = v
+        onHiddenChannelsChanged?.invoke()
+    }
+    fun setHiddenChannelsFromCloud(v: Set<String>, at: Long) {
+        if (at <= hiddenChannelsAt) return
+        prefs.edit().putString("hidden_channels", v.joinToString("\n")).putLong("hidden_channels_at", at).apply()
+        _hiddenChannels.value = v
+    }
+
     private val _sourceCatalogue = MutableStateFlow(prefs.getString("source_catalogue", "").orEmpty())
     val sourceCatalogue: StateFlow<String> = _sourceCatalogue.asStateFlow()
     fun setSourceCatalogue(value: String) {

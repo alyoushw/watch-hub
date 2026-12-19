@@ -145,6 +145,7 @@ class CloudSync(
         settings.onXtreamAccountsChanged = { list, at -> pushXtream(list, at) }
         settings.onKoraChanged = { pushKora() }
         settings.onMatchPrefsChanged = { pushMatchPrefs() }
+        settings.onHiddenChannelsChanged = { pushHiddenChannels() }
         config?.let { connect(it) }
         startReloginWatch()
         // Refresh the settings in the background (they rarely change; the cached copy works offline).
@@ -908,6 +909,8 @@ class CloudSync(
                 mergeXtream(base.collection("meta").document("xtream").get().await())
                 mergeKora(base.collection("meta").document("kora").get().await())
                 mergeMatchPrefs(base.collection("meta").document("matches").get().await())
+                runCatching { mergeHiddenChannels(base.collection("meta").document("hiddenChannels").get().await()) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; Log.w(TAG, "hidden channels sync failed", it) }
                 applyMarks(base.collection("meta").document("seriesMarks").get().await())
                 marks?.seriesKeys()?.takeIf { it.isNotEmpty() }?.let(::pushMarks)
                 history.mergeHidden(hiddenOf(base.collection("meta").document("continueHidden").get().await()))
@@ -1030,6 +1033,10 @@ class CloudSync(
             listeners += base.collection("meta").document("matches").addSnapshotListener { snap, e ->
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
                 applyMatchPrefs(snap)
+            }
+            listeners += base.collection("meta").document("hiddenChannels").addSnapshotListener { snap, e ->
+                if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
+                applyHiddenChannels(snap)
             }
             listeners += base.collection("meta").document("seriesMarks").addSnapshotListener { snap, e ->
                 if (e != null || snap == null || snap.metadata.hasPendingWrites()) return@addSnapshotListener
@@ -1254,6 +1261,23 @@ class CloudSync(
         applyMatchPrefs(doc)
         val newer = settings.matchPrefsUpdatedAt > (doc.getLong("at") ?: 0)
         if (newer) pushMatchPrefs()
+    }
+
+    private fun applyHiddenChannels(doc: DocumentSnapshot) {
+        if (!doc.exists()) return
+        val at = doc.getLong("at") ?: return
+        settings.setHiddenChannelsFromCloud(doc.getString("list").orEmpty().split('\n').filter { it.isNotBlank() }.toSet(), at)
+    }
+
+    private fun mergeHiddenChannels(doc: DocumentSnapshot) {
+        applyHiddenChannels(doc)
+        if (settings.hiddenChannelsAt > (doc.getLong("at") ?: 0)) pushHiddenChannels()
+    }
+
+    private fun pushHiddenChannels() {
+        val ref = userDoc()?.collection("meta")?.document("hiddenChannels") ?: return
+        val data = mapOf("list" to settings.hiddenChannels.value.joinToString("\n"), "at" to settings.hiddenChannelsAt)
+        scope.launch { runCatching { ref.set(data).await() }.onFailure { Log.w(TAG, "hidden channels sync failed", it) } }
     }
 
     private fun pushMatchPrefs() {
