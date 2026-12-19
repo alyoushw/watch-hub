@@ -111,7 +111,7 @@ private val SMALL_CAPS: Map<Char, Char> = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴ�
 
 /** Fancy letters → plain: superscripts (ᴿᴬᵂ → RAW), small capitals, and bold/full-width forms (𝐒𝐎𝐋𝐎, ＳＯＬＯ) via NFKC. */
 internal fun deSuper(s: String): String {
-    var t = if (s.none { it in SUPER || it in SMALL_CAPS }) s else buildString { for (c in s) append(SUPER[c] ?: SMALL_CAPS[c] ?: c) }
+    var t = if (s.none { it in SUPER || it in SMALL_CAPS || it == '\u26BD' }) s else buildString { for (c in s) append(SUPER[c] ?: SMALL_CAPS[c] ?: if (c == '\u26BD') 'O' else c) }
     if (t.any { it.code >= 0xFF00 || Character.isSurrogate(it) }) t = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFKC)
     return t
 }
@@ -204,6 +204,18 @@ private fun cleanBrand(text: String): String {
     return kept.joinToString(" ").trim().ifBlank { text.trim() }
 }
 
+/** "hdr" for any HDR feed, "4k-real" for 4K/UHD with no channel number or with 3840/2160p or «event only»; else null. */
+internal fun specialQuality(name: String): String? {
+    val tags = qualityTags(name)
+    if ("hdr" in tags) return "hdr"
+    val n = name.lowercase()
+    if (FlRealRes.containsMatchIn(n) || ("4k" in tags && "event only" in n)) return "4k-real"
+    if ("4k" in tags && numberOf(name) == null) return "4k-real"
+    return null
+}
+
+private val FlRealRes = Regex("(?<!\\d)(3840|2160)(?!\\d)")
+
 private fun numberOf(name: String): Int? =
     numberIn(name) ?: numberIn(name.replace(FlQualNum, " ").replace(FlGlued, " ")) // «TOD1», «SOLO2»
 
@@ -257,7 +269,7 @@ private val folderJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = t
 @kotlinx.serialization.Serializable
 private class FolderDisk(val key: String, val at: Long, val sections: List<Section>)
 
-private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v3|$it" }
+private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v4|$it" }
 
 /** The lookup map is derived from the tree, so only the tree itself is stored on disk. */
 private fun rebuildAll(sections: List<Section>): Map<String, ChannelNode> {
@@ -483,10 +495,16 @@ private fun buildFolderTree(loaded: List<Triple<XtreamAccount, Map<String, Strin
                 val combined = "$catName $name"
                 val section = sectionOf(combined)
                 val bLabel = brandOf(catName, name)
-                val num = numberOf(name)
-                val qLabel = qualityLabel(name)
-                val chTitle = if (num != null) "$bLabel $num" else cleanTitle(name)
-                val chKey = num?.toString() ?: ("n:" + normKey(chTitle).filter { it.isLetterOrDigit() })
+                // Sports: every HDR feed in one «HDR» folder; «4K» with no number (or 3840/2160p, event only) is the real 4K.
+                val special = if (section == "رياضة") specialQuality(name) else null
+                val num = if (special != null) null else numberOf(name)
+                val qLabel = when (special) { "hdr" -> "HDR"; "4k-real" -> "4K"; else -> qualityLabel(name) }
+                val chTitle = when (special) {
+                    "hdr" -> "$bLabel HDR"
+                    "4k-real" -> "$bLabel 4K الأصلي"
+                    else -> if (num != null) "$bLabel $num" else cleanTitle(name)
+                }
+                val chKey = special ?: num?.toString() ?: ("n:" + normKey(chTitle).filter { it.isLetterOrDigit() })
                 val s = sectionMap.getOrPut(section) { SAcc(section) }
                 val b = s.brands.getOrPut(bLabel) { BAcc(bLabel) }
                 val c = b.channels.getOrPut(chKey) { CAcc(chTitle, num) }
@@ -502,7 +520,7 @@ private fun buildFolderTree(loaded: List<Triple<XtreamAccount, Map<String, Strin
                     .sortedWith(compareBy({ brandPriority(it.key) }, { it.value.label }))
                     .map { (_, b) ->
                         val channels = b.channels.entries
-                            .sortedWith(compareBy({ it.value.num ?: Int.MAX_VALUE }, { natKey(it.value.title) }))
+                            .sortedWith(compareBy({ when (it.key) { "4k-real" -> -2; "hdr" -> -1; else -> it.value.num ?: Int.MAX_VALUE } }, { natKey(it.value.title) }))
                             .map { (_, c) ->
                                 val qualities = c.qualities.entries.sortedBy { qualityRank(it.value.label) }
                                     .map { (_, q) -> Quality(q.label, q.hits.sortedBy { natKey(it.channel.name) }) }
@@ -785,8 +803,11 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         val num = numberOf(stripFeedPrefix(deSuper(carrier)))
         val brand = canonicalBrand(carrier)
         val family = if (brand in BEIN_FAMILY) listOf(brand) + BEIN_FAMILY.filter { it != brand } else listOf(brand)
-        fun pickOne(tree: Map<String, ChannelNode>?, b: String): ChannelNode? {
-            val same = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == b }.orEmpty()
+        fun pickOne(tree: Map<String, ChannelNode>?, b: String, title: String? = null): ChannelNode? {
+            val same = tree?.values?.filter {
+                val parts = it.key.split('\u0001')
+                parts.getOrNull(1) == b && (if (title != null) parts.getOrNull(2) == title else it.number == num)
+            }.orEmpty()
             if (same.size <= 1) return same.firstOrNull()
             // The same channel filed in two sections on different servers (with «sport» on one, without on another): one folder.
             val main = same.firstOrNull { it.key.startsWith("رياضة\u0001") } ?: same.first()
@@ -795,7 +816,12 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
                 .sortedBy { qualityRank(it.label) }
             return main.copy(qualities = merged)
         }
-        fun pick(tree: Map<String, ChannelNode>?): List<ChannelNode> = if (num == null) listOfNotNull(pickOne(tree, brand)) else family.mapNotNull { pickOne(tree, it) }
+        // Then the real 4K and the HDR folder of each of those names.
+        fun pick(tree: Map<String, ChannelNode>?): List<ChannelNode> =
+            if (num == null) listOfNotNull(pickOne(tree, brand))
+            else family.mapNotNull { pickOne(tree, it) } +
+                family.mapNotNull { pickOne(tree, it, "$it 4K الأصلي") } +
+                family.mapNotNull { pickOne(tree, it, "$it HDR") }
         // After the app was closed: the small saved sports part opens at once (the whole tree took ~6 s on a TV).
         val quick = folderCache?.takeIf { it.key == key }?.all ?: withContext(Dispatchers.IO) { loadSportsDisk(container.liveFolderCache, key) }
         nodes = pick(quick)
