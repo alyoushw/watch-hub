@@ -742,7 +742,7 @@ function skel(s: string): string {
   return s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\b(al|el|fc|sc|cf|club|saudi|jeddah|riyadh)\b/g, " ")
     .replace(/[^a-z]/g, "").replace(/[aeiouyw]/g, "");
 }
-function sameEn(a: string, b: string): boolean {
+function afSameTeam(a: string, b: string): boolean {
   const x = skel(a), y = skel(b);
   if (x.length < 2 || y.length < 2) return false;
   return x === y || (Math.min(x.length, y.length) >= 4 && (x.includes(y) || y.includes(x)));
@@ -803,7 +803,7 @@ async function extraMatch(url: URL): Promise<Response> {
     if (!known || (known.id === null && Date.now() - known.at > 30 * 60_000)) {
       const list = await afJson("fixtures", { date, timezone: "UTC" });
       const near = (list?.response ?? []).filter((f: any) => Math.abs(Date.parse(f.fixture?.date) - kickoff) <= 20 * 60_000)
-        .filter((f: any) => sameEn(f.teams?.home?.name ?? "", team) || sameEn(f.teams?.away?.name ?? "", team));
+        .filter((f: any) => afSameTeam(f.teams?.home?.name ?? "", team) || afSameTeam(f.teams?.away?.name ?? "", team));
       known = { id: near.length === 1 ? near[0].fixture.id : null, at: Date.now() };
       if (list) afIdOf.set(id, known);
     }
