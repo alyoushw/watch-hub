@@ -3,6 +3,11 @@ package com.alyoushw.watchhub.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -157,6 +162,7 @@ private fun canonicalBrand(categoryAndName: String): String {
         has("شاهد", "shahid") && has("sport", "سبورت", "رياض") -> "شاهد سبورت"
         has("ثماني", "ثمانيه", "thmany", "thamany", "thamanya") -> "الثمانية"
         has("سولو", "solo") -> "سولو"
+        FlTod.containsMatchIn(n) -> "TOD"
         has("ssc") -> "SSC"
         has("alkass", "الكاس", "kass") -> "الكأس"
         has("relax") -> "Relax"
@@ -198,6 +204,7 @@ private fun brandPriority(label: String): Int = when (label) {
     "ألوان" -> 20
     "شاهد سبورت" -> 22
     "سولو" -> 30
+    "TOD" -> 32
     "SSC" -> 40
     "الكأس" -> 50
     "beIN", "beIN News" -> 900
@@ -740,27 +747,32 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
     val accounts = remember(saved) { saved.filter { it.isComplete } }
     val colorOf = remember(accounts) { accounts.mapIndexed { i, a -> a.id to SERVER_COLORS[i % SERVER_COLORS.size] }.toMap() }
     var loaded by remember(carrier, accounts) { mutableStateOf(false) }
-    var node by remember(carrier, accounts) { mutableStateOf<ChannelNode?>(null) }
+    // The carrying channel and the same channel under the other names that show beIN (ألوان, TOD, سولو), same number.
+    var nodes by remember(carrier, accounts) { mutableStateOf<List<ChannelNode>>(emptyList()) }
+    var chosen by remember(carrier, accounts) { mutableStateOf(0) }
+    val node = nodes.getOrNull(chosen)
     var picked by remember(carrier, accounts) { mutableStateOf<Quality?>(null) }
 
     LaunchedEffect(carrier, accounts) {
         val key = accountsKey(accounts)
         val num = numberOf(stripFeedPrefix(deSuper(carrier)))
         val brand = canonicalBrand(carrier)
-        fun pick(tree: Map<String, ChannelNode>?): ChannelNode? {
-            val same = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == brand }.orEmpty()
+        val family = if (brand in BEIN_FAMILY) listOf(brand) + BEIN_FAMILY.filter { it != brand } else listOf(brand)
+        fun pickOne(tree: Map<String, ChannelNode>?, b: String): ChannelNode? {
+            val same = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == b }.orEmpty()
             return (same.filter { it.key.startsWith("رياضة\u0001") }.ifEmpty { same }).maxByOrNull { n -> n.qualities.sumOf { it.hits.size } }
         }
+        fun pick(tree: Map<String, ChannelNode>?): List<ChannelNode> = if (num == null) listOfNotNull(pickOne(tree, brand)) else family.mapNotNull { pickOne(tree, it) }
         // After the app was closed: the small saved sports part opens at once (the whole tree took ~6 s on a TV).
         val quick = folderCache?.takeIf { it.key == key }?.all ?: withContext(Dispatchers.IO) { loadSportsDisk(container.liveFolderCache, key) }
-        node = pick(quick)
-        if (node == null) {
+        nodes = pick(quick)
+        if (nodes.isEmpty()) {
             // Being read ahead already: wait for it instead of reading the same file a second time.
             if (folderCache?.key != key) try { folderPrewarm?.await() } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
             val tree = folderCache?.takeIf { it.key == key }?.all
                 ?: withContext(Dispatchers.IO) { loadFolderDisk(container.liveFolderCache, key) }?.all
                 ?: runCatching { loadFolderTree(container.xtream, accounts, container.liveFolderCache)?.second }.getOrNull()
-            node = pick(tree)
+            nodes = pick(tree)
         }
         loaded = true
     }
@@ -783,6 +795,27 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         !loaded -> Text("نجمع قنواتك…")
         n == null -> fallback()
         else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (nodes.size > 1) {
+                Text("نفس القناة في مجلداتك", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val first = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    nodes.forEachIndexed { i, c ->
+                        val sel = i == chosen
+                        Row(
+                            Modifier.then(if (i == 0) Modifier.focusRequester(first) else Modifier).focusFrame(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) accent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .border(1.5.dp, if (sel) accent else Color.Transparent, RoundedCornerShape(12.dp))
+                                .clickable { chosen = i; picked = null }.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(c.title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (sel) accent else MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                            Text("${c.qualities.sumOf { it.hits.size }}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
             Text(n.title + (picked?.let { "  ‹  ${it.label}" } ?: ""), fontWeight = FontWeight.Bold, fontSize = 15.sp)
             val q = picked
             LazyColumn(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.45f).coerceIn(150f, 360f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -802,6 +835,9 @@ private val FlDigits = Regex("\\d+")
 private val FlUnwanted = Regex("\\b(fr|tk|tr)\\b")
 private val FlFeedPrefix = Regex("^\\s*[\\p{L}0-9]{1,6}\\s*:\\s*")
 private val FlBeinNum = Regex("\\bbe?in\\b\\s*\\d")
+/** The names that show beIN's channels under the same numbers. */
+private val BEIN_FAMILY = listOf("beIN Sport", "ألوان", "TOD", "سولو")
+private val FlTod = Regex("\\btod\\b")
 private val FlQualNum = Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr|50fps|60fps)\\b")
 private val FlNonWord = Regex("[^\\p{L}\\p{Nd}]+")
 private val FlBrackets = Regex("[(\\[{][^)\\]}]*[)\\]}]")
