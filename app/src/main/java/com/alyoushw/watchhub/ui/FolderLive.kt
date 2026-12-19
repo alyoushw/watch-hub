@@ -106,7 +106,15 @@ private val SUPER = mapOf(
     '⁶' to '6', '⁷' to '7', '⁸' to '8', '⁹' to '9',
 )
 
-internal fun deSuper(s: String): String = if (s.none { it in SUPER }) s else buildString { for (c in s) append(SUPER[c] ?: c) }
+/** Small capitals some servers use (ꜱᴏʟᴏ, ᴛᴏᴅ) → plain letters. */
+private val SMALL_CAPS: Map<Char, Char> = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ".zip("ABCDEFGHIJKLMNOPRSTUVWYZ").toMap() + mapOf('ғ' to 'F', 'ǫ' to 'Q')
+
+/** Fancy letters → plain: superscripts (ᴿᴬᵂ → RAW), small capitals, and bold/full-width forms (𝐒𝐎𝐋𝐎, ＳＯＬＯ) via NFKC. */
+internal fun deSuper(s: String): String {
+    var t = if (s.none { it in SUPER || it in SMALL_CAPS }) s else buildString { for (c in s) append(SUPER[c] ?: SMALL_CAPS[c] ?: c) }
+    if (t.any { it.code >= 0xFF00 || Character.isSurrogate(it) }) t = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFKC)
+    return t
+}
 
 private fun natKey(s: String): String = FlDigits.replace(s) { it.value.padStart(6, '0') }
 
@@ -151,24 +159,37 @@ private fun qualityRank(label: String): Int =
 
 private val BRAND_DECORATORS = setOf("ar", "en", "eng", "عربي", "عربيه", "vip", "hd", "fhd", "uhd", "sd", "4k", "8k", "hevc", "raw", "h265", "hdr", "tv", "plus", "backup", "new")
 
-private fun canonicalBrand(categoryAndName: String): String {
-    val n = normKey(categoryAndName)
+private fun canonicalBrand(categoryAndName: String): String = knownBrand(normKey(categoryAndName)) ?: cleanBrand(categoryAndName)
+
+/** The brands the app knows, or null. The names that carry beIN's channels (ألوان, سولو, TOD) come first: a server can file
+ *  them under a «beIN SPORTS» category. */
+private fun knownBrand(n: String): String? {
     fun has(vararg k: String) = k.any { it in n }
     return when {
+        has("الوان", "alwan") -> "ألوان"
+        has("سولو", "solo") -> "سولو"
+        FlTod.containsMatchIn(n) || has("تود") -> "TOD"
         has("bein", "بين") && has("sport", "سبورت", "رياض") -> "beIN Sport"
         has("bein", "بين") && FlBeinNum.containsMatchIn(n) -> "beIN Sport"
         has("bein", "بين") && has("news", "اخبار") -> "beIN News"
         has("bein", "بين") -> "beIN"
-        has("الوان", "alwan") -> "ألوان"
         has("شاهد", "shahid") && has("sport", "سبورت", "رياض") -> "شاهد سبورت"
         has("ثماني", "ثمانيه", "thmany", "thamany", "thamanya") -> "الثمانية"
-        has("سولو", "solo") -> "سولو"
-        FlTod.containsMatchIn(n) -> "TOD"
         has("ssc") -> "SSC"
         has("alkass", "الكاس", "kass") -> "الكأس"
         has("relax") -> "Relax"
-        else -> cleanBrand(categoryAndName)
+        else -> null
     }
+}
+
+/** The names that carry beIN's channels: in the channel's name, or the folder (category) it is in. */
+private fun mirrorBrand(n: String): String? = knownBrand(n)?.takeIf { it == "ألوان" || it == "سولو" || it == "TOD" }
+
+/** A «SOLO 1» in a «beIN» category is سولو, and a «beIN SPORTS 2» in a «SOLO» category is سولو too; otherwise the channel's
+ *  own name decides first, the category only when the name says nothing. */
+private fun brandOf(category: String, name: String): String {
+    val n = normKey(name)
+    return mirrorBrand(n) ?: mirrorBrand(normKey(category)) ?: knownBrand(n) ?: canonicalBrand("$category $name")
 }
 
 private fun cleanBrand(text: String): String {
@@ -183,7 +204,12 @@ private fun cleanBrand(text: String): String {
     return kept.joinToString(" ").trim().ifBlank { text.trim() }
 }
 
-private fun numberOf(name: String): Int? {
+private fun numberOf(name: String): Int? =
+    numberIn(name) ?: numberIn(name.replace(FlQualNum, " ").replace(FlGlued, " ")) // «TOD1», «SOLO2»
+
+private val FlGlued = Regex("(?i)(?<=\\b(?:tod|bein|solo|alwan|ssc))(?=\\d)")
+
+private fun numberIn(name: String): Int? {
     val cleaned = name.replace(FlQualNum, " ")
     var seenLetter = false
     var last: Int? = null
@@ -231,7 +257,7 @@ private val folderJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = t
 @kotlinx.serialization.Serializable
 private class FolderDisk(val key: String, val at: Long, val sections: List<Section>)
 
-private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v2|$it" }
+private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v3|$it" }
 
 /** The lookup map is derived from the tree, so only the tree itself is stored on disk. */
 private fun rebuildAll(sections: List<Section>): Map<String, ChannelNode> {
@@ -456,7 +482,7 @@ private fun buildFolderTree(loaded: List<Triple<XtreamAccount, Map<String, Strin
                 val name = stripFeedPrefix(plain) // parse the real name, not the "UHD:"/"F:" prefix
                 val combined = "$catName $name"
                 val section = sectionOf(combined)
-                val bLabel = canonicalBrand(combined)
+                val bLabel = brandOf(catName, name)
                 val num = numberOf(name)
                 val qLabel = qualityLabel(name)
                 val chTitle = if (num != null) "$bLabel $num" else cleanTitle(name)
@@ -761,7 +787,13 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         val family = if (brand in BEIN_FAMILY) listOf(brand) + BEIN_FAMILY.filter { it != brand } else listOf(brand)
         fun pickOne(tree: Map<String, ChannelNode>?, b: String): ChannelNode? {
             val same = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == b }.orEmpty()
-            return (same.filter { it.key.startsWith("رياضة\u0001") }.ifEmpty { same }).maxByOrNull { n -> n.qualities.sumOf { it.hits.size } }
+            if (same.size <= 1) return same.firstOrNull()
+            // The same channel filed in two sections on different servers (with «sport» on one, without on another): one folder.
+            val main = same.firstOrNull { it.key.startsWith("رياضة\u0001") } ?: same.first()
+            val merged = same.flatMap { it.qualities }.groupBy { it.label }
+                .map { (label, qs) -> Quality(label, qs.flatMap { it.hits }.distinctBy { it.key }) }
+                .sortedBy { qualityRank(it.label) }
+            return main.copy(qualities = merged)
         }
         fun pick(tree: Map<String, ChannelNode>?): List<ChannelNode> = if (num == null) listOfNotNull(pickOne(tree, brand)) else family.mapNotNull { pickOne(tree, it) }
         // After the app was closed: the small saved sports part opens at once (the whole tree took ~6 s on a TV).
@@ -838,7 +870,7 @@ private val FlFeedPrefix = Regex("^\\s*[\\p{L}0-9]{1,6}\\s*:\\s*")
 private val FlBeinNum = Regex("\\bbe?in\\b\\s*\\d")
 /** The names that show beIN's channels under the same numbers. */
 private val BEIN_FAMILY = listOf("beIN Sport", "ألوان", "TOD", "سولو")
-private val FlTod = Regex("\\btod\\b")
+private val FlTod = Regex("(?<![a-z])tod(?![a-z])")
 private val FlQualNum = Regex("(?i)\\b(4k|8k|uhd|fhd|hd|sd|raw|hevc|h265|hdr|50fps|60fps)\\b")
 private val FlNonWord = Regex("[^\\p{L}\\p{Nd}]+")
 private val FlBrackets = Regex("[(\\[{][^)\\]}]*[)\\]}]")
