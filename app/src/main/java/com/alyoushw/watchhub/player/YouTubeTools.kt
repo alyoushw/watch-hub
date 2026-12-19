@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -178,6 +179,7 @@ internal fun BoxScope.ToolBar(
     onSettings: () -> Unit,
     onVoice: () -> Unit,
     onHistory: () -> Unit,
+    onTypeSearch: () -> Unit = {},
 ) {
     val mode = tools.show.intValue
     var recent by remember { mutableStateOf(true) }
@@ -214,6 +216,7 @@ internal fun BoxScope.ToolBar(
             if (tools.home.value) ToolButton(Icons.Filled.Home, "الرئيسية", btn, onClick = onHome)
             if (tools.size.value) ToolButton(PlayerIcons.Aspect, "أبعاد الصورة", btn, highlight = sizeChanged, onClick = onSize)
             if (tvInterface && tools.remote.value) ToolButton(RemoteIcon, "ريموت على الشاشة", btn, highlight = remoteOn, onClick = onRemote)
+            ToolButton(Icons.Filled.Search, "بحث بالكتابة", btn, onClick = onTypeSearch)
             if (tools.voice.value) ToolButton(MicIcon, "بحث بالصوت", btn, onClick = onVoice)
             if (!tvInterface) ToolButton(HistoryIcon, "أكمل المشاهدة", btn, onClick = onHistory)
             ToolButton(Icons.Filled.Settings, "إعدادات الأدوات", btn, onClick = onSettings)
@@ -968,4 +971,53 @@ private fun RoundControl(icon: ImageVector, description: String, size: androidx.
             .clickable(onClickLabel = description, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, description, tint = if (focused) Color.Black else Color.White, modifier = Modifier.size(size * 0.5f)) }
+}
+
+/** «بحث بالكتابة»: a box with the keyboard open at once; «ابحث» (or the keyboard's search key) searches YouTube. */
+@Composable
+internal fun TypeSearchDialog(onSearch: (String) -> Unit, onClose: () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    val field = remember { FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    fun go() { val t = text.trim(); if (t.isNotEmpty()) { keyboard?.hide(); onSearch(t) } }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl,
+        ) {
+            Column(
+                Modifier.widthIn(max = 520.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Dark)
+                    .border(1.dp, Line, RoundedCornerShape(18.dp)).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("بحث في يوتيوب", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                androidx.compose.material3.OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    placeholder = { Text("اكتب اسم المقطع أو القناة", color = Dim) },
+                    leadingIcon = { Icon(Icons.Filled.Search, null, tint = Gold) },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { go() }),
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Gold,
+                        focusedBorderColor = Gold, unfocusedBorderColor = Line,
+                    ),
+                    modifier = Modifier.fillMaxWidth().focusRequester(field),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    androidx.compose.material3.Button(
+                        onClick = { go() },
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF111111)),
+                        modifier = Modifier.focusFrame(),
+                    ) { Text("ابحث", fontWeight = FontWeight.Bold) }
+                    androidx.compose.material3.TextButton(onClick = onClose, modifier = Modifier.focusFrame()) { Text("إلغاء", color = Dim) }
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        delay(150)
+        runCatching { field.requestFocus() }
+        keyboard?.show()
+    }
 }

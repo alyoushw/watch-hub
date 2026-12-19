@@ -235,6 +235,7 @@ class YouTubeTvActivity : ComponentActivity() {
                     onAutoFull = { web?.let { autoFull(it) } },
                     onVoice = ::startVoice,
                     onHistory = ::openHistory,
+                    onSearch = ::searchFor,
                     controlsAt = controlsAt.longValue,
                     videoPaused = videoPaused.value,
                     videoTitle = videoTitle.value,
@@ -1048,6 +1049,7 @@ private fun YouTubeScreen(
     onAutoFull: (Boolean) -> Unit,
     onVoice: () -> Unit,
     onHistory: () -> Unit,
+    onSearch: (String) -> Unit,
     controlsAt: Long,
     videoPaused: Boolean,
     videoTitle: Pair<String, String>,
@@ -1057,6 +1059,7 @@ private fun YouTubeScreen(
     onControlsUsed: () -> Unit,
     bind: (toggle: () -> Unit, isOpen: () -> Boolean, close: () -> Unit) -> Unit,
 ) {
+    var typing by remember { mutableStateOf(false) }
     // 0 nothing open, 1 «أبعاد الصورة», 2 the tools' settings.
     var panel by remember { mutableIntStateOf(0) }
     val backFocus = remember { FocusRequester() }
@@ -1179,8 +1182,10 @@ private fun YouTubeScreen(
                     onSettings = { panel = 2 },
                     onVoice = onVoice,
                     onHistory = onHistory,
+                    onTypeSearch = { typing = true },
                 )
             }
+            if (typing) TypeSearchDialog(onSearch = { typing = false; onSearch(it) }, onClose = { typing = false })
 
             if (panel == 1) {
                 FitPanel(
