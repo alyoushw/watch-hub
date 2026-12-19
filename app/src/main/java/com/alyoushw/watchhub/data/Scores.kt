@@ -382,9 +382,18 @@ object ScoresApi {
     /** A team's matches: the finished ones from its schedule, and the coming one(s) from its page ("nextEvent"). */
     suspend fun teamMatches(slug: String, teamId: String): List<LiveMatch> {
         val l = league(slug) ?: return emptyList()
-        val past = runCatching { get("$BASE/$slug/teams/$teamId/schedule")?.optJSONArray("events") }.getOrNull()
-        val next = runCatching { get("$BASE/$slug/teams/$teamId")?.optJSONObject("team")?.optJSONArray("nextEvent") }.getOrNull()
-        return (parseEvents(past, l) + parseEvents(next, l)).distinctBy { it.id }.sortedBy { it.startMs }
+        // "all": the club's matches in every competition (the cups, Asia, Europe), each under its own competition.
+        val pastAll = runCatching { get("$BASE/all/teams/$teamId/schedule")?.optJSONArray("events") }.getOrNull()
+        val nextAll = runCatching { get("$BASE/all/teams/$teamId")?.optJSONObject("team")?.optJSONArray("nextEvent") }.getOrNull()
+        val past = pastAll?.takeIf { it.length() > 0 } ?: runCatching { get("$BASE/$slug/teams/$teamId/schedule")?.optJSONArray("events") }.getOrNull()
+        val next = nextAll?.takeIf { it.length() > 0 } ?: runCatching { get("$BASE/$slug/teams/$teamId")?.optJSONObject("team")?.optJSONArray("nextEvent") }.getOrNull()
+        fun each(a: JSONArray?): List<LiveMatch> = if (a == null) emptyList() else (0 until a.length()).flatMap { i ->
+            val e = a.optJSONObject(i) ?: return@flatMap emptyList<LiveMatch>()
+            val ls = e.optJSONObject("league")?.optString("slug").orEmpty()
+            val el = if (ls.isBlank() || ls == l.slug) l else league(ls) ?: LeagueInfo(ls, e.optJSONObject("league")?.optString("name").orEmpty().ifBlank { ls }, emptyList())
+            parseEvents(JSONArray().put(e), el)
+        }
+        return (each(past) + each(next)).distinctBy { it.id }.sortedBy { it.startMs }
     }
 
     private val STAT_LABELS = listOf(
@@ -401,6 +410,7 @@ object ScoresApi {
 
     /** One match by its ESPN id (when it is not in a loaded list): read from the match's own summary. */
     suspend fun matchById(slug: String, id: String): LiveMatch? {
+        if (slug == ExtraMatches.SLUG) return ExtraMatches.current(id)
         val l = league(slug) ?: return null
         val h = get("$BASE/$slug/summary?event=$id")?.optJSONObject("header") ?: return null
         val comp = h.optJSONArray("competitions")?.optJSONObject(0) ?: return null
@@ -415,6 +425,8 @@ object ScoresApi {
     suspend fun details(slug: String, eventId: String, homeId: String, finished: Boolean): MatchDetails? {
         val key = "$slug|$eventId"
         detailCache[key]?.let { (at, d) -> if (System.currentTimeMillis() - at < (if (finished) 30 * 60_000L else 45_000L)) return d }
+        // A match the main feed does not have (another source, through the Watch Hub server).
+        if (slug == ExtraMatches.SLUG) return ExtraMatches.details(eventId)?.also { detailCache[key] = System.currentTimeMillis() to it }
         val j = get("$BASE/$slug/summary?event=$eventId") ?: return null
         val stats = ArrayList<MatchStat>()
         val teams = j.optJSONObject("boxscore")?.optJSONArray("teams")

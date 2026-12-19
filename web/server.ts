@@ -151,7 +151,9 @@ function footballBudgetLeft(): number {
 
 
 // ---- TV channels per match (Yallakora's public match centre), shared cache, refreshed at most every 15 minutes ----
-type TvRow = { id: string; home: string; away: string; kickoff: number; channels: string[] };
+// tour/state/hs/as/status/path: the competition, "pre"/"in"/"post", the score, the status text and the match page, so the app can
+// show a match of the user's club that the main feed does not have (any competition: Saudi Super Cup, friendlies…).
+type TvRow = { id: string; home: string; away: string; kickoff: number; channels: string[]; tour?: string; state?: string; hs?: string; as?: string; status?: string; path?: string };
 const tvCache = new Map<string, { at: number; rows: TvRow[] }>();
 function cairoToUtc(day: string, hm: string): number {
   const [y, mo, d] = day.split("-").map(Number); const [h, mi] = hm.split(":").map(Number);
@@ -222,19 +224,28 @@ async function tvDay(url: URL): Promise<Response> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Math.abs(Date.parse(day) - Date.now()) > 8 * 86400_000) return new Response(JSON.stringify({ error: "bad date" }), { status: 400, headers: hdr });
   const hit = tvCache.get(day);
   const kooora = [...(await koooraAll())[day] ?? [], ...(await koooraAll())[new Date(Date.parse(day) + 86400_000).toISOString().slice(0, 10)] ?? []];
-  if (hit && Date.now() - hit.at < 15 * 60_000) return new Response(JSON.stringify({ source: "yallakora.com + kooora.com", updated: hit.at, rows: hit.rows, kooora }), { headers: hdr });
+  if (hit && Date.now() - hit.at < (hit.rows.some((r) => r.state === "in") ? 60_000 : 15 * 60_000)) return new Response(JSON.stringify({ source: "yallakora.com + kooora.com", updated: hit.at, rows: hit.rows, kooora }), { headers: hdr });
   try {
     const [y, m, d] = day.split("-");
     const r = await fetch(`https://www.yallakora.com/matches-center?date=${m}/${d}/${y}`, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached 15 min)", "accept-language": "ar" }, signal: AbortSignal.timeout(20_000) });
     if (!r.ok) throw new Error("HTTP " + r.status);
     const html = await r.text();
     const rows: TvRow[] = [];
-    for (const it of html.split("<div liveScoreMatchId=").slice(1)) {
-      const id = (it.match(/^"(\d+)"/) || [])[1];
-      const names = [...it.matchAll(/<p>([^<]+)<\/p>/g)].map((x) => x[1].replace(/\s+/g, " ").trim()).filter(Boolean);
-      const time = (it.match(/class="time"[^>]*>\s*(\d{1,2}:\d{2})/) || [])[1];
-      const channels = [...it.matchAll(/class="channel icon-channel">([^<]*)</g)].map((x) => x[1].trim()).filter(Boolean);
-      if (id && names.length >= 2 && time) rows.push({ id, home: names[0], away: names[1], kickoff: cairoToUtc(day, time), channels });
+    // One block per competition (its name in <h2>), the matches under it.
+    for (const block of html.split(/class="[^"]*matchCard matchesList"/).slice(1)) {
+      const tour = ((block.match(/<h2>\s*([^<]+?)\s*<\/h2>/) || [])[1] || "").replace(/\s+/g, " ");
+      for (const it of block.split("<div liveScoreMatchId=").slice(1)) {
+        const id = (it.match(/^"(\d+)"/) || [])[1];
+        const names = [...it.matchAll(/<p>([^<]+)<\/p>/g)].map((x) => x[1].replace(/\s+/g, " ").trim()).filter(Boolean);
+        const time = (it.match(/class="time"[^>]*>\s*(\d{1,2}:\d{2})/) || [])[1];
+        const channels = [...it.matchAll(/class="channel icon-channel">([^<]*)</g)].map((x) => x[1].trim()).filter(Boolean);
+        const cls = (it.match(/^"\d+"\s+class="([^"]*)"/) || [])[1] || "";
+        const state = /\bfinish\b/.test(cls) ? "post" : /\bnow\b/.test(cls) ? "in" : "pre";
+        const sc = [...it.matchAll(/class="score">\s*([^<]*?)\s*</g)].map((x) => x[1]);
+        const status = ((it.match(/class="matchStatus">\s*<span>\s*([^<]*?)\s*<\/span>/) || [])[1] || "").trim();
+        const path = (it.match(/href="(\/[^"#]*\/match\/\d+\/[^"#]*)/) || [])[1];
+        if (id && names.length >= 2 && time) rows.push({ id, home: names[0], away: names[1], kickoff: cairoToUtc(day, time), channels, tour, state, hs: sc[0] ?? "", as: sc[1] ?? "", status, path });
+      }
     }
     if (!rows.length) throw new Error("no matches parsed");
     tvCache.set(day, { at: Date.now(), rows });
@@ -714,6 +725,117 @@ async function clipsDiag(): Promise<Response> {
     goals: x.goals, summaries: x.summaries, tiedGoals: x.tiedGoals, avgDelayMin: x.delayN ? Math.round(x.delaySum / x.delayN / 60_000) : null })), log: storeLog.slice(0, 60) }, null, 1), {
     headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", "cache-control": "no-store" },
   });
+}
+
+// ---------- A match the main feed does not have (Yallakora's page + API-Football), for the user's clubs ----------
+// /extra/match?id=<Yallakora id>&path=<its page>&date=YYYY-MM-DD&kickoff=<ms>&team=<the club's English name>
+// Returns the events, the statistics and the line-ups. API-Football (daily budget) is asked at most every 5 minutes for a match;
+// which API-Football fixture it is, is found once (by day, kick-off and club name) and remembered.
+const extraCache = new Map<string, { at: number; ttl: number; body: string }>();
+const afIdOf = new Map<string, { id: number | null; at: number }>();
+async function afJson(path: string, params: Record<string, string>): Promise<any> {
+  const u = new URL("http://local/football/" + path);
+  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+  try { const r = await footballProxy(u); if (!r.ok) return null; return await r.json(); } catch { return null; }
+}
+function skel(s: string): string {
+  return s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\b(al|el|fc|sc|cf|club|saudi|jeddah|riyadh)\b/g, " ")
+    .replace(/[^a-z]/g, "").replace(/[aeiouyw]/g, "");
+}
+function sameEn(a: string, b: string): boolean {
+  const x = skel(a), y = skel(b);
+  if (x.length < 2 || y.length < 2) return false;
+  return x === y || (Math.min(x.length, y.length) >= 4 && (x.includes(y) || y.includes(x)));
+}
+function stripTags(s: string): string { return s.replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim(); }
+async function ykPage(url: string): Promise<string | null> {
+  try {
+    const r = await fetch(url, { headers: { "user-agent": "WatchHub/1.0 (personal app; cached)", "accept-language": "ar" }, signal: AbortSignal.timeout(20_000) });
+    return r.ok ? await r.text() : null;
+  } catch { return null; }
+}
+async function extraMatch(url: URL): Promise<Response> {
+  const hdr = { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" };
+  const id = url.searchParams.get("id") || "";
+  const path = url.searchParams.get("path") || "";
+  const date = url.searchParams.get("date") || "";
+  const kickoff = Number(url.searchParams.get("kickoff") || "0");
+  const team = (url.searchParams.get("team") || "").slice(0, 60);
+  if (!/^\d{1,9}$/.test(id) || (path && !/^\/[^\s?#]*\/match\/\d+\//.test(path)) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return new Response(JSON.stringify({ error: "bad request" }), { status: 400, headers: hdr });
+  const hit = extraCache.get(id);
+  if (hit && Date.now() - hit.at < hit.ttl) return new Response(hit.body, { headers: hdr });
+  const stats: { label: string; home: string; away: string }[] = [];
+  const events: { min: string; kind: string; side: string; player: string; other?: string }[] = [];
+  let lineups: { side: string; formation: string; players: { n: string; name: string; starter: boolean }[] }[] = [];
+  let finished = false;
+  // 1) Yallakora: statistics and events from the match page, line-ups from its squad part.
+  const page = path ? await ykPage("https://www.yallakora.com" + encodeURI(decodeURI(path))) : null;
+  if (page) {
+    const st = page.slice(page.indexOf('class="timeline stats"'));
+    for (const m of st.slice(0, st.indexOf("</ul>") > 0 ? st.indexOf("</ul>") : 0).matchAll(/<div class="team teamA">\s*([^<]*?)\s*<\/div>\s*<div class="desc">\s*([^<]*?)\s*<\/div>\s*<div class="team teamB">\s*([^<]*?)\s*<\/div>/g)) {
+      if (m[2] && m[2] !== "الأهداف") stats.push({ label: m[2], home: m[1], away: m[3] });
+    }
+    const ev = page.slice(page.indexOf('class="timeline events"'));
+    for (const m of ev.slice(0, ev.indexOf("</ul>") > 0 ? ev.indexOf("</ul>") : 0).matchAll(/<li class="(left|right)\s+(\w+)[^"]*">\s*<div class="min">\s*([^<]*?)\s*<\/div>\s*<p class="description">([\s\S]*?)<\/p>/g)) {
+      // The page is right-to-left: the home side's events are on the right.
+      events.push({ min: m[3], kind: m[2], side: m[1] === "right" ? "home" : "away", player: stripTags(m[4]) });
+    }
+    finished = /matchStatus[\s\S]{0,80}انتهت/.test(page);
+    const sq = await ykPage("https://www.yallakora.com/Match/Matchsquad2?matchID=" + id);
+    if (sq) {
+      const forms = [...sq.matchAll(/class="formName">\s*<span>\s*([^<]*?)\s*<\/span>/g)].map((x) => x[1]);
+      const lists = [...sq.matchAll(/class="matchSquad (main|sub)">([\s\S]*?)<\/ul>/g)];
+      const side: Record<string, { n: string; name: string; starter: boolean }[]> = { home: [], away: [] };
+      const seen: Record<string, number> = { main: 0, sub: 0 };
+      for (const l of lists) {
+        const s2 = seen[l[1]]++ === 0 ? "home" : "away";
+        for (const p of l[2].matchAll(/class="playerNum">\s*([^<]*?)\s*<\/div>\s*<p class="playerName">\s*([^<]*?)\s*<\/p>/g)) {
+          if (p[2] && p[2] !== "غير متاح") side[s2].push({ n: p[1], name: p[2], starter: l[1] === "main" });
+        }
+      }
+      lineups = (["home", "away"] as const).filter((k) => side[k].length).map((k, i) => ({ side: k, formation: forms[k === "home" ? 0 : 1] || "", players: side[k] }));
+    }
+  }
+  // 2) API-Football: the same match's events and line-ups (fuller when it has them).
+  let afUsed = false;
+  if (FOOTBALL_KEY && team) {
+    let known = afIdOf.get(id);
+    if (!known || (known.id === null && Date.now() - known.at > 30 * 60_000)) {
+      const list = await afJson("fixtures", { date, timezone: "UTC" });
+      const near = (list?.response ?? []).filter((f: any) => Math.abs(Date.parse(f.fixture?.date) - kickoff) <= 20 * 60_000)
+        .filter((f: any) => sameEn(f.teams?.home?.name ?? "", team) || sameEn(f.teams?.away?.name ?? "", team));
+      known = { id: near.length === 1 ? near[0].fixture.id : null, at: Date.now() };
+      if (list) afIdOf.set(id, known);
+    }
+    if (known?.id) {
+      const f = (await afJson("fixtures", { id: String(known.id) }))?.response?.[0];
+      if (f) {
+        afUsed = true;
+        const homeId = f.teams?.home?.id;
+        const sideOf = (t: any) => (t?.id === homeId ? "home" : "away");
+        const afEvents = (f.events ?? []).map((e: any) => {
+          const t = String(e.type || ""), d = String(e.detail || "");
+          const kind = t === "Goal" ? (d === "Own Goal" ? "ownGoal" : d === "Penalty" ? "penalty" : d === "Missed Penalty" ? "missedPenalty" : "goal")
+            : t === "Card" ? (d.startsWith("Red") || d.startsWith("Second") ? "redCard" : "yellowCard") : t === "subst" ? "sub" : "";
+          return { min: String(e.time?.elapsed ?? "") + (e.time?.extra ? "+" + e.time.extra : ""), kind, side: sideOf(e.team), player: String(e.player?.name ?? ""), other: e.assist?.name ? String(e.assist.name) : undefined };
+        }).filter((e: any) => e.kind);
+        // Yallakora's events are in Arabic: kept when API-Football has none yet.
+        if (afEvents.length >= events.length) { events.length = 0; events.push(...afEvents); }
+        const afLineups = (f.lineups ?? []).map((l: any) => ({
+          side: sideOf(l.team), formation: String(l.formation ?? ""),
+          players: [...(l.startXI ?? []).map((p: any) => ({ n: String(p.player?.number ?? ""), name: String(p.player?.name ?? ""), starter: true })),
+            ...(l.substitutes ?? []).map((p: any) => ({ n: String(p.player?.number ?? ""), name: String(p.player?.name ?? ""), starter: false }))],
+        })).filter((l: any) => l.players.length);
+        const ykCount = lineups.reduce((n, l) => n + l.players.length, 0);
+        if (afLineups.reduce((n: number, l: any) => n + l.players.length, 0) > ykCount) lineups = afLineups;
+        if (["FT", "AET", "PEN"].includes(f.fixture?.status?.short)) finished = true;
+      }
+    }
+  }
+  const body = JSON.stringify({ stats, events, lineups, af: afUsed });
+  // Live: Yallakora every minute is free; API-Football's own answers are kept 5 minutes by the proxy's cache key below.
+  extraCache.set(id, { at: Date.now(), ttl: finished ? 6 * 3600_000 : 60_000, body });
+  return new Response(body, { headers: hdr });
 }
 
 async function footballProxy(url: URL): Promise<Response> {
@@ -1417,6 +1539,7 @@ Deno.serve({ port }, (req) => {
   if (url.pathname.startsWith("/sources/")) return handleSources(req, url, proxy);
   if (url.pathname.startsWith("/football/")) return footballProxy(url);
   if (url.pathname === "/tv/day") return tvDay(url);
+  if (url.pathname === "/extra/match") return extraMatch(url);
   if (url.pathname === "/clips") return clipsList();
   if (url.pathname === "/clips/diag") return clipsDiag();
   if (url.pathname === "/clips/admin") return clipsAdmin(req, url);

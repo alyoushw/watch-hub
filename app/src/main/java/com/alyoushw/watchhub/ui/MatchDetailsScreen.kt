@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.filled.PlayArrow
 import com.alyoushw.watchhub.data.LiveMatch
 import com.alyoushw.watchhub.data.MatchDetails
 import com.alyoushw.watchhub.data.ScoresApi
@@ -259,6 +260,19 @@ internal fun MatchDetailsDialog(m0: LiveMatch, onSources: () -> Unit, onClub: (S
                 }
                 item {
                     Button(modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().focusFrame(), onClick = onSources) { Text("▶ شاهد · اختر المصدر") }
+                }
+                // A finished match: its summary on YouTube (searched in the app's own YouTube).
+                if (m.state == "post") item {
+                    androidx.compose.material3.OutlinedButton(
+                        modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().focusFrame(),
+                        onClick = {
+                            val q = java.net.URLEncoder.encode("ملخص مباراة ${m.home} و${m.away}", "UTF-8").replace("+", "%20")
+                            com.alyoushw.watchhub.player.YouTubeTvActivity.openHere(context, "https://www.youtube.com/results?search_query=$q")
+                        },
+                    ) {
+                        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
+                        Text("  ملخص المباراة في يوتيوب")
+                    }
                 }
                 item {
                     // Scrolls sideways on a narrow phone instead of squeezing the last tab.

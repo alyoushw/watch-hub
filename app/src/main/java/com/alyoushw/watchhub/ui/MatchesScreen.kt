@@ -174,6 +174,22 @@ fun MatchesScreen(onOpenMatchSettings: () -> Unit, initialSub: Int = 0, showStri
                     if (store.isNotEmpty()) all = store.values.sortedBy { it.startMs }
                 }
             }
+            // Your clubs' matches the main feed does not have (any competition: the Saudi Super Cup, friendlies…).
+            if (favTeams.isNotEmpty()) runCatching {
+                com.alyoushw.watchhub.data.ExtraMatches.init(uiContext)
+                val known = store.values.filter { it.leagueSlug != com.alyoushw.watchhub.data.ExtraMatches.SLUG }
+                val favs = favTeams.mapNotNull { k ->
+                    val id = k.substringAfter(':')
+                    val seen = known.firstOrNull { it.homeId == id }?.let { Triple(it.home, it.homeEn, it.homeLogo) }
+                        ?: known.firstOrNull { it.awayId == id }?.let { Triple(it.away, it.awayEn, it.awayLogo) }
+                    val ar = com.alyoushw.watchhub.data.KulliqNames.teams[id] ?: seen?.first ?: return@mapNotNull null
+                    com.alyoushw.watchhub.data.ExtraMatches.Fav(id, ar, seen?.second.orEmpty(), seen?.third)
+                }
+                val extra = com.alyoushw.watchhub.data.ExtraMatches.find(favs, known).associateBy { it.id }
+                store.keys.filter { it.startsWith("yk") && it !in extra }.forEach { store.remove(it) }
+                store.putAll(extra)
+                if (store.isNotEmpty()) all = store.values.sortedBy { it.startMs }
+            }
             round++
             // Weak devices: refresh the boards less often so re-sorting hundreds of matches doesn't keep
             // the device busy. Capable devices refresh every minute for near-live scores.

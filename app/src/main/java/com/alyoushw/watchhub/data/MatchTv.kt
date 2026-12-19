@@ -21,7 +21,11 @@ import java.util.concurrent.TimeUnit
  * The last good answer is kept when a refresh fails.
  */
 object MatchTv {
-    private class YRow(val home: String, val away: String, val kickoff: Long, val channels: List<String>)
+    /** One match of Yallakora's day page: also its competition, state ("pre"/"in"/"post"), score, status text and page. */
+    class YRow(
+        val home: String, val away: String, val kickoff: Long, val channels: List<String>,
+        val id: String = "", val tour: String = "", val state: String = "", val hs: String = "", val aws: String = "", val status: String = "", val path: String = "",
+    )
     private class KRow(val home: String, val away: String, val kickoff: Long, val items: List<TChannel>)
     private class Day(val at: Long, val rows: List<YRow>, val kooora: List<KRow>)
     private val days = ConcurrentHashMap<String, Day>()
@@ -31,7 +35,8 @@ object MatchTv {
 
     private suspend fun day(d: LocalDate): Day? {
         val key = d.toString()
-        days[key]?.let { if (System.currentTimeMillis() - it.at < REFRESH) return it }
+        // A day with a match on is asked again every minute (its scores), any other every 15 minutes.
+        days[key]?.let { if (System.currentTimeMillis() - it.at < (if (it.rows.any { r -> r.state == "in" }) 60_000L else REFRESH)) return it }
         val fresh = withContext(Dispatchers.IO) {
             runCatching {
                 client.newCall(Request.Builder().url("$SERVER/tv/day?date=$key").build()).execute().use { r ->
@@ -41,7 +46,10 @@ object MatchTv {
                     val rows = (0 until arr.length()).mapNotNull { i ->
                         val o = arr.optJSONObject(i) ?: return@mapNotNull null
                         val ch = o.optJSONArray("channels")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
-                        YRow(o.optString("home"), o.optString("away"), o.optLong("kickoff"), ch)
+                        YRow(
+                            o.optString("home"), o.optString("away"), o.optLong("kickoff"), ch,
+                            o.optString("id"), o.optString("tour"), o.optString("state"), o.optString("hs"), o.optString("as"), o.optString("status"), o.optString("path"),
+                        )
                     }
                     val ka = root.optJSONArray("kooora")
                     val koo = if (ka == null) emptyList() else (0 until ka.length()).mapNotNull { i ->
@@ -65,16 +73,19 @@ object MatchTv {
     private val ReHd = Regex("\\bhd\\b")
     private val ReNotAr = Regex("[^a-z0-9\\u0621-\\u064a]")
 
-    private fun ar(s: String): String = s.replace("ـ", "").replace(ReHarakat, "")
+    internal fun ar(s: String): String = s.replace("ـ", "").replace(ReHarakat, "")
         .replace(ReAlef, "ا").replace('ى', 'ي').replace('ة', 'ه').lowercase().replace(ReNotArSp, " ")
         .trim().replace(ReSpaces, " ").removePrefix("ال").trim()
 
-    private fun sameTeam(a: String, b: String): Boolean {
+    internal fun sameTeam(a: String, b: String): Boolean {
         // Spellings differ between sources (هامبورغ/هامبورج, ميونخ/ميونيخ): compare with غ=ج and without ي.
         val x = ar(a).replace('غ', 'ج').replace("ي", ""); val y = ar(b).replace('غ', 'ج').replace("ي", "")
         if (x.length < 3 || y.length < 3) return false
         return x == y || x.contains(y) || y.contains(x)
     }
+
+    /** Yallakora's matches of one day (Riyadh date), from the shared server cache. */
+    suspend fun dayRows(d: LocalDate): List<YRow> = day(d)?.rows.orEmpty()
 
     private class Found(val channels: List<String>, val items: List<TChannel>)
 
