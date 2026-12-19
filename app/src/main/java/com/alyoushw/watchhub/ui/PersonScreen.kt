@@ -203,10 +203,16 @@ private fun PersonHeader(person: PersonDetails, englishBio: String?, wiki: com.a
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(person.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                // An Arabic spelling of the name, if TMDB has one.
-                person.alsoKnownAs.firstOrNull { n -> n.any { it in '؀'..'ۿ' } && n != person.name }?.let {
-                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // An Arabic spelling of the name, if TMDB has one; else the name in Arabic letters (translated once, kept on the phone).
+                val tmdbArabic = person.alsoKnownAs.firstOrNull { n -> n.any { it in '؀'..'ۿ' } && n != person.name }
+                var arabicName by androidx.compose.runtime.remember(person.name, tmdbArabic) { androidx.compose.runtime.mutableStateOf(tmdbArabic) }
+                androidx.compose.runtime.LaunchedEffect(person.name, tmdbArabic) {
+                    if (tmdbArabic == null && com.alyoushw.watchhub.data.ArabicTranslator.isForeignScript(person.name)) {
+                        arabicName = com.alyoushw.watchhub.data.ArabicTranslator.cached(person.name)
+                            ?: com.alyoushw.watchhub.data.ArabicTranslator.translate(person.name)
+                    }
                 }
+                arabicName?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 departmentLabel(person.department)?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 person.birthday?.let { birthday ->
                     val age = runCatching {
@@ -231,11 +237,11 @@ private fun PersonHeader(person: PersonDetails, englishBio: String?, wiki: com.a
         if (w != null && w.text.length > bio.length) {
             // TMDB has little: the full Wikipedia article.
             SectionTitle("السيرة")
-            TranslatedText(w.text, isEnglish = !w.arabic, style = MaterialTheme.typography.bodyMedium)
+            TranslatedText(com.alyoushw.watchhub.data.ArabicTranslator.clean(w.text), isEnglish = !w.arabic, style = MaterialTheme.typography.bodyMedium)
             Text("المصدر: ويكيبيديا", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else if (bio.isNotBlank()) {
             SectionTitle("السيرة")
-            TranslatedText(bio, isEnglish = arabicBio.isBlank(), style = MaterialTheme.typography.bodyMedium)
+            TranslatedText(com.alyoushw.watchhub.data.ArabicTranslator.clean(bio), isEnglish = arabicBio.isBlank(), style = MaterialTheme.typography.bodyMedium)
         } else if (w == null) {
             Text("ما لقينا سيرة لهذا الشخص في TMDB ولا ويكيبيديا.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

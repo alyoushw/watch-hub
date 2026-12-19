@@ -90,15 +90,17 @@ class TopCinemaSourceProvider : WatchSourceProvider {
 
     internal fun resolveEmbed(url: String, referer: String, name: String, index: String, extraHosts: Set<String> = emptySet()): List<SourceVariant> {
         val parsed = url.toHttpUrlOrNull()?.takeIf { it.isHttps && (embedHost(it.host) || it.host in extraHosts) } ?: return emptyList()
+        if (BlockedSources.blocked(name, url)) return emptyList()
         val page = read(parsed.toString(), referer)
         val origin = page.doc.location().toHttpUrlOrNull() ?: return emptyList()
+        if (BlockedSources.blockedUrl(origin.toString())) return emptyList()
         val scripts = page.doc.select("script:not([src])").map { it.data() }
         val decoded = scripts.flatMap { script -> listOf(script) + unpack(script) }
         return decoded.filter { "sources" in it || "MDCore" in it || origin.host in extraHosts && "player.src(" in it }.flatMap { script ->
             MEDIA_FIELD.findAll(script).mapNotNull { match ->
                 val key = match.groupValues[1]
                 val value = unquote(match.groupValues[2])
-                val media = origin.resolve(value)?.takeIf { it.isHttps } ?: return@mapNotNull null
+                val media = origin.resolve(value)?.takeIf { it.isHttps && !BlockedSources.blockedUrl(it.toString()) } ?: return@mapNotNull null
                 val path = media.encodedPath.lowercase(java.util.Locale.ROOT)
                 val type = when {
                     key.startsWith("hls") || ".m3u8" in path || "/hls" in path || path.endsWith("/master.txt") -> SourceTransport.HLS

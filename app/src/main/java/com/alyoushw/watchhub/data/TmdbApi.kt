@@ -51,8 +51,28 @@ sealed interface RowSource {
 @Serializable
 data class NamedId(val id: Int, val name: String = "")
 
+/** A film series ("collection") with its parts. */
+@Serializable
+data class CollectionDto(val id: Int = 0, val name: String = "", val parts: List<SearchResult> = emptyList())
+
+/** A production company / studio found by name. */
+@Serializable
+data class CompanyDto(val id: Int = 0, val name: String = "", @SerialName("logo_path") val logoPath: String? = null)
+
+@Serializable
+private data class CompanyList(val results: List<CompanyDto> = emptyList())
+
 @Serializable
 private data class NamedIdList(val results: List<NamedId> = emptyList())
+
+@Serializable
+data class AltTitle(val title: String = "", @SerialName("iso_3166_1") val country: String? = null)
+
+/** A film's other names come as «titles», a series' as «results». */
+@Serializable
+data class AltTitles(val titles: List<AltTitle> = emptyList(), val results: List<AltTitle> = emptyList())
+
+private val ARAB_REGIONS = setOf("SA", "AE", "EG", "KW", "QA", "BH", "OM", "JO", "LB", "SY", "IQ", "MA", "DZ", "TN", "PS")
 
 @Serializable
 data class SearchResult(
@@ -66,6 +86,7 @@ data class SearchResult(
     val overview: String? = null,
     @SerialName("backdrop_path") val backdropPath: String? = null,
     @SerialName("vote_average") val voteAverage: Double? = null,
+    @SerialName("vote_count") val voteCount: Int? = null,
     @SerialName("original_language") val originalLanguage: String? = null,
     @SerialName("genre_ids") val genreIds: List<Int> = emptyList(),
     @SerialName("origin_country") val originCountry: List<String> = emptyList(),
@@ -97,6 +118,23 @@ data class SeasonDto(
 )
 
 @Serializable
+data class AiredEpisodeDto(
+    @SerialName("episode_number") val episodeNumber: Int = 0,
+    val name: String? = null,
+    @SerialName("air_date") val airDate: String? = null,
+    @SerialName("still_path") val stillPath: String? = null,
+    val overview: String? = null,
+    val runtime: Int? = null,
+)
+@Serializable
+data class ImageDto(@SerialName("file_path") val filePath: String = "", @SerialName("iso_639_1") val lang: String? = null)
+@Serializable
+data class ImagesDto(val logos: List<ImageDto> = emptyList())
+
+@Serializable
+data class SeasonEpisodesDto(val episodes: List<AiredEpisodeDto> = emptyList())
+
+@Serializable
 data class EpisodeGroupSummary(
     val id: String = "", val name: String = "", val type: Int = 0,
     @SerialName("episode_count") val episodeCount: Int = 0,
@@ -119,7 +157,7 @@ data class EpisodePart(val number: Int, val episodes: Int, val year: Int?)
 data class EpisodeParts(val name: String, val parts: List<EpisodePart>)
 
 @Serializable
-data class Named(val name: String = "")
+data class Named(val name: String = "", val id: Int = 0)
 
 @Serializable
 data class CountryDto(@SerialName("iso_3166_1") val code: String = "", val name: String = "")
@@ -258,6 +296,8 @@ data class Details(
     @SerialName("production_countries") val productionCountries: List<CountryDto> = emptyList(),
     @SerialName("origin_country") val originCountry: List<String> = emptyList(),
     val networks: List<Named> = emptyList(),
+    @SerialName("production_companies") val productionCompanies: List<Named> = emptyList(),
+    @SerialName("belongs_to_collection") val collection: NamedId? = null,
     @SerialName("created_by") val createdBy: List<Named> = emptyList(),
     val credits: Credits? = null,
     @SerialName("aggregate_credits") val aggregateCredits: AggregateCredits? = null,
@@ -272,7 +312,15 @@ data class Details(
     @SerialName("last_episode_to_air") val lastEpisodeToAir: EpisodeRef? = null,
     @SerialName("next_episode_to_air") val nextEpisodeToAir: EpisodeRef? = null,
     @SerialName("watch/providers") val watchProviders: WatchProvidersDto? = null,
+    @SerialName("release_dates") val releaseDates: ReleaseDatesDto? = null,
+    @SerialName("content_ratings") val contentRatings: ContentRatingsDto? = null,
 ) {
+    /** «عائلي» / «+13» / «+18», when TMDB knows it. */
+    val ageText: String? get() = ageLabel(
+        releaseDates?.results.orEmpty().flatMap { c -> c.dates.mapNotNull { d -> d.certification?.let { c.country to it } } } +
+            contentRatings?.results.orEmpty().mapNotNull { r -> r.rating?.let { r.country to it } },
+    )
+
     val displayTitle: String get() = title ?: name ?: ""
     val year: String? get() = (releaseDate ?: firstAirDate)?.take(4)?.takeIf { it.length == 4 }
 
@@ -291,6 +339,18 @@ data class Details(
 class TmdbApi(private val settings: SettingsStore) {
     private val client = OkHttpClient.Builder()
         .callTimeout(20, TimeUnit.SECONDS)
+        // Like an app that has it all loaded: a title's page, seasons and cast kept 6 hours, lists 30 minutes,
+        // a search 10 minutes; opened again in that time it shows at once from the phone.
+        .offlineFallback { url ->
+            val path = url.encodedPath
+            when {
+                Regex("^/3/(movie|tv|person|collection)/\\d+").containsMatchIn(path) -> 6 * 3600
+                path.startsWith("/3/search") -> 600
+                path.startsWith("/3/trending") || path.startsWith("/3/discover") || path.startsWith("/3/genre") ||
+                    Regex("^/3/(movie|tv)/(popular|top_rated|now_playing|upcoming|on_the_air|airing_today)").containsMatchIn(path) -> 1800
+                else -> 0
+            }
+        }
         .build()
 
     private val json = Json {
@@ -329,13 +389,16 @@ class TmdbApi(private val settings: SettingsStore) {
         val variants = if (page == 1 && query.any { it in '\u0600'..'\u06FF' }) arabicVariants(query) - query else emptyList()
         val extra = variants.take(3).flatMap { v -> runCatching { one(v).results }.getOrDefault(emptyList()) }
         var merged = (response.results + extra).filter { it.type != null }.distinctBy { "${it.type}:${it.id}" }
-        // Still little for an Arabic name: TMDB may not have its Arabic title. Arabic Wikipedia
-        // gives the English name of the film or series, which TMDB knows.
-        if (variants.isNotEmpty() && merged.size < 3) {
-            val english = runCatching { englishNameFromWikipedia(query) }.getOrNull()
+        // An Arabic name that no result is called (or little at all): TMDB may have another Arabic title
+        // («بيبي درايفر» is «سائق مأجور» there). Arabic Wikipedia gives the English name, which TMDB knows.
+        if (page == 1 && query.any { it in '\u0600'..'\u06FF' } && (merged.size < 3 || merged.none { namedLike(query, it) })) {
+            val english = try { englishNameFromWikipedia(query) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
             if (!english.isNullOrBlank()) {
-                val found = runCatching { one(english).results }.getOrDefault(emptyList()).filter { it.type != null }
-                merged = (found + merged).distinctBy { "${it.type}:${it.id}" }
+                val found = try { one(english).results } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                    .filter { it.type != null }
+                // The work with exactly that English name first; the rest of its results after what was found by the Arabic name.
+                val exact = found.filter { r -> listOfNotNull(r.title, r.name, r.originalTitle, r.originalName).any { looseName(it) == looseName(english) } }
+                merged = (exact + merged + (found - exact.toSet())).distinctBy { "${it.type}:${it.id}" }
             }
         }
         return response.copy(results = merged, totalResults = maxOf(response.totalResults, merged.size))
@@ -358,6 +421,8 @@ class TmdbApi(private val settings: SettingsStore) {
         // «Inception (film)» → «Inception».
         title?.replace(Regex("""\s*\([^)]*\)\s*$"""), "")?.trim()
     }
+
+    private fun namedLike(query: String, r: SearchResult): Boolean = namesMatch(query, listOfNotNull(r.title, r.name, r.originalTitle, r.originalName))
 
     private fun arabicVariants(q: String): List<String> {
         val words = q.trim().split(Regex("\\s+"))
@@ -408,11 +473,48 @@ class TmdbApi(private val settings: SettingsStore) {
             mapOf(
                 "language" to "ar",
                 // Series: the cast of all seasons too ("credits" only has the latest one).
-                "append_to_response" to "watch/providers,credits,videos,recommendations,external_ids" + if (type == MediaType.TV) ",aggregate_credits" else "",
+                "append_to_response" to "watch/providers,credits,videos,recommendations,external_ids" + if (type == MediaType.TV) ",aggregate_credits,content_ratings" else ",release_dates",
                 "include_video_language" to "ar,en",
             ),
             Details.serializer(),
         )
+
+    private val briefCache = java.util.concurrent.ConcurrentHashMap<String, Details>()
+
+    /** The plain details only (seasons, episode count, status, last episode): quick, for checking rows and filters. */
+    suspend fun brief(type: MediaType, id: Int): Details = briefCache["${type.path}:$id"]
+        ?: get("${type.path}/$id", mapOf("language" to "ar"), Details.serializer()).also { briefCache["${type.path}:$id"] = it }
+
+    /** Each episode of one season with its air date (empty if the season cannot be read). */
+    suspend fun seasonEpisodes(id: Int, seasonNumber: Int): List<AiredEpisodeDto> {
+        val ar = runCatching {
+            get("tv/$id/season/$seasonNumber", mapOf("language" to "ar"), SeasonEpisodesDto.serializer()).episodes
+        }.getOrDefault(emptyList())
+        // An episode with no Arabic name (TMDB then says «الحلقة 9») takes its real English name.
+        val generic = Regex("^\\s*(الحلقة|Episode)\\s*\\d+\\s*$", RegexOption.IGNORE_CASE)
+        if (ar.none { it.name.isNullOrBlank() || generic.matches(it.name) }) return ar
+        val en = runCatching {
+            get("tv/$id/season/$seasonNumber", mapOf("language" to "en-US"), SeasonEpisodesDto.serializer()).episodes
+        }.getOrDefault(emptyList()).associateBy { it.episodeNumber }
+        return ar.map { e ->
+            val enName = en[e.episodeNumber]?.name?.takeIf { it.isNotBlank() && !generic.matches(it) }
+            if ((e.name.isNullOrBlank() || generic.matches(e.name)) && enName != null) e.copy(name = enName) else e
+        }
+    }
+
+    /** A season TMDB keeps as one but that aired as separate runs (a break of two months or more): each run on its own. */
+    fun splitRuns(episodes: List<AiredEpisodeDto>): List<List<AiredEpisodeDto>> {
+        if (episodes.size < 14) return listOf(episodes)
+        val out = mutableListOf(mutableListOf<AiredEpisodeDto>())
+        var last: java.time.LocalDate? = null
+        for (e in episodes.sortedBy { it.episodeNumber }) {
+            val d = e.airDate?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+            if (d != null && last != null && java.time.temporal.ChronoUnit.DAYS.between(last, d) > 60 && out.last().size >= 6) out += mutableListOf<AiredEpisodeDto>()
+            out.last() += e
+            if (d != null) last = d
+        }
+        return if (out.last().size < 3 && out.size > 1) out.dropLast(1).also { it.last().addAll(out.last()) } else out
+    }
 
     /** A complete digital/parts order can split a broadcast season into multiple released parts. */
     suspend fun episodeParts(id: Int, seasons: List<SeasonInfo>): EpisodeParts? {
@@ -496,13 +598,41 @@ class TmdbApi(private val settings: SettingsStore) {
     suspend fun personEnglish(id: Int): PersonDetails =
         get("person/$id", mapOf("language" to "en-US"), PersonDetails.serializer())
 
+    /** The films of a series ("collection"), oldest first. */
+    suspend fun collection(id: Int): CollectionDto {
+        val c = get("collection/$id", mapOf("language" to "ar"), CollectionDto.serializer())
+        return c.copy(parts = c.parts.map { it.copy(mediaType = "movie") }.sortedBy { it.releaseDate ?: "9999" })
+    }
+
+    private val companyCache = java.util.concurrent.ConcurrentHashMap<String, CompanyDto>()
+
+    /** A studio / company by its exact name (case-insensitive), or null when TMDB has none by that name. */
+    suspend fun findCompany(name: String): CompanyDto? = companyCache[name] ?: get(
+        "search/company", mapOf("query" to name), CompanyList.serializer(),
+    ).results.let { list -> list.firstOrNull { it.name.equals(name, ignoreCase = true) && it.logoPath != null } ?: list.firstOrNull { it.name.equals(name, ignoreCase = true) } }
+        ?.also { companyCache[name] = it }
+
     /** One page of any [RowSource]. TMDB serves at most 500 pages. */
     suspend fun page(source: RowSource, page: Int): SearchResponse = when (source) {
         is RowSource.Discover -> discoverPage(source.type, source.params, page, source.streamableOnly)
         is RowSource.Trending -> trendingPage(source.type, page)
     }
 
+    private val englishCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** A title's English name (for anime TMDB has no Arabic name for, which would otherwise show in Japanese script). */
+    suspend fun englishTitle(type: MediaType, id: Int): String? = englishCache["${type.path}:$id"] ?: runCatching {
+        get("${type.path}/$id", mapOf("language" to "en-US"), Details.serializer()).let { it.name ?: it.title }
+    }.getOrNull()?.takeIf { it.isNotBlank() }?.also { englishCache["${type.path}:$id"] = it }
+
     /** A series' status in English ("Returning Series", "Ended", …), for the poster badge. */
+    /** The age badge of a film or series (see [ageLabel]), or null when TMDB has none. */
+    suspend fun ageRating(type: MediaType, id: Int): String? = if (type == MediaType.TV)
+        ageLabel(get("tv/$id/content_ratings", emptyMap(), ContentRatingsDto.serializer()).results.mapNotNull { r -> r.rating?.let { r.country to it } })
+    else
+        ageLabel(get("movie/$id/release_dates", emptyMap(), ReleaseDatesDto.serializer()).results
+            .flatMap { c -> c.dates.mapNotNull { d -> d.certification?.let { c.country to it } } })
+
     suspend fun tvStatus(id: Int): String? =
         get("tv/$id", mapOf("language" to "en-US"), Details.serializer()).status
 
@@ -510,6 +640,34 @@ class TmdbApi(private val settings: SettingsStore) {
         get("${type.path}/$id/recommendations", mapOf("language" to "ar"), SearchResponse.serializer())
             .results.map { if (it.mediaType == null) it.copy(mediaType = type.path) else it }
             .filter { it.type != null }
+
+    private val altCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    /** Every other name TMDB knows for a work, in any language (Arabic forms, romaji, English…): for matching and showing. */
+    suspend fun alternativeTitles(type: MediaType, id: Int): List<String> {
+        if (type != MediaType.TV && type != MediaType.MOVIE) return emptyList()
+        val k = "${type.path}:$id"
+        altCache[k]?.let { return it }
+        val list = runCatching { get("${type.path}/$id/alternative_titles", emptyMap(), AltTitles.serializer()) }.getOrNull() ?: return emptyList()
+        // Arabic forms first (the region's own ones before the rest), then the others.
+        val all = (list.titles + list.results).filter { it.title.isNotBlank() }
+        val out = all.sortedBy { if (it.country in ARAB_REGIONS) 0 else 1 }.map { it.title.trim() }.distinct().take(30)
+        altCache[k] = out
+        return out
+    }
+
+    private val logoCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** The title's name drawn as a logo (Arabic first, else English or language-free), or null. Kept for the session. */
+    suspend fun logo(type: MediaType, id: Int): String? {
+        val k = "${type.path}:$id"
+        logoCache[k]?.let { return it.ifBlank { null } }
+        val list = runCatching { get("${type.path}/$id/images", mapOf("include_image_language" to "ar,en,null"), ImagesDto.serializer()).logos }
+            .getOrNull() ?: return null
+        val pick = list.firstOrNull { it.lang == "ar" } ?: list.firstOrNull { it.lang == "en" } ?: list.firstOrNull()
+        logoCache[k] = pick?.filePath.orEmpty()
+        return pick?.filePath
+    }
 
     private suspend fun <T> get(
         path: String,
@@ -565,4 +723,19 @@ class TmdbApi(private val settings: SettingsStore) {
             else -> "https://image.tmdb.org/t/p/$size$path"
         }
     }
+}
+
+/** A name for loose comparing: lower case, no marks or tatweel, one form of alef / yaa / taa marbuta, letters and digits only. */
+internal fun looseName(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKD)
+    .lowercase(java.util.Locale.ROOT)
+    .replace(Regex("[\\p{M}\u0640]"), "")
+    .replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا').replace('ى', 'ي').replace('ة', 'ه')
+    .replace(Regex("[^\\p{L}\\p{N}]"), "")
+
+/** True when one of [names] is what was typed, holds it, or is most of it. */
+internal fun namesMatch(query: String, names: List<String>): Boolean {
+    val q = looseName(query)
+    if (q.length < 2) return true
+    // A name inside what was typed counts only when it is most of it («بيبي» is not «بيبي درايفر»).
+    return names.map(::looseName).any { n -> n == q || (n.length >= 3 && (n.contains(q) || (q.contains(n) && n.length * 10 >= q.length * 7))) }
 }

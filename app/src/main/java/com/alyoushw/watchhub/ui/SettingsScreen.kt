@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.border
@@ -43,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -83,8 +85,8 @@ private val Regions = listOf(
 
 private enum class SettingsPage(val title: String) {
     ACCOUNT("حسابك"), IPTV("حسابات IPTV"), TV_ROW("متابعة المشاهدة على التلفزيون"), APPEARANCE("المظهر"),
-    YOUTUBE("اشتراكاتي"), ABOUT("التحديثات وعن التطبيق"), CLAUDE("البحث الذكي بـ Claude"),
-    KORA("رابط كوره"), APPS("تطبيقاتي الإضافية"),
+    YOUTUBE("يوتيوب واشتراكاتي"), ABOUT("التحديثات وعن التطبيق"), CLAUDE("البحث الذكي بـ Claude"),
+    KORA("رابط كوره"), APPS("تطبيقاتي الإضافية"), MATCHES("مبارياتي"), ADMIN("لوحة المدير"), MIRROR("عرض الشاشة"),
 }
 
 /**
@@ -93,9 +95,22 @@ private enum class SettingsPage(val title: String) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onOpenXtream: () -> Unit = {}, onOpenHistory: () -> Unit = {}) {
+fun SettingsScreen(onOpenXtream: () -> Unit = {}, onOpenHistory: () -> Unit = {}, onOpenTitle: (com.alyoushw.watchhub.data.MediaType, Int) -> Unit = { _, _ -> }) {
     val container = appContainer()
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    // A tap on the «بلاغ جديد» notification opens the owner's page on its reports tab.
+    var adminReportsFirst by remember { mutableStateOf(false) }
+    val openMatchSettings by container.openMatchSettings.collectAsStateWithLifecycle()
+    LaunchedEffect(openMatchSettings) {
+        if (openMatchSettings) { container.openMatchSettings.value = false; page = SettingsPage.MATCHES }
+    }
+    val openAdmin by container.openAdmin.collectAsStateWithLifecycle()
+    LaunchedEffect(openAdmin) {
+        if (openAdmin) {
+            container.openAdmin.value = false
+            if (container.cloud.isAdmin) { adminReportsFirst = true; page = SettingsPage.ADMIN }
+        }
+    }
     androidx.activity.compose.BackHandler(enabled = page != null) { page = null }
 
     Scaffold(
@@ -125,11 +140,15 @@ fun SettingsScreen(onOpenXtream: () -> Unit = {}, onOpenHistory: () -> Unit = {}
             when (page) {
                 null -> SettingsHome(onOpen = { page = it }, onOpenHistory = onOpenHistory)
                 SettingsPage.ACCOUNT -> AccountSection()
+                SettingsPage.MATCHES -> MatchesSettingsSection()
+                SettingsPage.ADMIN -> AdminSection(startOnReports = adminReportsFirst, onOpenTitle = onOpenTitle)
                 SettingsPage.IPTV -> {
                     XtreamSection(onOpenXtream)
                     ChannelFoldersSection()
                     HorizontalDivider()
                     LiveLookSection()
+                    HorizontalDivider()
+                    NightDownloadsSection()
                 }
                 SettingsPage.TV_ROW -> TvRowSection()
                 SettingsPage.APPEARANCE -> AppearanceSection()
@@ -148,6 +167,7 @@ fun SettingsScreen(onOpenXtream: () -> Unit = {}, onOpenHistory: () -> Unit = {}
                 SettingsPage.CLAUDE -> ClaudeSection()
                 SettingsPage.KORA -> KoraLinkSection()
                 SettingsPage.APPS -> CustomAppsSection()
+                SettingsPage.MIRROR -> MirrorContent()
             }
         }
     }
@@ -161,6 +181,7 @@ private fun SettingsHome(onOpen: (SettingsPage) -> Unit, onOpenHistory: () -> Un
     val mode by s.themeMode.collectAsStateWithLifecycle()
     val youtube by s.youtubeEnabled.collectAsStateWithLifecycle()
     val subs by s.subscriptionsTab.collectAsStateWithLifecycle()
+    val lodynet by s.lodynetEnabled.collectAsStateWithLifecycle()
     val claudeKey by s.claudeKey.collectAsStateWithLifecycle()
     val useClaude by s.useClaude.collectAsStateWithLifecycle()
     val kora by s.koraUrl.collectAsStateWithLifecycle()
@@ -170,22 +191,32 @@ private fun SettingsHome(onOpen: (SettingsPage) -> Unit, onOpenHistory: () -> Un
 
     AccountCard { onOpen(SettingsPage.ACCOUNT) }
     SettingsGroup {
-        SettingsRow("📊", "ملخص المشاهدات", if (month >= 60) "${month / 60} س ${month % 60} د هالشهر" else "$month د هالشهر", onOpenHistory)
+        SettingsRow("📊", "ملخص المشاهدات", if (month >= 60) "${month / 60} س ${month % 60} د هالشهر" else "$month د هالشهر", onClick = onOpenHistory)
         SettingsRow("📡", "حسابات IPTV", "${accounts.count { it.isComplete }} حسابات · المجلدات وشكل المباشر") { onOpen(SettingsPage.IPTV) }
     }
     SettingsGroup {
         if (isTv()) SettingsRow("📺", "متابعة المشاهدة على التلفزيون", if (watchNext) "مفعّلة" else "مطفية") { onOpen(SettingsPage.TV_ROW) }
-        SettingsRow("🎨", "المظهر", when (mode) { "light" -> "فاتح"; "dark" -> "داكن"; else -> "حسب الجهاز" }) { onOpen(SettingsPage.APPEARANCE) }
-        SettingsRow("📅", "اشتراكاتي", if (subs) "ظاهر في الشريط" else "مخفي") { onOpen(SettingsPage.YOUTUBE) }
+        SettingsRow("", "عرض الشاشة", "اعرض شاشة الجوال على التلفزيون أو شاشة السيارة", vector = WhIcons.Cast) { onOpen(SettingsPage.MIRROR) }
+        SettingsRow("🎨", "المظهر", when (mode) { "light" -> "فاتح"; "dark" -> "داكن"; "black" -> "أسود"; else -> "حسب الجهاز" }) { onOpen(SettingsPage.APPEARANCE) }
+        SettingsRow("📅", "يوتيوب واشتراكاتي", listOfNotNull("يوتيوب".takeIf { youtube }, "اشتراكاتي".takeIf { subs }).joinToString(" · ").ifEmpty { "مخفية" }) { onOpen(SettingsPage.YOUTUBE) }
+        SettingsRow("🎞️", "لودي نت (تجريبي)", if (lodynet) "مفعّل · مصدر إضافي للأعمال الهندية والآسيوية والتركية" else "مطفي · اضغط للتفعيل") { s.setLodynetEnabled(!lodynet) }
         SettingsRow("⬆️", "التحديثات وعن التطبيق", "النسخة ${com.alyoushw.watchhub.BuildConfig.VERSION_NAME}") { onOpen(SettingsPage.ABOUT) }
     }
     SettingsGroup {
-        SettingsRow("✨", "البحث الذكي بـ Claude", if (claudeKey.isNotBlank() && useClaude) "مفعّل" else "مطفي") { onOpen(SettingsPage.CLAUDE) }
         SettingsRow("⚽", "رابط كوره", android.net.Uri.parse(kora.ifBlank { KORA_HOME }).host.orEmpty()) { onOpen(SettingsPage.KORA) }
+        SettingsRow("🏟️", "مبارياتي", "الدوريات والأندية المفضلة") { onOpen(SettingsPage.MATCHES) }
         SettingsRow("🧩", "تطبيقاتي الإضافية", if (apps.isEmpty()) "ما فيه" else "${apps.size} تطبيقات") { onOpen(SettingsPage.APPS) }
     }
     val context = LocalContext.current
+    val cloudState by container.cloud.state.collectAsStateWithLifecycle()
+    if (cloudState is com.alyoushw.watchhub.data.CloudSync.State.SignedIn && container.cloud.isAdmin) {
+        val open by container.cloud.openReports.collectAsStateWithLifecycle()
+        SettingsGroup { SettingsRow("🛡️", "لوحة المدير", if (open > 0) "📨 $open بلاغ جديد" else "المسجلين وسجل مشاهدتهم") { onOpen(SettingsPage.ADMIN) } }
+    }
+    var reporting by remember { mutableStateOf(false) }
+    if (reporting) ReportDialog { reporting = false }
     SettingsGroup {
+        SettingsRow("📨", "أرسل مشكلة أو ملاحظة", "للمدير، ويوصله معها تفاصيل آخر مشكلة تشغيل") { reporting = true }
         SettingsRow("📤", "مشاركة التطبيق", "أرسل رابط التحميل لأصحابك") { shareApp(context) }
     }
 }
@@ -246,14 +277,15 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun SettingsRow(icon: String, title: String, subtitle: String, onClick: () -> Unit) {
+private fun SettingsRow(icon: String, title: String, subtitle: String, vector: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().focusFrame(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-            Text(icon, fontSize = 17.sp)
+            if (vector != null) androidx.compose.material3.Icon(vector, contentDescription = null, tint = Gold, modifier = Modifier.size(20.dp))
+            else Text(icon, fontSize = 17.sp)
         }
         Column(Modifier.weight(1f)) {
             Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
@@ -403,18 +435,37 @@ private fun AppPickerDialog(exclude: Set<String>, onDismiss: () -> Unit, onPick:
     )
 }
 
-/** «كوره»'s address: shown, and a field to change it only after asking. */
+/** «كوره»'s address: three fixed choices — original, VIP, or a link you add yourself. */
 @Composable
 private fun KoraLinkSection() {
     val settings = appContainer().settings
     val saved by settings.koraUrl.collectAsStateWithLifecycle()
+    // Which of the two built-in links is active now (blank counts as the original).
+    val active = saved.ifBlank { KORA_HOME }
+    val onOriginal = active == KORA_HOME
+    val onVip = active == KORA_VIP
+    val onCustom = !onOriginal && !onVip
     var editing by remember { mutableStateOf(false) }
-    var text by remember(saved, editing) { mutableStateOf(saved.ifBlank { KORA_HOME }) }
+    var text by remember(editing) { mutableStateOf(if (onCustom) active else "") }
+    val vipUser by settings.koraVipUser.collectAsStateWithLifecycle()
+    var vipEditing by remember { mutableStateOf(false) }
+    var vUser by remember(vipEditing) { mutableStateOf(vipUser) }
+    var vPass by remember(vipEditing) { mutableStateOf("") }
+
+    val koraTab by settings.koraTab.collectAsStateWithLifecycle()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(saved.ifBlank { KORA_HOME }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (!editing) {
-            OutlinedButton(modifier = Modifier.focusFrame(), onClick = { editing = true }) { Text("تغيير رابط كوره") }
-        } else {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("كوره في التبويبات الرئيسية", fontWeight = FontWeight.Bold)
+                Text("يطلع تبويب «كوره» تحت القنوات وقبل المفضلة", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            androidx.compose.material3.Switch(checked = koraTab, onCheckedChange = settings::setKoraTab, modifier = Modifier.focusFrame())
+        }
+        Text(active, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        KoraChoiceRow("الرابط الأصلي", KORA_HOME, selected = onOriginal) { settings.setKoraUrl(""); editing = false }
+        KoraChoiceRow("رابط VIP", KORA_VIP, selected = onVip) { settings.setKoraUrl(KORA_VIP); editing = false }
+        KoraChoiceRow("رابط أضيفه", if (onCustom) active else "اكتب رابطاً خاصاً بك", selected = onCustom) { editing = true }
+        if (editing) {
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
@@ -423,12 +474,66 @@ private fun KoraLinkSection() {
                 modifier = Modifier.fillMaxWidth().tvTextField(), keyboardOptions = tvKeyboard(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(modifier = Modifier.focusFrame(), onClick = { settings.setKoraUrl(text); editing = false }) { Text("حفظ") }
+                Button(modifier = Modifier.focusFrame(), onClick = { if (text.isNotBlank()) settings.setKoraUrl(text.trim()); editing = false }) { Text("حفظ") }
                 TextButton(modifier = Modifier.focusFrame(), onClick = { editing = false }) { Text("إلغاء") }
-                if (saved.isNotBlank()) {
-                    TextButton(modifier = Modifier.focusFrame(), onClick = { settings.setKoraUrl(""); editing = false }) { Text("الرابط الأصلي") }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+        Text("دخول VIP التلقائي", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            if (vipUser.isBlank())
+                "أدخل بيانات اشتراك ماجد سبورت مرة وحدة هنا — تتزامن لكل أجهزتك ويسجّل الدخول تلقائياً، بدون كتابة بالريموت."
+            else "محفوظ باسم: $vipUser — يسجّل تلقائياً على كل أجهزتك.",
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (!vipEditing) {
+            OutlinedButton(modifier = Modifier.focusFrame(), onClick = { vipEditing = true }) {
+                Text(if (vipUser.isBlank()) "أضف بيانات VIP" else "تعديل بيانات VIP")
+            }
+        } else {
+            OutlinedTextField(
+                value = vUser, onValueChange = { vUser = it },
+                label = { Text("اسم المستخدم") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().tvTextField(), keyboardOptions = tvKeyboard(),
+            )
+            OutlinedTextField(
+                value = vPass, onValueChange = { vPass = it },
+                label = { Text("كلمة المرور" + if (vipUser.isNotBlank()) " (اتركها فاضية للإبقاء على الحالية)" else "") },
+                singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth().tvTextField(), keyboardOptions = tvKeyboard(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(modifier = Modifier.focusFrame(), onClick = {
+                    if (vUser.isNotBlank()) settings.setKoraVip(vUser, vPass.ifBlank { settings.koraVipPass.value })
+                    vipEditing = false
+                }) { Text("حفظ") }
+                TextButton(modifier = Modifier.focusFrame(), onClick = { vipEditing = false }) { Text("إلغاء") }
+                if (vipUser.isNotBlank()) {
+                    TextButton(modifier = Modifier.focusFrame(), onClick = { settings.setKoraVip("", ""); vipEditing = false }) { Text("حذف") }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun KoraChoiceRow(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background((if (selected) scheme.primary.copy(alpha = 0.16f) else scheme.surfaceVariant.copy(alpha = 0.5f)))
+            .focusFrame(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(if (selected) "◉" else "◯", color = if (selected) scheme.primary else scheme.onSurfaceVariant)
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1)
         }
     }
 }
@@ -540,14 +645,21 @@ private fun XtreamSection(onOpen: () -> Unit) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "الصق حساباتك ويُضاف الكل دفعة. تقدر تكتبها بأي طريقة:\n" +
-                            "• سطر لكل حساب: الاسم | الهوست | المستخدم | المرور\n" +
-                            "• أو كل خانة بسطر مع اسمها (بأي ترتيب)، وافصل بين الحسابات بسطر فاضي:\n" +
-                            "   الاسم: سترونج\n   الهوست: http://...\n   المستخدم: ...\n   المرور: ...\n" +
-                            "• أو رابط Xtream (get.php).",
+                        "الصق بياناتك بأي شكل جاك (نسخ من واتساب أو تيليقرام)، والتطبيق يطلّع الهوست والمستخدم والمرور بروحه. مثال:\n" +
+                            "   Username : 123456789\n   Password : abcdef123\n   http://example-server.tv\n" +
+                            "ويقبل كذلك رابط Xtream (get.php)، أو سطر: الاسم | الهوست | المستخدم | المرور. افصل بين الحسابات بسطر فاضي.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    OutlinedButton(
+                        modifier = Modifier.focusFrame(),
+                        onClick = {
+                            val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                            val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            if (text.isBlank()) android.widget.Toast.makeText(context, "الحافظة فاضية", android.widget.Toast.LENGTH_SHORT).show()
+                            else importText = if (importText.isBlank()) text else importText + "\n\n" + text
+                        },
+                    ) { Text("📋 الصق من الحافظة") }
                     OutlinedTextField(
                         value = importText,
                         onValueChange = { importText = it },
@@ -555,18 +667,24 @@ private fun XtreamSection(onOpen: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().tvTextField(),
                         minLines = 4,
                     )
-                    Text(
-                        if (importText.isBlank()) "" else "جاهز للإضافة: ${parsed.size} حساب",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    if (importText.isNotBlank()) {
+                        if (parsed.isEmpty()) Text("ما قدرت أتعرّف على حساب. تأكد إن فيه هوست ومستخدم ومرور.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                        else {
+                            Text("تعرّفت على ${parsed.size} حساب:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            parsed.forEach { a ->
+                                Text("• ${a.name.ifBlank { a.host.substringAfter("://") }} — ${a.host.substringAfter("://")} · ${a.username}",
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     modifier = Modifier.focusFrame(),
+                    enabled = parsed.isNotEmpty(),
                     onClick = {
-                        parsed.forEach { container.settings.saveXtreamAccount(it) }
+                        parsed.forEachIndexed { i, a -> container.settings.saveXtreamAccount(a.copy(name = a.name.ifBlank { "حساب ${container.settings.xtreamAccounts.value.size + i + 1}" })) }
                         importOpen = false
                         importText = ""
                         android.widget.Toast.makeText(context, "تمت إضافة ${parsed.size} حساب", android.widget.Toast.LENGTH_SHORT).show()
@@ -595,15 +713,43 @@ private fun XtreamSection(onOpen: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(acc.label, fontWeight = FontWeight.Bold)
+                    Text(acc.label, fontWeight = FontWeight.Bold, color = if (acc.off) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
                     Text(
-                        acc.host.substringAfter("://") + if (acc.id == active.id && accounts.size > 1) "  ·  المعروض الحين" else "",
+                        acc.host.substringAfter("://") + (if (acc.off) "  ·  مقفل" else if (acc.id == active.id && accounts.size > 1) "  ·  المعروض الحين" else ""),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
+                    // Enabled accounts show how many channels, films and series they carry (counted once, then kept).
+                    if (!acc.off && acc.isComplete) {
+                        // Counting loads every list of the account (tens of thousands of items): it is never done
+                        // on its own when this page opens (that made the TV freeze), only when asked, one at a time.
+                        var counts by remember(acc.id) { mutableStateOf(container.xtream.cachedCounts(acc)) }
+                        var busy by remember(acc.id) { mutableStateOf(false) }
+                        var retry by remember(acc.id) { mutableStateOf(0) }
+                        LaunchedEffect(acc.id, retry) {
+                            if (retry > 0) { busy = true; counts = runCatching { container.xtream.counts(acc) }.getOrNull(); busy = false }
+                        }
+                        if (busy) Text("…نحسب المحتوى", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else if (counts == null) Text(
+                            "اضغط لحساب عدد القنوات والأفلام", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.focusFrame().clickable { retry++ },
+                        ) else counts?.let { (live, movie, series) ->
+                            fun n(v: Int) = if (v < 0) "؟" else "%,d".format(v)
+                            val partial = live < 0 || movie < 0 || series < 0
+                            Text(
+                                "📺 ${n(live)} قناة   ·   🎬 ${n(movie)} فيلم   ·   🎞 ${n(series)} مسلسل" + if (partial) "   ·   اضغط للإعادة" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (partial) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                modifier = if (partial) Modifier.focusFrame().clickable { retry++ } else Modifier,
+                            )
+                        } ?: Text("…نحسب المحتوى", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 TextButton(modifier = Modifier.focusFrame(), onClick = { editing = acc }) { Text("تعديل") }
+                // Switch an account off (it stays in the list, nothing uses it) or on again.
+                Switch(checked = !acc.off, onCheckedChange = { container.settings.saveXtreamAccount(acc.copy(off = !it)) })
             }
         }
         if (editing == null) {
@@ -698,7 +844,7 @@ private fun XtreamAccountForm(initial: XtreamAccount, onDone: () -> Unit) {
                 // Never disabled: a disabled button is skipped by the TV remote.
                 enabled = !testing,
                 onClick = {
-                    if (!draft.isComplete) {
+                    if (!draft.hasLogin) {
                         result = "كمّل البيانات: " + listOfNotNull(
                             "الهوست".takeIf { host.isBlank() },
                             "اسم المستخدم".takeIf { username.isBlank() },
@@ -765,7 +911,7 @@ private fun AppearanceSection() {
     val accent by container.settings.accent.collectAsStateWithLifecycle()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("dark" to "🌙 داكن", "light" to "☀️ نهاري", "system" to "حسب الجهاز").forEach { (key, label) ->
+            listOf("dark" to "داكن", "black" to "أسود (OLED)", "light" to "نهاري", "system" to "حسب الجهاز").forEach { (key, label) ->
                 FilterChip(
                     modifier = Modifier.focusFrame(),
                     selected = mode == key,
@@ -773,6 +919,44 @@ private fun AppearanceSection() {
                     label = { Text(label) },
                 )
             }
+        }
+        if (mode == "black") Text("أسود كامل: أريح للعين بالليل ويوفّر البطارية في شاشات OLED.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (isTv()) {
+            val saver by container.settings.screensaverMinutes.collectAsStateWithLifecycle()
+            Text("شاشة الانتظار", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "مطفأة", 5 to "بعد 5 دقايق", 10 to "بعد 10 دقايق", 20 to "بعد 20 دقيقة").forEach { (m, label) ->
+                    FilterChip(
+                        modifier = Modifier.focusFrame(),
+                        selected = saver == m,
+                        onClick = { container.settings.setScreensaverMinutes(m) },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            Text("إذا ما ضغطت الريموت: الساعة، وكمّل المشاهدة، والمباراة الجاية. أي زر يرجّعك، وOK يشغّل.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            androidx.compose.material3.OutlinedButton(
+                modifier = Modifier.focusFrame(),
+                onClick = {
+                    val ok = runCatching {
+                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_DREAM_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.isSuccess
+                    if (!ok) android.widget.Toast.makeText(ctx, "تلفازك ما يسمح يختار شاشة توقف من تطبيق", android.widget.Toast.LENGTH_LONG).show()
+                },
+            ) { Text("خلها شاشة التوقف للتلفاز كله") }
+            Text("اختياري: تطلع حتى وأنت برا التطبيق. من القائمة اللي تنفتح اختر Watch Hub. بعض تلفزيونات Google TV ما تعرض هالاختيار.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (!isTv()) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            var car by remember { mutableStateOf(carHomeOn(ctx)) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("واجهة السيارة", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                androidx.compose.material3.Switch(checked = car, modifier = Modifier.focusFrame(), onCheckedChange = {
+                    car = it; ctx.getSharedPreferences("car", android.content.Context.MODE_PRIVATE).edit().putBoolean("home", it).apply()
+                })
+            }
+            Text("في شاشة السيارة العريضة: التطبيق يفتح على أزرار كبيرة (يوتيوب، القنوات، المباريات).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text("اللون", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -814,9 +998,12 @@ private fun AccountSection() {
     val tv = isTv()
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    var showCode by remember { mutableStateOf(false) }
+    // Which code dialog is open: "qr" (a signed-in phone scans it) or "code" (google.com/device).
+    var loginDialog by remember { mutableStateOf<String?>(null) }
+    var showEmail by remember { mutableStateOf(false) }
     var editUrl by remember(webUrl) { mutableStateOf(webUrl) }
     var showUrl by remember { mutableStateOf(false) }
+    var pinAsk by remember { mutableStateOf(0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (val st = state) {
@@ -844,6 +1031,18 @@ private fun AccountSection() {
                     }
                     TextButton(modifier = Modifier.focusFrame(), onClick = { cloud.signOut() }) { Text("خروج") }
                 }
+                TextButton(modifier = Modifier.focusFrame(), onClick = { pinAsk = if (cloud.hasPin()) 3 else 2 }) {
+                    Text(if (cloud.hasPin()) "🔒 الرقم السري مفعّل — تغيير أو إلغاء" else "🔒 إضافة رقم سري لحماية الحساب (اختياري)")
+                }
+                when (pinAsk) {
+                    2 -> PinDialog("اختر رقم سري من 4 أرقام", { c -> cloud.setPin(c); true }) { pinAsk = 0 }
+                    3 -> PinDialog("اكتب الرقم الحالي", { cloud.checkPin(it) }) { ok -> pinAsk = if (ok) 4 else 0 }
+                    4 -> androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { pinAsk = 0 }, title = { Text("الرقم السري") },
+                        confirmButton = { TextButton(onClick = { pinAsk = 2 }) { Text("رقم جديد") } },
+                        dismissButton = { TextButton(onClick = { cloud.setPin(null); pinAsk = 0 }) { Text("إلغاء الرقم") } },
+                    )
+                }
                 Text(
                     "المفضلة، وتابع المشاهدة (لين الثانية اللي وقفت عندها)، وحسابات Xtream تتحدّث على كل جهاز داخل بنفس الحساب.",
                     style = MaterialTheme.typography.bodySmall,
@@ -853,12 +1052,13 @@ private fun AccountSection() {
             com.alyoushw.watchhub.data.CloudSync.State.SignedOut -> {
                 GuestNote(onCleared = { message = "✓ انمسحت بيانات الزائر من هذا الجهاز" })
                 Text(
-                    "سجّل دخولك بحساب Google، وكل أجهزتك (الجوال والتلفاز والموقع) تصير على نفس القائمة ونفس «تابع المشاهدة». " +
+                    "سجّل دخولك (بـ Google أو بالباركود أو بالإيميل وكلمة المرور)، وكل أجهزتك (الجوال والتلفاز والموقع) تصير على نفس القائمة ونفس «تابع المشاهدة». " +
                         "توقف حلقة في الجوال، وتكملها في التلفاز من نفس الثانية.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Every device offers the same ways in: Google, a QR code a signed-in phone approves, or email + password.
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!tv) {
                         Button(
                             modifier = Modifier.focusFrame(),
@@ -878,12 +1078,14 @@ private fun AccountSection() {
                             },
                         ) { Text(if (busy) "جاري الدخول…" else "سجّل دخول بـ Google") }
                     }
-                    if (cloud.config?.deviceLogin == true || tv) {
-                        if (tv) {
-                            Button(modifier = Modifier.focusFrame(), onClick = { showCode = true }) { Text("سجّل دخول برمز") }
-                        } else {
-                            OutlinedButton(modifier = Modifier.focusFrame(), onClick = { showCode = true }) { Text("دخول برمز") }
-                        }
+                    if (cloud.config?.qrLogin == true) {
+                        if (tv) Button(modifier = Modifier.focusFrame(), onClick = { loginDialog = "qr" }) { Text("سجّل دخول بالباركود") }
+                        else OutlinedButton(modifier = Modifier.focusFrame(), onClick = { loginDialog = "qr" }) { Text("بالباركود") }
+                    }
+                    OutlinedButton(modifier = Modifier.focusFrame(), onClick = { showEmail = !showEmail }) { Text("بالإيميل وكلمة المرور") }
+                    if (showEmail) EmailLoginForm(onDone = { showEmail = false })
+                    if (cloud.config?.deviceLogin == true) {
+                        OutlinedButton(modifier = Modifier.focusFrame(), onClick = { loginDialog = "code" }) { Text("دخول برمز (google.com/device)") }
                     }
                 }
             }
@@ -931,16 +1133,78 @@ private fun AccountSection() {
         }
     }
 
-    var googleCode by remember { mutableStateOf(false) }
     val done: (Boolean) -> Unit = { ok ->
-        showCode = false
-        googleCode = false
+        loginDialog = null
         if (ok) android.widget.Toast.makeText(context, "✓ دخلت، ونزامن الحين", android.widget.Toast.LENGTH_SHORT).show()
     }
-    when {
-        // TV with "scan to sign in" set up: a QR code a signed-in phone approves.
-        showCode && !googleCode && cloud.config?.qrLogin == true && tv -> PairingDialog(onDone = done, onUseGoogleCode = { googleCode = true })
-        showCode -> DeviceLoginDialog(onDone = done)
+    when (loginDialog) {
+        // A QR code a signed-in phone (the app or the web) scans and approves.
+        "qr" -> PairingDialog(onDone = done, onUseGoogleCode = { loginDialog = "code" })
+        "code" -> DeviceLoginDialog(onDone = done)
+    }
+}
+
+/** Email + password: sign in, create an account, or get a link to set a password (also for an account that only used Google). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EmailLoginForm(onDone: () -> Unit) {
+    val cloud = appContainer().cloud
+    val scope = rememberCoroutineScope()
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    fun run(okText: String? = null, block: suspend () -> Unit) {
+        busy = true
+        message = null
+        scope.launch {
+            try {
+                block()
+                if (okText != null) message = okText else onDone()
+            } catch (e: com.alyoushw.watchhub.data.CloudException) {
+                message = e.message
+            }
+            busy = false
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
+            label = { Text("الإيميل") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().tvTextField(),
+            keyboardOptions = tvKeyboard(androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email)),
+        )
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("كلمة المرور") },
+            singleLine = true,
+            visualTransformation = if (showPassword) androidx.compose.ui.text.input.VisualTransformation.None
+            else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            // The eye shows the password so it can be checked while typing (no eye icon in the icon set we use).
+            trailingIcon = {
+                IconButton(modifier = Modifier.focusFrame(CircleShape), onClick = { showPassword = !showPassword }) {
+                    Text("👁", fontSize = 20.sp, modifier = Modifier.alpha(if (showPassword) 1f else 0.45f))
+                }
+            },
+            modifier = Modifier.fillMaxWidth().tvTextField(),
+            keyboardOptions = tvKeyboard(androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password)),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Button(modifier = Modifier.focusFrame(), enabled = !busy, onClick = { run { cloud.signInWithEmail(email, password) } }) {
+                Text(if (busy) "جاري…" else "دخول")
+            }
+            OutlinedButton(modifier = Modifier.focusFrame(), enabled = !busy, onClick = { run { cloud.signUpWithEmail(email, password) } }) { Text("حساب جديد") }
+            TextButton(
+                modifier = Modifier.focusFrame(),
+                enabled = !busy,
+                onClick = { run("✓ أرسلنا رابط كلمة المرور لإيميلك، افتحه وحدّد كلمة مرور") { cloud.sendPasswordReset(email) } },
+            ) { Text("نسيت كلمة المرور") }
+        }
+        message?.let { Text(it, color = if (it.startsWith("✓")) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error) }
     }
 }
 
@@ -1002,7 +1266,7 @@ private fun DeviceLoginDialog(onDone: (Boolean) -> Unit) {
 
 /** A QR code for [text] (zxing), drawn as an image. */
 @Composable
-private fun QrCode(text: String, modifier: Modifier = Modifier) {
+internal fun QrCode(text: String, modifier: Modifier = Modifier) {
     val bitmap = remember(text) {
         runCatching {
             val m = com.google.zxing.qrcode.QRCodeWriter().encode(text, com.google.zxing.BarcodeFormat.QR_CODE, 300, 300)
@@ -1071,7 +1335,7 @@ private fun GuestNote(onCleared: () -> Unit) {
  * web app) and approves with one tap; the TV then signs in to the same account by itself.
  */
 @Composable
-private fun PairingDialog(onDone: (Boolean) -> Unit, onUseGoogleCode: () -> Unit) {
+internal fun PairingDialog(onDone: (Boolean) -> Unit, onUseGoogleCode: () -> Unit) {
     val cloud = appContainer().cloud
     var pairing by remember { mutableStateOf<com.alyoushw.watchhub.data.Pairing?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1091,7 +1355,7 @@ private fun PairingDialog(onDone: (Boolean) -> Unit, onUseGoogleCode: () -> Unit
 
     AlertDialog(
         onDismissRequest = { onDone(false) },
-        title = { Text("سجّل دخول بجوالك") },
+        title = { Text("الدخول بالباركود") },
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 val p = pairing
@@ -1099,7 +1363,7 @@ private fun PairingDialog(onDone: (Boolean) -> Unit, onUseGoogleCode: () -> Unit
                     error != null -> Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
                     p == null -> CircularProgressIndicator()
                     else -> {
-                        Text("صوّر الرمز بكاميرا جوالك:", style = MaterialTheme.typography.bodyMedium)
+                        Text("صوّر الرمز بكاميرا جوال داخل حسابك:", style = MaterialTheme.typography.bodyMedium)
                         Box(Modifier.clip(RoundedCornerShape(12.dp)).background(androidx.compose.ui.graphics.Color.White).padding(10.dp)) {
                             QrCode(p.url, Modifier.size(210.dp))
                         }
@@ -1128,6 +1392,31 @@ private fun PairingDialog(onDone: (Boolean) -> Unit, onUseGoogleCode: () -> Unit
  * Phone: a TV's QR code was opened here. Shows which device is asking, and lets it in to this
  * account with one tap (or refuses it). Shown over any screen (see Root).
  */
+/** Shown on a device that someone re-logged in remotely from «أجهزتي»: accept or reject, with the account name. */
+@Composable
+fun ReloginApprovalDialog() {
+    val cloud = appContainer().cloud
+    val pending by cloud.pendingRelogin.collectAsStateWithLifecycle()
+    val p = pending ?: return
+    AlertDialog(
+        onDismissRequest = { /* a choice is required */ },
+        title = { Text("طلب تسجيل دخول") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("أحد يبي يسجّل دخول هذا الجهاز بحساب:", fontWeight = FontWeight.Bold)
+                Text(p.accountName.ifBlank { "حساب Watch Hub" }, color = Gold)
+                Text(
+                    "لو وافقت، بيدخل هذا الجهاز بالحساب وتظهر مفضلته وتابع المشاهدة وحسابات Xtream. وافق بس إذا أنت صاحب الطلب.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { cloud.acceptRelogin() }) { Text("قبول", color = Gold) } },
+        dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { cloud.rejectRelogin() }) { Text("رفض", color = MaterialTheme.colorScheme.error) } },
+    )
+}
+
 @Composable
 fun PairApprovalDialog() {
     val cloud = appContainer().cloud
@@ -1278,6 +1567,77 @@ private fun LiveLookSection() {
             Text("واجهة المجلدات", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
             androidx.compose.material3.Switch(checked = on, onCheckedChange = settings::setLiveFolderUi, modifier = Modifier.focusFrame())
         }
+        // Optional: the last 30 minutes of a channel kept on the device, for «رجوع للخلف» on any channel.
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val prefs = remember { ctx.getSharedPreferences("player", android.content.Context.MODE_PRIVATE) }
+        var buffer by remember { mutableStateOf(prefs.getBoolean("liveBuffer", false)) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("احفظ آخر 30 دقيقة من البث", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            androidx.compose.material3.Switch(checked = buffer, onCheckedChange = { buffer = it; prefs.edit().putBoolean("liveBuffer", it).apply() }, modifier = Modifier.focusFrame())
+        }
+        Text(
+            "ترجع للخلف في أي قناة حتى لو مزودك ما يحفظ أرشيف، من وقت ما فتحت القناة. ما ياخذ نت زيادة، " +
+                "بس ياخذ مساحة لين 1 إلى 2 جيجا وأنت تتفرج، وتنمسح أول ما تطلع من القناة. انتبه لو جهازك مساحته قليلة.",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (buffer) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        var dual by remember { mutableStateOf(prefs.getBoolean("dualOn", false)) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("مباراتين في شاشة وحدة", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            androidx.compose.material3.Switch(checked = dual, onCheckedChange = { dual = it; prefs.edit().putBoolean("dualOn", it).apply() }, modifier = Modifier.focusFrame())
+        }
+        Text(
+            "يطلع زر «مباراة ثانية» في المشغّل: الشاشة تنقسم نصين وتختار صوت أي وحدة. يحتاج جهاز قوي ونت قوي، " +
+                "وبعض المزودين يسمحون بقناة وحدة بس فما تشتغل الثانية.",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (dual) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** «التحميل التلقائي بالليل»: off by default; the hours and the space it may use. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NightDownloadsSection() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { com.alyoushw.watchhub.data.NightDownloadsWorker.prefs(ctx) }
+    var on by remember { mutableStateOf(prefs.getBoolean(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_ON, false)) }
+    var start by remember { mutableStateOf(prefs.getInt(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_START, 1)) }
+    var cap by remember { mutableStateOf(prefs.getInt(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_CAP_GB, 10)) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle("التحميل التلقائي بالليل")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("حمّل الحلقات الجاية بالليل", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            androidx.compose.material3.Switch(checked = on, modifier = Modifier.focusFrame(), onCheckedChange = {
+                on = it
+                prefs.edit().putBoolean(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_ON, it).apply()
+                runCatching { com.alyoushw.watchhub.data.NightDownloadsWorker.schedule(ctx) }
+            })
+        }
+        Text(
+            "المسلسلات اللي تتابعها من حساباتك: أول حلقتين بعد آخر حلقة شفتها تنحمّل بالليل، على الواي فاي بس، " +
+                "وتلقاها في التحميلات تشتغل بدون نت. ياخذ مساحة (الحلقة تقريباً نص جيجا)، فاختر الحد.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (on) {
+            Text("الوقت", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "12 لين 5", 1 to "1 لين 6", 2 to "2 لين 7", 3 to "3 لين 8").forEach { (h, label) ->
+                    FilterChip(modifier = Modifier.focusFrame(), selected = start == h, label = { Text(label) }, onClick = {
+                        start = h; prefs.edit().putInt(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_START, h).apply()
+                    })
+                }
+            }
+            Text("أقصى مساحة للتحميلات", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(5, 10, 20).forEach { g ->
+                    FilterChip(modifier = Modifier.focusFrame(), selected = cap == g, label = { Text("$g جيجا") }, onClick = {
+                        cap = g; prefs.edit().putInt(com.alyoushw.watchhub.data.NightDownloadsWorker.KEY_CAP_GB, g).apply()
+                    })
+                }
+            }
+        }
     }
 }
 
@@ -1288,12 +1648,81 @@ private fun LiveLookSection() {
 @Composable
 private fun YouTubeSection() {
     val settings = appContainer().settings
+    val on by settings.youtubeEnabled.collectAsStateWithLifecycle()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "يطلع لك تبويب «يوتيوب»: واجهة يوتيوب نفسها بحسابك، وتقدر تبدّل بين واجهة الجوال والعادية والتلفاز. " +
+                "ومن تطبيق يوتيوب: مشاركة ← «افتح في Watch Hub» يفتح المقطع هنا.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("تفعيل يوتيوب", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            androidx.compose.material3.Switch(checked = on, onCheckedChange = settings::setYoutubeEnabled, modifier = Modifier.focusFrame())
+        }
         val subs by settings.subscriptionsTab.collectAsStateWithLifecycle()
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("إظهار تبويب «اشتراكاتي»", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
             androidx.compose.material3.Switch(checked = subs, onCheckedChange = settings::setSubscriptionsTab, modifier = Modifier.focusFrame())
         }
+        YouTubeAutoStartRows()
+    }
+}
+
+/** Opening YouTube by itself (car boxes like Carlinkit): at start-up, and whenever the app opens. */
+@Composable
+private fun YouTubeAutoStartRows() {
+    val context = LocalContext.current
+    val auto = com.alyoushw.watchhub.player.YouTubeAutoStart
+    var boot by remember { mutableStateOf(auto.onBoot(context)) }
+    var launch by remember { mutableStateOf(auto.onLaunch(context)) }
+    // Checked again when coming back from Android's settings.
+    var needsOverlay by remember { mutableStateOf(auto.needsOverlay(context)) }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(owner) {
+        val o = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) needsOverlay = auto.needsOverlay(context) }
+        owner.lifecycle.addObserver(o)
+        onDispose { owner.lifecycle.removeObserver(o) }
+    }
+    HorizontalDivider()
+    Text("التشغيل التلقائي (للسيارة)", fontWeight = FontWeight.Bold)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("افتح يوتيوب أول ما يشتغل الجهاز", fontWeight = FontWeight.Medium)
+            Text("أول ما تشغّل السيارة ويشتغل الجهاز (مثل Carlinkit)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(checked = boot, onCheckedChange = { boot = it; auto.setOnBoot(context, it) }, modifier = Modifier.focusFrame())
+    }
+    if (boot && needsOverlay) {
+        Text(
+            "عشان يقدر يفتح بنفسه، فعّل لـ Watch Hub إذن «الظهور فوق التطبيقات».",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(modifier = Modifier.focusFrame(), onClick = { runCatching { context.startActivity(auto.overlaySettings(context)) } }) {
+            Text("فعّل الإذن")
+        }
+    }
+    if (boot) {
+        var wait by remember { mutableStateOf(auto.delay(context)) }
+        Text("انتظر قبل الفتح (عشان واجهة السيارة ما تغطي يوتيوب)", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "بدون", 10 to "10 ث", 20 to "20 ث", 30 to "30 ث").forEach { (n, label) ->
+                androidx.compose.material3.FilterChip(
+                    modifier = Modifier.focusFrame(), selected = wait == n,
+                    onClick = { wait = n; auto.setDelay(context, n) }, label = { Text(label) },
+                )
+            }
+        }
+        auto.log(context)?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("افتح يوتيوب على طول لما أفتح التطبيق", fontWeight = FontWeight.Medium)
+            Text("بدون ما تروح لتبويب يوتيوب، والرجوع يوديك للتطبيق", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(checked = launch, onCheckedChange = { launch = it; auto.setOnLaunch(context, it) }, modifier = Modifier.focusFrame())
     }
 }
 

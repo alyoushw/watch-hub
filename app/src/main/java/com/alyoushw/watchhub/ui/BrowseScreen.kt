@@ -60,6 +60,8 @@ class BrowseViewModel(private val container: AppContainer, val request: BrowseRe
     private var totalPages = 1
     val reachedEnd: Boolean get() = page >= totalPages
 
+    private val pager = request?.pager?.invoke()
+
     init {
         loadMore()
     }
@@ -71,7 +73,7 @@ class BrowseViewModel(private val container: AppContainer, val request: BrowseRe
             loading = true
             error = null
             try {
-                val response = container.api.page(req.source, page + 1)
+                val response = pager?.invoke(page + 1) ?: container.api.page(req.source, page + 1)
                 page = response.page.coerceAtLeast(page + 1)
                 totalPages = response.totalPages.coerceIn(1, MAX_PAGES)
                 total = response.totalResults
