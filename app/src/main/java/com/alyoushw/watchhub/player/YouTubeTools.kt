@@ -149,6 +149,10 @@ private val HistoryIcon = vec(
     "History",
     "M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z",
 )
+private val YouTubeHomeIcon = vec(
+    "YouTubeHome",
+    "M18 5H6a4 4 0 0 0-4 4v6a4 4 0 0 0 4 4h12a4 4 0 0 0 4-4V9a4 4 0 0 0-4-4zm2 10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2zM10 9v6l5-3z",
+)
 private val MicIcon = vec(
     "Mic",
     "M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z",
@@ -180,6 +184,7 @@ internal fun BoxScope.ToolBar(
     onVoice: () -> Unit,
     onHistory: () -> Unit,
     onTypeSearch: () -> Unit = {},
+    onYouTubeHome: () -> Unit = {},
 ) {
     val mode = tools.show.intValue
     var recent by remember { mutableStateOf(true) }
@@ -213,7 +218,8 @@ internal fun BoxScope.ToolBar(
     AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(align).then(position)) {
         val content: @Composable () -> Unit = {
             ToolButton(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", btn, modifier = Modifier.focusRequester(backFocus), onClick = onBack)
-            if (tools.home.value) ToolButton(Icons.Filled.Home, "الرئيسية", btn, onClick = onHome)
+            if (tools.home.value) ToolButton(Icons.Filled.Home, "رئيسية التطبيق", btn, onClick = onHome)
+            ToolButton(YouTubeHomeIcon, "رئيسية يوتيوب", btn, gold = true, onClick = onYouTubeHome)
             if (tools.size.value) ToolButton(PlayerIcons.Aspect, "أبعاد الصورة", btn, highlight = sizeChanged, onClick = onSize)
             if (tvInterface && tools.remote.value) ToolButton(RemoteIcon, "ريموت على الشاشة", btn, highlight = remoteOn, onClick = onRemote)
             ToolButton(Icons.Filled.Search, "بحث بالكتابة", btn, onClick = onTypeSearch)
@@ -259,6 +265,7 @@ private fun ToolButton(
     size: androidx.compose.ui.unit.Dp,
     highlight: Boolean = false,
     modifier: Modifier = Modifier,
+    gold: Boolean = false,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -272,7 +279,7 @@ private fun ToolButton(
             .clickable(onClickLabel = description, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, description, tint = if (focused) Color.Black else if (highlight) Gold else Color.White, modifier = Modifier.size(size * 0.55f))
+        Icon(icon, description, tint = if (focused) Color.Black else if (highlight || gold) Gold else Color.White, modifier = Modifier.size(size * 0.55f))
     }
 }
 

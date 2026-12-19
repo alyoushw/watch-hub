@@ -236,6 +236,7 @@ class YouTubeTvActivity : ComponentActivity() {
                     onVoice = ::startVoice,
                     onHistory = ::openHistory,
                     onSearch = ::searchFor,
+                    onYouTubeHome = ::youTubeHome,
                     controlsAt = controlsAt.longValue,
                     videoPaused = videoPaused.value,
                     videoTitle = videoTitle.value,
@@ -334,6 +335,11 @@ class YouTubeTvActivity : ComponentActivity() {
         val host = w.url?.let { android.net.Uri.parse(it).host }?.takeIf { it.endsWith("youtube.com") }
             ?: android.net.Uri.parse(Interfaces[ui.intValue].url).host ?: "m.youtube.com"
         w.loadUrl("https://$host/feed/history")
+    }
+
+    /** «رئيسية يوتيوب»: YouTube's own home (the suggestions for the account) in the look in use. */
+    private fun youTubeHome() {
+        web?.loadUrl(Interfaces[ui.intValue].url)
     }
 
     private fun searchFor(text: String) {
@@ -1050,6 +1056,7 @@ private fun YouTubeScreen(
     onVoice: () -> Unit,
     onHistory: () -> Unit,
     onSearch: (String) -> Unit,
+    onYouTubeHome: () -> Unit,
     controlsAt: Long,
     videoPaused: Boolean,
     videoTitle: Pair<String, String>,
@@ -1183,6 +1190,7 @@ private fun YouTubeScreen(
                     onVoice = onVoice,
                     onHistory = onHistory,
                     onTypeSearch = { typing = true },
+                    onYouTubeHome = onYouTubeHome,
                 )
             }
             if (typing) TypeSearchDialog(onSearch = { typing = false; onSearch(it) }, onClose = { typing = false })
