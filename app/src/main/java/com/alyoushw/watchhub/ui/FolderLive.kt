@@ -269,7 +269,7 @@ private val folderJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = t
 @kotlinx.serialization.Serializable
 private class FolderDisk(val key: String, val at: Long, val sections: List<Section>)
 
-private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v4|$it" }
+private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v5|$it" }
 
 /** The lookup map is derived from the tree, so only the tree itself is stored on disk. */
 private fun rebuildAll(sections: List<Section>): Map<String, ChannelNode> {
@@ -496,7 +496,7 @@ private fun buildFolderTree(loaded: List<Triple<XtreamAccount, Map<String, Strin
                 val section = sectionOf(combined)
                 val bLabel = brandOf(catName, name)
                 // Sports: every HDR feed in one «HDR» folder; «4K» with no number (or 3840/2160p, event only) is the real 4K.
-                val special = if (section == "رياضة") specialQuality(name) else null
+                val special = if (section == "رياضة") specialQuality(name)?.takeUnless { it == "4k-real" && bLabel == "ألوان" } else null // ألوان has no real 4K
                 val num = if (special != null) null else numberOf(name)
                 val qLabel = when (special) { "hdr" -> "HDR"; "4k-real" -> "4K"; else -> qualityLabel(name) }
                 val chTitle = when (special) {
