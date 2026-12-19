@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -379,7 +380,8 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
             }
             val team = if (e.teamId == m.homeId) m.home else if (e.teamId == m.awayId) m.away else ""
             val clip = clips.getOrNull(index)
-            Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { env.play(clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // The row is tapped on a phone, but never takes the remote's focus: a focused row hid its own play and X buttons from the D-pad.
+            Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusProperties { canFocus = false }.clickable { env.play(clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(e.minute, Modifier.width(44.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
                 if (e.player.isNotBlank()) PlayerAvatar(e.player, null, 34.dp, m.leagueSlug)
@@ -390,7 +392,7 @@ private fun EventsPane(m: LiveMatch, d: MatchDetails, videos: List<com.alyoushw.
                     if (clip == null) notes.getOrNull(index)?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
                 if (refs.getOrNull(index)?.isGoal == true) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (clip != null) GoalPlayMark()
+                    if (clip != null) GoalPlayMark { env.play(clip) }
                     if (e.player.isNotBlank()) GoalXButton(e.player, e.minute, m.startMs)
                 }
             }
@@ -591,7 +593,8 @@ private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw
                 e.type.startsWith("هدف") -> "⚽"; e.type == "بطاقة صفراء" -> "🟨"; e.type == "بطاقة حمراء" -> "🟥"; e.type == "تبديل" -> "🔁"; else -> "•"
             }
             val clip = clips.getOrNull(index)
-            Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusFrame(RoundedCornerShape(10.dp)).clickable { env.play(clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // The row is tapped on a phone, but never takes the remote's focus: a focused row hid its own play and X buttons from the D-pad.
+            Row(Modifier.fillMaxWidth().then(if (clip != null) Modifier.focusProperties { canFocus = false }.clickable { env.play(clip) } else Modifier), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(e.minute, Modifier.width(48.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Text(icon, fontSize = 18.sp)
                 if (e.player.isNotBlank()) PlayerAvatar(e.player, lineupIds[e.player], 34.dp, m.leagueSlug)
@@ -606,7 +609,7 @@ private fun TifoEventsPane(m: LiveMatch, t: TifoMatch, videos: List<com.alyoushw
                     if (clip == null) notes.getOrNull(index)?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
                 if (refs.getOrNull(index)?.isGoal == true) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (clip != null) GoalPlayMark()
+                    if (clip != null) GoalPlayMark { env.play(clip) }
                     if (e.player.isNotBlank()) GoalXButton(e.player, e.minute, m.startMs)
                 }
             }

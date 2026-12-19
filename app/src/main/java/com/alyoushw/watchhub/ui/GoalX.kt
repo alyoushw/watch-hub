@@ -65,8 +65,9 @@ private val NameSuffixes = setOf("jr", "sr", "junior", "ii", "iii", "iv")
 
 /** The small round play button of a goal that has its clip (the row itself plays it). */
 @Composable
-internal fun GoalPlayMark() {
-    Box(Modifier.size(32.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
+internal fun GoalPlayMark(onClick: () -> Unit) {
+    // Its own button, so the TV remote can reach it (and the X button beside it).
+    Box(Modifier.size(32.dp).focusFrame(CircleShape).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(Icons.Filled.PlayArrow, contentDescription = "الهدف", tint = Color(0xFF111111), modifier = Modifier.size(20.dp))
     }
 }
