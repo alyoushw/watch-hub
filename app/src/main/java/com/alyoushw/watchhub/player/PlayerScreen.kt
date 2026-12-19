@@ -177,7 +177,7 @@ fun PlayerScreen(
     /** «تحميل»: saves the episode or movie being played (none for live channels). */
     onDownload: (() -> Unit)? = null,
 ) {
-    val title = session.title + session.source?.let { "  ·  $it" }.orEmpty()
+    val title = session.title
     val subtitle = session.subtitle
     val live = session.live
     val context = LocalContext.current
@@ -861,6 +861,8 @@ fun PlayerScreen(
                         subtitle = subtitle,
                         live = live,
                         number = session.number,
+                        server = session.source,
+                        serverColor = ServerColors[session.sourceIndex % ServerColors.size],
                         filter = session.filter,
                         badges = info?.badges.orEmpty(),
                         sleepLeft = sleepLeft,
@@ -1115,6 +1117,8 @@ private fun Controls(
     subtitle: String?,
     live: Boolean,
     number: Int?,
+    server: String? = null,
+    serverColor: Color = Gold,
     filter: String?,
     badges: List<String>,
     sleepLeft: String?,
@@ -1166,6 +1170,13 @@ private fun Controls(
                     color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 subtitle?.let { Text(it, color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                // The IPTV account on its own line (a long channel name used to cut it off), in the server lists' colour.
+                server?.let {
+                    Text(
+                        it, color = serverColor, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        modifier = Modifier.padding(top = 3.dp).clip(RoundedCornerShape(50)).background(serverColor.copy(alpha = 0.2f)).padding(horizontal = 10.dp, vertical = 1.dp),
+                    )
+                }
                 filter?.let { Text(it, color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
             }
             val tools: @Composable () -> Unit = {
@@ -1872,6 +1883,12 @@ private fun QualityBadge(text: String) {
             .padding(horizontal = 8.dp, vertical = 3.dp),
     )
 }
+
+/** The same colours as the server lists in the live folders (account order). */
+private val ServerColors = listOf(
+    Color(0xFF4BB3D4), Color(0xFF57C98A), Color(0xFFB38BF0),
+    Color(0xFFE0863C), Color(0xFFE5894D), Color(0xFF8AA4FF), Color(0xFFD98AC0),
+)
 
 @Composable
 private fun ChannelBanner(number: Int?, title: String, quality: String?, hasPrevious: Boolean, hasNext: Boolean) {

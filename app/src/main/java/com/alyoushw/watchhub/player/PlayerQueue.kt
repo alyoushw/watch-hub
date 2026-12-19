@@ -51,6 +51,8 @@ class PlayerSession {
     var subtitle by mutableStateOf<String?>(null)
     /** For channels: which IPTV account it plays from ("Strong", "Vulture"…), shown after the name. */
     var source by mutableStateOf<String?>(null)
+    /** The account's place among the accounts: its colour, the same as in the server lists. */
+    var sourceIndex by mutableStateOf(0)
     var live by mutableStateOf(false)
     var number by mutableStateOf<Int?>(null)
     var hasPrevious by mutableStateOf(false)

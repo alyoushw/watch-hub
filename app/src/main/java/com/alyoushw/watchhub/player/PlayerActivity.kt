@@ -543,8 +543,8 @@ class PlayerActivity : ComponentActivity() {
         session.title = e.title
         session.subtitle = e.subtitle
         session.live = e.isLive
-        session.source = if (!e.isLive) null else (container.settings.xtreamAccount(e.accountId)
-            )?.label?.takeIf { it.isNotBlank() }
+        session.source = container.settings.xtreamAccount(e.accountId)?.label?.takeIf { it.isNotBlank() }
+        session.sourceIndex = container.settings.xtreamAccounts.value.filter { it.isComplete }.indexOfFirst { it.id == e.accountId }.coerceAtLeast(0)
         session.moreAudio = if (e.isLive) ::showAllLiveAudio else null
         shiftMin = 0
         session.rewindMin = 0
