@@ -92,7 +92,9 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
     /** The car's keyboard, and at the same time a reply box in a notification on the phone: whichever is sent first. */
     private fun openKeyboard(start: String, hint: String, onText: (String) -> Unit) {
         var kb: CarKeyboardScreen? = null
+        var finished = false
         val done: (String) -> Unit = { t ->
+            finished = true
             CarSearch.close(carContext)
             if (kb != null && screenManager.top === kb) screenManager.pop()
             kb = null
@@ -100,6 +102,14 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         }
         val k = CarKeyboardScreen(carContext, start, hint, done)
         kb = k
+        // Closed with the car's back, nothing typed: the page is told (a text box of the phone's interface lets go).
+        k.lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_DESTROY && !finished) {
+                finished = true
+                CarSearch.close(carContext)
+                ui.keyboardClosed?.invoke()
+            }
+        })
         screenManager.push(k)
         CarSearch.open(carContext, hint, done)
     }

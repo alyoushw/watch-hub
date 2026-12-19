@@ -217,6 +217,8 @@ class CarUiState(
 
     /** A text box tapped in a web page (YouTube, Google's sign-in): the car's / phone's keyboard types into it. */
     fun typeInPage(start: String, hint: String, onText: (String) -> Unit) = openKeyboard(start, hint, onText)
+    /** The car's keyboard was closed without typing (set by the page that opened it). */
+    var keyboardClosed: (() -> Unit)? = null
     /** The phone's screen over the whole car screen (no side rail). */
     val mirrorFull = mutableStateOf(false)
     /** YouTube's own full-screen video, drawn over everything while it is on. */

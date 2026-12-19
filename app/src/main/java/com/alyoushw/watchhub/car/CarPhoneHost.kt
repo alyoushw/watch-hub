@@ -227,7 +227,7 @@ internal fun PhoneAppPage(s: CarUiState, modifier: Modifier) {
                             }
                         }
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalConfiguration provides conf) {
-                            com.alyoushw.watchhub.ui.TvKeyboardGate { com.alyoushw.watchhub.ui.NextRoot() }
+                            CarTyping(s) { com.alyoushw.watchhub.ui.TvKeyboardGate { com.alyoushw.watchhub.ui.NextRoot() } }
                         }
                     }
                 }
@@ -235,3 +235,56 @@ internal fun PhoneAppPage(s: CarUiState, modifier: Modifier) {
         }
     }
 }
+
+/**
+ * Typing on the car screen: a text box of the phone's interface that starts taking text opens the car's keyboard (or
+ * typing from the phone's notification, as for the car's own search) instead of the phone's keyboard, and what is typed
+ * goes into that box, then its action runs (search, next, done). The box lets go afterwards, so tapping it again types again.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+internal fun CarTyping(s: CarUiState, content: @Composable () -> Unit) {
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val interceptor = remember(s, focus) {
+        val open = booleanArrayOf(false)
+        val conn = arrayOfNulls<android.view.inputmethod.InputConnection>(1)
+        androidx.compose.ui.platform.PlatformTextInputInterceptor { request, _ ->
+            val info = android.view.inputmethod.EditorInfo()
+            val ic = request.createInputConnection(info)
+            conn[0] = ic
+            if (!open[0]) {
+                open[0] = true
+                val now = textOf(ic)
+                val hint = info.hintText?.toString()?.takeIf { it.isNotBlank() } ?: "اكتب هنا"
+                val finish = {
+                    open[0] = false
+                    s.keyboardClosed = null
+                    runCatching { focus.clearFocus(force = true) }
+                    Unit
+                }
+                s.keyboardClosed = finish
+                s.typeInPage(now, hint) { text ->
+                    val c = conn[0]
+                    if (c != null) runCatching {
+                        val old = textOf(c)
+                        c.beginBatchEdit()
+                        c.setSelection(0, old.length)
+                        c.commitText(text, 1)
+                        c.endBatchEdit()
+                        val action = info.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
+                        if (action != android.view.inputmethod.EditorInfo.IME_ACTION_NONE && action != android.view.inputmethod.EditorInfo.IME_ACTION_UNSPECIFIED)
+                            c.performEditorAction(action)
+                    }
+                    finish()
+                }
+            }
+            kotlinx.coroutines.awaitCancellation()
+        }
+    }
+    androidx.compose.ui.platform.InterceptPlatformTextInput(interceptor) { content() }
+}
+
+/** The whole text of a text box, through its connection. */
+private fun textOf(c: android.view.inputmethod.InputConnection): String =
+    runCatching { c.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)?.text?.toString() }.getOrNull()
+        ?: runCatching { "${c.getTextBeforeCursor(4000, 0) ?: ""}${c.getTextAfterCursor(4000, 0) ?: ""}" }.getOrDefault("")
