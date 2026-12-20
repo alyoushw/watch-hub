@@ -161,6 +161,8 @@ fun PlayerScreen(
     onCancelUpNext: () -> Unit,
     loadSources: suspend () -> List<ChannelSource>,
     onPickSource: (ChannelSource, List<ChannelSource>) -> Unit,
+    /** A server picked in «الجودات والسيرفرات» (the live folders' qualities of this channel): its list, played here. */
+    onPlayList: ((List<QueueItem>, Int) -> Unit)? = null,
     /** Starts the player again (after switching the sound decoder). */
     onRestart: () -> Unit = {},
     onPreload: (Int) -> Unit = {},
@@ -191,6 +193,7 @@ fun PlayerScreen(
     var controls by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf<Menu?>(null) }
+    var folders by remember { mutableStateOf(false) }
     // "تخطي المقدمة" is not kept on screen the whole intro: it shows for 5 seconds, then hides, and
     // comes back whenever the controls appear (a tap on the screen or a seek).
     var showSkip by remember { mutableStateOf(false) }
@@ -913,11 +916,17 @@ fun PlayerScreen(
                 }
             }
 
-            if (menu == Menu.SOURCES) {
+            if (folders && onPlayList != null) {
+                FoldersPanel(session.title.ifBlank { title }, onClose = { folders = false }) { items, at ->
+                    folders = false
+                    onPlayList(items, at)
+                }
+            } else if (menu == Menu.SOURCES) {
                 SourcesPanel(
                     title = title,
                     load = loadSources,
                     onClose = { menu = null },
+                    onFolders = if (onPlayList != null) ({ menu = null; folders = true }) else null,
                     onPick = { src, all ->
                         menu = null
                         onPickSource(src, all)
@@ -1966,11 +1975,12 @@ private fun UpNextCard(next: String, seconds: Int, tvHint: Boolean, modifier: Mo
 
 /** The channel playing now, from every account (same name and quality). */
 @Composable
-private fun SourcesPanel(title: String, load: suspend () -> List<ChannelSource>, onClose: () -> Unit, onPick: (ChannelSource, List<ChannelSource>) -> Unit) {
+private fun SourcesPanel(title: String, load: suspend () -> List<ChannelSource>, onClose: () -> Unit, onFolders: (() -> Unit)? = null, onPick: (ChannelSource, List<ChannelSource>) -> Unit) {
     var sources by remember { mutableStateOf<List<ChannelSource>?>(null) }
     LaunchedEffect(Unit) { sources = runCatching { load() }.getOrDefault(emptyList()) }
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(sources) { runCatching { firstFocus.requestFocus() } }
+    val foldersFocus = remember { FocusRequester() }
+    LaunchedEffect(sources) { runCatching { if (onFolders != null) foldersFocus.requestFocus() else firstFocus.requestFocus() } }
 
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
@@ -1985,6 +1995,10 @@ private fun SourcesPanel(title: String, load: suspend () -> List<ChannelSource>,
             Text("نفس القناة في حساباتك", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
             Text(title, color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 20.dp))
             Spacer(Modifier.height(8.dp))
+            if (onFolders != null) MenuRow(
+                "الجودات والسيرفرات", selected = true, modifier = Modifier.focusRequester(foldersFocus),
+                icon = PlayerIcons.Sources, about = "4K حقيقي · HDR · FHD · HD … وكل سيرفراتك", onClick = onFolders,
+            )
             val list = sources
             when {
                 list == null -> Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2003,6 +2017,34 @@ private fun SourcesPanel(title: String, load: suspend () -> List<ChannelSource>,
                     }
                 }
             }
+        }
+    }
+}
+
+/** The same channel's names (beIN, ألوان, TOD, سولو), qualities and servers as in the match sources, to switch here. */
+@Composable
+private fun FoldersPanel(title: String, onClose: () -> Unit, onPlay: (List<QueueItem>, Int) -> Unit) {
+    BackHandler(onBack = onClose)
+    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
+        Column(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width((wide * 0.55f).coerceIn(340f, 620f).dp)
+                .background(Color(0xF2141210))
+                .pointerInput(Unit) { detectTapGestures { } }
+                .padding(horizontal = 16.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("الجودات والسيرفرات", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Text(title, color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            com.alyoushw.watchhub.ui.CarrierFolder(
+                carrier = title,
+                onPlayed = {},
+                fallback = { Hint("ما عرفنا رقم هالقناة في مجلداتك — استخدم «نفس القناة في حساباتك»") },
+                onPlay = onPlay,
+            )
         }
     }
 }

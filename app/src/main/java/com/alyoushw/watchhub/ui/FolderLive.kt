@@ -889,7 +889,11 @@ internal fun HiddenChannelsSection() {
  * accounts' folders, [fallback] shows the plain search instead.
  */
 @Composable
-internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Composable () -> Unit) {
+internal fun CarrierFolder(
+    carrier: String, onPlayed: () -> Unit, fallback: @Composable () -> Unit,
+    /** Inside the player: the picked server's list is played there (no second player on top). */
+    onPlay: ((List<QueueItem>, Int) -> Unit)? = null,
+) {
     val container = appContainer()
     val context = LocalContext.current
     val saved by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
@@ -942,7 +946,8 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
             )
         }
         onPlayed()
-        PlayerActivity.start(context, items, siblings.indexOf(hit).coerceAtLeast(0))
+        if (onPlay != null) onPlay(items, siblings.indexOf(hit).coerceAtLeast(0))
+        else PlayerActivity.start(context, items, siblings.indexOf(hit).coerceAtLeast(0))
     }
 
     val hiddenKeys = rememberHiddenKeys()

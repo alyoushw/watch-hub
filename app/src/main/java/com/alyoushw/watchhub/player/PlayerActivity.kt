@@ -420,6 +420,7 @@ class PlayerActivity : ComponentActivity() {
                     onCancelUpNext = { upNextDismissedFor = entry?.key; session.upNext = null },
                     loadSources = ::otherSources,
                     onPickSource = ::playSource,
+                    onPlayList = ::playFolderPick,
                     onPreload = ::preload,
                     onAutoPreload = { setAutoPreload(!session.autoPreload) },
                     onManualPreload = ::slowNotice,
@@ -1227,6 +1228,15 @@ class PlayerActivity : ComponentActivity() {
         queue = listOf(original) + all.map { it.item }
         session.filter = "نفس القناة: ${queue.size} مصادر · رجوع للقائمة"
         playAt(queue.indexOfFirst { it.entry.key == source.item.entry.key }.coerceAtLeast(0))
+    }
+
+    /** A server picked in «الجودات والسيرفرات»: left/right go through that quality's servers until Back brings the list back. */
+    private fun playFolderPick(items: List<QueueItem>, index: Int) {
+        if (items.isEmpty()) return
+        if (beforeFilter == null) beforeFilter = queue to position
+        queue = items
+        session.filter = "${items.size} سيرفرات · رجوع للقائمة"
+        playAt(index.coerceIn(0, items.lastIndex))
     }
 
     private fun clearFilter() {
