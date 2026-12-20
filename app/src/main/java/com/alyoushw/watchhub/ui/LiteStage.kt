@@ -1,0 +1,703 @@
+package com.alyoushw.watchhub.ui
+
+import android.os.Build
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.alyoushw.watchhub.data.WatchEntry
+import com.alyoushw.watchhub.data.XtreamAccount
+import com.alyoushw.watchhub.data.XtreamApi
+import com.alyoushw.watchhub.data.XtreamItem
+import com.alyoushw.watchhub.data.XtreamKind
+import com.alyoushw.watchhub.data.XtreamSeries
+import com.alyoushw.watchhub.data.XtreamVodInfo
+import com.alyoushw.watchhub.player.PlayerActivity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/*
+ * «المسرح» — the IPTV app's own look. Everything comes from the accounts: their films and series in one library (a title
+ * that is on two accounts shows once and plays from the other if the first fails), the filters read from the category names,
+ * «لأنك شاهدت» and «اخترنا لك» from the watch history. No TMDB and no extra calls, except one small page per title opened.
+ */
+
+/** A film or series of the library: the item, its account, its category, and what the filters read from them. */
+internal class LitePick(
+    val item: XtreamItem, val acc: XtreamAccount, val accIndex: Int, val cat: String,
+    val f: LiteFacets.Facets, val name: String, val rating: Double, val order: Long,
+) {
+    /** The same title on the other accounts (played if this one fails). */
+    val alts = ArrayList<Pair<XtreamItem, XtreamAccount>>(0)
+    val key: String get() = "${acc.id}:${item.id}"
+}
+
+internal object LiteLibrary {
+    private val cache = object : LinkedHashMap<String, List<LitePick>>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<LitePick>>?) = size > 2
+    }
+    private val lock = Mutex()
+
+    /** Every film (or series) of [accounts], one entry per title, newest added first. */
+    suspend fun load(api: XtreamApi, kind: XtreamKind, accounts: List<XtreamAccount>): List<LitePick> {
+        val key = kind.name + "|" + accounts.joinToString(",") { it.id + "@" + it.host + "/" + it.username }
+        lock.withLock { cache[key] }?.let { return it }
+        val out = withContext(Dispatchers.Default) {
+            val seen = HashMap<String, LitePick>()
+            val list = ArrayList<LitePick>()
+            accounts.forEachIndexed { ai, acc ->
+                val items = try { api.all(kind, acc) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                val cats = try { api.categoryNames(kind, acc) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyMap() }
+                val catFacets = HashMap<String, LiteFacets.Facets>()
+                for (it in items) {
+                    val cat = it.categoryId?.let { c -> cats[c] }.orEmpty()
+                    val f = LiteFacets.of(cat, it.name, it.year)
+                    catFacets.getOrPut(cat) { f }
+                    val same = LiteFacets.sameKey(it.name) + "|" + f.year
+                    val prev = seen[same]
+                    if (prev != null) { prev.alts += it to acc; continue }
+                    val r = it.rating?.toDoubleOrNull()?.takeIf { v -> v in 0.0..10.0 } ?: 0.0
+                    val p = LitePick(it, acc, ai, cat, f, LiteFacets.cleanName(it.name), r, it.id.toLongOrNull() ?: 0L)
+                    seen[same] = p
+                    list += p
+                }
+            }
+            list.sortByDescending { it.order }
+            list
+        }
+        if (out.isNotEmpty()) lock.withLock { cache[key] = out }
+        return out
+    }
+}
+
+/** Kids genres: what «وضع الأطفال» keeps. */
+private val kidsGenres: Set<Int> = LiteFacets.genres.indices.filter { LiteFacets.genres[it].label in setOf("أطفال وعائلي", "كرتون", "أنمي") }.toSet()
+internal fun List<LitePick>.forKids(on: Boolean) = if (!on) this else filter { p -> p.f.genres.any { it in kidsGenres } }
+
+/** The app's own small state that outlives a tab switch: the filters of each tab, the kids mode. */
+internal object LiteState {
+    val filters = mutableStateMapOf<String, Set<Int>>()
+    val query = mutableStateMapOf<String, String>()
+    var kids by mutableStateOf(false)
+}
+
+@Composable
+internal fun liteAccounts(): List<XtreamAccount> {
+    val container = appContainer()
+    val all by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
+    return remember(all) { all.filter { it.isComplete } }
+}
+
+@Composable
+internal fun rememberLibrary(kind: XtreamKind, accounts: List<XtreamAccount>): List<LitePick>? {
+    val container = appContainer()
+    val list by produceState<List<LitePick>?>(null, kind, accounts) {
+        value = if (accounts.isEmpty()) emptyList() else LiteLibrary.load(container.xtream, kind, accounts)
+    }
+    return list
+}
+
+/** A row of the home or of a tab: its title and its titles. */
+internal class LiteRowData(val id: String, val title: String, val picks: List<LitePick>)
+
+/** «لأنك شاهدت», «اخترنا لك», «الأعلى تقييماً», «أُضيف حديثاً» for one kind, from the library and the history. */
+internal fun liteRows(kind: XtreamKind, all: List<LitePick>, history: List<WatchEntry>, label: String): List<LiteRowData> {
+    if (all.isEmpty()) return emptyList()
+    val watchedIds = HashSet<String>()
+    val watched = ArrayList<LitePick>()
+    val byId = HashMap<String, LitePick>(all.size * 2)
+    for (p in all) { byId[p.item.id + "@" + p.acc.id] = p; byId.putIfAbsent(p.item.id, p) }
+    for (e in history.sortedByDescending { it.updatedAt }) {
+        val id = when (kind) {
+            XtreamKind.MOVIE -> e.itemId.takeIf { e.kind == WatchEntry.MOVIE }
+            else -> e.seriesId.takeIf { e.kind == WatchEntry.EPISODE }
+        } ?: continue
+        val p = byId["$id@${e.accountId}"] ?: byId[id] ?: continue
+        if (watchedIds.add(p.key)) watched += p
+    }
+    val rows = ArrayList<LiteRowData>()
+    rows += LiteRowData("new", "أُضيف حديثاً · $label", all.take(24))
+    watched.firstOrNull()?.let { last ->
+        val like = all.asSequence().filter { it.key !in watchedIds && it.key != last.key }
+            .map { it to (if (it.cat == last.cat) 3 else 0) + it.f.genres.count { g -> g in last.f.genres } * 2 + (if (it.f.country == last.f.country && it.f.country >= 0) 1 else 0) }
+            .filter { it.second >= 2 }
+            .sortedWith(compareByDescending<Pair<LitePick, Int>> { it.second }.thenByDescending { it.first.rating })
+            .take(20).map { it.first }.toList()
+        if (like.size >= 4) rows += LiteRowData("because", "لأنك شاهدت ${last.name}", like)
+    }
+    // «اخترنا لك»: the genres and categories you watch the most, well rated, a new mix every day.
+    val favCats = watched.groupingBy { it.cat }.eachCount().entries.sortedByDescending { it.value }.take(3).map { it.key }.toSet()
+    val favGenres = watched.flatMap { it.f.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(3).map { it.key }.toSet()
+    val day = java.time.LocalDate.now().toEpochDay()
+    val picked = all.asSequence().filter { it.key !in watchedIds && it.rating >= 6.0 &&
+        (favCats.isEmpty() || it.cat in favCats || it.f.genres.any { g -> g in favGenres }) }
+        .take(400).toList().shuffled(java.util.Random(day)).take(20)
+    if (picked.size >= 4) rows += LiteRowData("picked", "اخترنا لك", picked)
+    val top = all.asSequence().filter { it.rating >= 7.0 }.take(600).sortedByDescending { it.rating }.take(20).toList()
+    if (top.size >= 4) rows += LiteRowData("top", "الأعلى تقييماً · $label", top)
+    return rows
+}
+
+private val Ink = Color(0xFF0B0A09)
+
+/** The poster-shaped card: the image, its rating and quality, the name and year under it. */
+@Composable
+internal fun LitePoster(p: LitePick, width: Dp, onFocus: ((LitePick) -> Unit)? = null, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Column(Modifier.width(width)) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(2f / 3f)
+                .onFocusChanged { if (it.isFocused) onFocus?.invoke(p) }
+                .focusHighlight(shape).clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)
+                .clickable(onClick = onClick),
+        ) {
+            if (p.item.image.isNullOrBlank()) {
+                Text(p.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 4, color = Color.White,
+                    modifier = Modifier.align(Alignment.Center).padding(10.dp))
+            } else {
+                AsyncImage(model = p.item.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            if (p.rating > 0) Row(
+                Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Star, contentDescription = null, tint = Gold, modifier = Modifier.size(11.dp))
+                Text(String.format(java.util.Locale.US, "%.1f", p.rating), fontSize = 10.sp, color = Color.White, modifier = Modifier.padding(start = 2.dp))
+            }
+            if (p.f.quality == 0) Text("4K", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1C1206),
+                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Gold).padding(horizontal = 5.dp, vertical = 1.dp))
+        }
+        Text(p.name, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(top = 6.dp))
+        val sub = listOfNotNull(p.f.year.takeIf { it > 0 }?.toString(), LiteFacets.countries.getOrNull(p.f.country)?.label).joinToString(" · ")
+        if (sub.isNotEmpty()) Text(sub, fontSize = 11.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun LiteRow(row: LiteRowData, onFocus: ((LitePick) -> Unit)?, onOpen: (LitePick) -> Unit) {
+    val tv = isTv()
+    Column(Modifier.padding(top = 14.dp)) {
+        Text(row.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(row.picks, key = { it.key }) { p -> LitePoster(p, if (tv) 124.dp else 108.dp, onFocus) { onOpen(p) } }
+        }
+    }
+}
+
+/** The blurred poster behind the stage (a real blur from Android 12, a dimmed copy before it). */
+@Composable
+private fun StageBackdrop(image: String?, modifier: Modifier = Modifier) {
+    Box(modifier.background(Ink)) {
+        if (!image.isNullOrBlank()) AsyncImage(
+            model = image, contentDescription = null, contentScale = ContentScale.Crop, alpha = 0.55f,
+            modifier = Modifier.fillMaxSize().then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(28.dp) else Modifier),
+        )
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, 0.55f to Ink.copy(alpha = 0.35f), 1f to MaterialTheme.colorScheme.background)))
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Ink.copy(alpha = 0.85f), 0.6f to Color.Transparent)))
+    }
+}
+
+/** The big stage at the top of the home: the title the remote is on (or the next one every few seconds on a phone). */
+@Composable
+private fun StageHero(p: LitePick, height: Dp, showButtons: Boolean, onPlay: (LitePick) -> Unit, onOpen: (LitePick) -> Unit) {
+    Crossfade(p, animationSpec = tween(450), label = "stage") { s ->
+        Box(Modifier.fillMaxWidth().height(height)) {
+            StageBackdrop(s.item.image, Modifier.fillMaxSize())
+            Row(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (s.item.kind == XtreamKind.SERIES) "مسلسل جديد في حساباتك" else "فيلم جديد في حساباتك",
+                        fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Gold)
+                    Text(s.name, fontSize = if (height > 260.dp) 30.sp else 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    StageMeta(s)
+                    if (showButtons) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
+                        StageButton(if (s.item.kind == XtreamKind.SERIES) "الحلقات" else "شغّل", Icons.Filled.PlayArrow, primary = true) { onPlay(s) }
+                        StageButton("التفاصيل", Icons.Filled.List, primary = false) { onOpen(s) }
+                    }
+                }
+                if (!s.item.image.isNullOrBlank()) AsyncImage(
+                    model = s.item.image, contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.padding(start = 16.dp).fillMaxHeight(0.92f).aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(14.dp)),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StageMeta(p: LitePick, extra: List<String> = emptyList()) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (p.rating > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Star, contentDescription = null, tint = Gold, modifier = Modifier.size(15.dp))
+            Text(String.format(java.util.Locale.US, "%.1f", p.rating), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                modifier = Modifier.padding(start = 3.dp))
+        }
+        val bits = listOfNotNull(
+            p.f.year.takeIf { it > 0 }?.toString(),
+            LiteFacets.qualities.getOrNull(p.f.quality)?.label,
+            LiteFacets.countries.getOrNull(p.f.country)?.label,
+            p.f.genres.take(2).joinToString("، ") { LiteFacets.genres[it].label }.ifEmpty { null },
+        ) + extra
+        Text(bits.joinToString("  ·  "), fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun StageButton(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector?, primary: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(24.dp)
+    Row(
+        modifier.focusFrame(shape).clip(shape)
+            .background(if (primary) Gold else Color.White.copy(alpha = 0.14f))
+            .clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (icon != null) Icon(icon, contentDescription = null, tint = if (primary) Color(0xFF1C1206) else Color.White, modifier = Modifier.size(18.dp))
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (primary) Color(0xFF1C1206) else Color.White)
+    }
+}
+
+/** Plays a film from its account, then from the other accounts that have it if that one fails. */
+internal fun playPick(context: android.content.Context, api: XtreamApi, p: LitePick) {
+    val urls = buildList {
+        addAll(api.playUrls(p.item, p.acc))
+        p.alts.filter { it.first.kind == XtreamKind.MOVIE }.forEach { (i, a) -> addAll(api.playUrls(i, a)) }
+    }.distinct()
+    if (urls.isNotEmpty()) PlayerActivity.start(context, urls, WatchEntry.movie(p.item, p.acc))
+}
+
+/**
+ * The stage of one title: its blurred poster behind, the story and details from the account (one small call), and
+ * «شغّل» (films) or «الحلقات» (series). The remote starts on the main button; Back or a tap outside closes it.
+ */
+@Composable
+internal fun StageSheet(p: LitePick, onDismiss: () -> Unit, onOpenSeries: (LitePick) -> Unit) {
+    val container = appContainer()
+    val context = LocalContext.current
+    val movie = p.item.kind == XtreamKind.MOVIE
+    val info by produceState<XtreamVodInfo?>(null, p) { if (movie) value = container.xtream.vodInfo(p.item.id, p.acc) }
+    val series by produceState<XtreamSeries?>(null, p) {
+        if (!movie) value = try { container.xtream.series(p.item.id, p.acc) } catch (c: CancellationException) { throw c } catch (_: Exception) { null }
+    }
+    val plot = info?.plot ?: series?.plot
+    val back = info?.backdrop ?: series?.backdrop ?: p.item.image
+    val first = remember { FocusRequester() }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(Ink).pointerInput(Unit) { detectTapGestures { } }) {
+            StageBackdrop(back, Modifier.fillMaxSize())
+            val wide = maxWidth > 640.dp
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = if (wide) 40.dp else 18.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(verticalAlignment = Alignment.Top) {
+                    if (!p.item.image.isNullOrBlank()) AsyncImage(
+                        model = p.item.image, contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.width(if (wide) 170.dp else 110.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)),
+                    )
+                    Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(p.name, fontSize = if (wide) 30.sp else 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 3)
+                        val extra = listOfNotNull(
+                            info?.duration?.let { d -> d.split(":").takeIf { it.size >= 2 }?.let { "${it[0].toIntOrNull() ?: 0} س ${it[1].toIntOrNull() ?: 0} د" } ?: d },
+                            series?.episodes?.takeIf { it.isNotEmpty() }?.let { e -> "${e.map { it.season }.distinct().size} مواسم · ${e.size} حلقة" },
+                        )
+                        StageMeta(p, extra)
+                        val genre = info?.genre ?: series?.genre
+                        if (!genre.isNullOrBlank()) Text(genre, fontSize = 13.sp, color = Gold, maxLines = 1)
+                        Text(
+                            if (p.alts.isEmpty()) p.acc.label else "متوفر في ${p.alts.map { it.second.id }.distinct().size + 1} حسابات",
+                            fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f),
+                        )
+                        if (wide) StageActions(p, movie, first, context, container.xtream, onDismiss, onOpenSeries)
+                    }
+                }
+                if (!wide) StageActions(p, movie, first, context, container.xtream, onDismiss, onOpenSeries)
+                if (!plot.isNullOrBlank()) Text(plot, fontSize = 15.sp, lineHeight = 23.sp, color = Color.White.copy(alpha = 0.88f),
+                    modifier = Modifier.padding(top = 4.dp).heightIn(max = 400.dp))
+                val cast = info?.cast ?: series?.cast
+                if (!cast.isNullOrBlank()) Text("البطولة: $cast", fontSize = 13.sp, color = Color.White.copy(alpha = 0.65f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val director = info?.director ?: series?.director
+                if (!director.isNullOrBlank()) Text("الإخراج: $director", fontSize = 13.sp, color = Color.White.copy(alpha = 0.65f), maxLines = 1)
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        repeat(6) { androidx.compose.runtime.withFrameNanos { }; if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect }
+    }
+}
+
+@Composable
+private fun StageActions(
+    p: LitePick, movie: Boolean, first: FocusRequester, context: android.content.Context, api: XtreamApi,
+    onDismiss: () -> Unit, onOpenSeries: (LitePick) -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+        StageButton(if (movie) "شغّل" else "الحلقات", Icons.Filled.PlayArrow, primary = true, modifier = Modifier.focusRequester(first)) {
+            if (movie) playPick(context, api, p) else { onDismiss(); onOpenSeries(p) }
+        }
+        StageButton("رجوع", Icons.Filled.Close, primary = false, onClick = onDismiss)
+    }
+}
+
+/** The home: the stage on top, «تابع المشاهدة», then the rows of new, «لأنك شاهدت», «اخترنا لك» and the best rated. */
+@Composable
+internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (String) -> Unit, onOpenLive: () -> Unit, onSettings: () -> Unit) {
+    val container = appContainer()
+    val context = LocalContext.current
+    val accounts = liteAccounts()
+    val tv = isTv()
+    val kids = LiteState.kids
+    val movies = rememberLibrary(XtreamKind.MOVIE, accounts)
+    val series = rememberLibrary(XtreamKind.SERIES, accounts)
+    val history by container.history.entries.collectAsStateWithLifecycle()
+    val rows by produceState<List<LiteRowData>?>(null, movies, series, kids, history) {
+        value = withContext(Dispatchers.Default) {
+            val m = movies.orEmpty().forKids(kids)
+            val s = series.orEmpty().forKids(kids)
+            val a = liteRows(XtreamKind.MOVIE, m, history, "أفلام")
+            val b = liteRows(XtreamKind.SERIES, s, history, "مسلسلات")
+            // Mixed: the new films, the new series, then the personal rows, then the best rated.
+            (a.filter { it.id == "new" } + b.filter { it.id == "new" } + a.filter { it.id == "because" } + b.filter { it.id == "because" } +
+                a.filter { it.id == "picked" } + b.filter { it.id == "picked" } + a.filter { it.id == "top" } + b.filter { it.id == "top" })
+                .map { LiteRowData(it.id + it.title, it.title, it.picks) }
+        }
+    }
+    var open by remember { mutableStateOf<LitePick?>(null) }
+    var focused by remember { mutableStateOf<LitePick?>(null) }
+    val heroPool = remember(rows) { rows.orEmpty().take(2).flatMap { it.picks.take(6) }.filter { !it.item.image.isNullOrBlank() } }
+    var heroIndex by remember { mutableIntStateOf(0) }
+    if (!tv && heroPool.size > 1) LaunchedEffect(heroPool) { while (true) { delay(7000); heroIndex = (heroIndex + 1) % heroPool.size } }
+    val hero = (if (tv) focused else null) ?: heroPool.getOrNull(heroIndex % heroPool.size.coerceAtLeast(1))
+    val screenH = LocalConfiguration.current.screenHeightDp.dp
+    val heroH = if (tv) (screenH * 0.42f).coerceIn(220.dp, 380.dp) else 270.dp
+    val onPlay: (LitePick) -> Unit = { p -> if (p.item.kind == XtreamKind.MOVIE) playPick(context, container.xtream, p) else onOpenSeries(p) }
+
+    val list: @Composable (Boolean) -> Unit = { withHero ->
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
+            if (withHero && hero != null) item(key = "hero") { StageHero(hero, heroH, showButtons = true, onPlay = onPlay, onOpen = { open = it }) }
+            if (accounts.isEmpty()) item(key = "none") {
+                MessageBox("سجّل دخولك بحساب جوجل وتنزل حسابات IPTV حقتك، أو أضف حساب من الإعدادات", actionLabel = "افتح الإعدادات", onAction = onSettings)
+            }
+            item(key = "continue") {
+                ContinueWatchingRow(
+                    onOpenSeries = onOpenSeriesId,
+                    kinds = setOf(WatchEntry.LIVE, WatchEntry.EPISODE, WatchEntry.MOVIE),
+                    onOpenLive = onOpenLive,
+                )
+            }
+            val r = rows
+            if (r == null && accounts.isNotEmpty()) item(key = "wait") { Column(Modifier.padding(16.dp)) { PosterRowSkeleton(); Spacer(Modifier.height(16.dp)); PosterRowSkeleton() } }
+            r?.forEach { row -> item(key = row.id) { LiteRow(row, onFocus = if (tv) { p -> focused = p } else null) { open = it } } }
+        }
+    }
+    if (tv) Column(Modifier.fillMaxSize()) {
+        if (hero != null) StageHero(hero, heroH, showButtons = false, onPlay = onPlay, onOpen = { open = it })
+        Box(Modifier.weight(1f)) { list(false) }
+    } else list(true)
+    open?.let { p -> StageSheet(p, onDismiss = { open = null }, onOpenSeries = { open = null; onOpenSeries(it) }) }
+}
+
+/** A filter of the films and series tabs: its name and its choices (only those the library has). */
+private class LiteFilterDef(val key: String, val label: String, val options: List<String>, val single: Boolean = false)
+
+private val ratingSteps = listOf(8.0, 7.0, 6.0, 5.0)
+private val sortNames = listOf("الأحدث إضافة", "الأعلى تقييماً", "الأحدث سنة", "أبجدي")
+
+/** The films or series tab: the filter pills (always on top, they never scroll away), the rows, then every title. */
+@Composable
+internal fun LiteCatalog(kind: XtreamKind, onOpenSeries: (LitePick) -> Unit) {
+    val container = appContainer()
+    val tv = isTv()
+    val accounts = liteAccounts()
+    val kids = LiteState.kids
+    val library = rememberLibrary(kind, accounts)
+    val all = remember(library, kids) { library?.forKids(kids) }
+    val history by container.history.entries.collectAsStateWithLifecycle()
+    val label = if (kind == XtreamKind.MOVIE) "أفلام" else "مسلسلات"
+    val tag = kind.name
+    fun sel(k: String): Set<Int> = LiteState.filters["$tag:$k"].orEmpty()
+    val defs = remember(all, accounts) {
+        val a = all.orEmpty()
+        fun present(n: Int, f: (LitePick) -> Collection<Int>): List<Int> {
+            val seen = IntArray(n); a.forEach { p -> f(p).forEach { if (it in 0 until n) seen[it]++ } }
+            return (0 until n).filter { seen[it] > 0 }
+        }
+        listOfNotNull(
+            present(LiteFacets.genres.size) { it.f.genres }.takeIf { it.isNotEmpty() }?.let { LiteFilterDef("genre", "النوع", LiteFacets.genres.map { o -> o.label }) },
+            present(LiteFacets.countries.size) { listOf(it.f.country) }.takeIf { it.isNotEmpty() }?.let { LiteFilterDef("country", "البلد", LiteFacets.countries.map { o -> o.label }) },
+            present(LiteFacets.platforms.size) { listOf(it.f.platform) }.takeIf { it.isNotEmpty() }?.let { LiteFilterDef("platform", "المنصة", LiteFacets.platforms.map { o -> o.label }) },
+            LiteFilterDef("year", "السنة", LiteFacets.years),
+            LiteFilterDef("rating", "التقييم", ratingSteps.map { "${it.toInt()} وفوق" }, single = true),
+            present(LiteFacets.qualities.size) { listOf(it.f.quality) }.takeIf { it.isNotEmpty() }?.let { LiteFilterDef("quality", "الجودة", LiteFacets.qualities.map { o -> o.label }) },
+            accounts.takeIf { it.size > 1 }?.let { acc -> LiteFilterDef("account", "الحساب", acc.map { it.label }) },
+            LiteFilterDef("sort", "الترتيب", sortNames, single = true),
+        )
+    }
+    val query = LiteState.query[tag].orEmpty()
+    val snapshot = defs.associate { it.key to sel(it.key) }
+    val active = snapshot.any { it.key != "sort" && it.value.isNotEmpty() } || query.isNotBlank()
+    val results by produceState<List<LitePick>?>(null, all, snapshot, query) {
+        val a = all ?: run { value = null; return@produceState }
+        value = withContext(Dispatchers.Default) {
+            val g = snapshot["genre"].orEmpty(); val c = snapshot["country"].orEmpty(); val pl = snapshot["platform"].orEmpty()
+            val y = snapshot["year"].orEmpty(); val q = snapshot["quality"].orEmpty(); val ac = snapshot["account"].orEmpty()
+            val minRate = snapshot["rating"].orEmpty().minOfOrNull { ratingSteps[it] }
+            val words = LiteFacets.words(query)
+            var out = a.filter { p ->
+                (g.isEmpty() || p.f.genres.any { it in g }) && (c.isEmpty() || p.f.country in c) && (pl.isEmpty() || p.f.platform in pl) &&
+                    (y.isEmpty() || p.f.yearBucket in y) && (q.isEmpty() || p.f.quality in q) && (minRate == null || p.rating >= minRate) &&
+                    (ac.isEmpty() || p.accIndex in ac || p.alts.any { (_, acc) -> accounts.indexOf(acc) in ac }) &&
+                    (words.isEmpty() || p.name.lowercase().let { n -> words.all { w -> n.contains(w) } })
+            }
+            out = when (snapshot["sort"].orEmpty().firstOrNull()) {
+                1 -> out.sortedByDescending { it.rating }
+                2 -> out.sortedByDescending { it.f.year }
+                3 -> out.sortedBy { it.name.lowercase() }
+                else -> out
+            }
+            out
+        }
+    }
+    val rows by produceState<List<LiteRowData>>(emptyList(), all, history) {
+        value = withContext(Dispatchers.Default) { liteRows(kind, all.orEmpty(), history, label).filter { it.id != "new" } }
+    }
+    var openFilter by remember { mutableStateOf<LiteFilterDef?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf<LitePick?>(null) }
+    val grid = rememberLazyGridState()
+    LaunchedEffect(snapshot, query) { if (grid.firstVisibleItemIndex > 0) grid.scrollToItem(0) }
+
+    Column(Modifier.fillMaxSize()) {
+        // The pills stay here above the list: choosing never makes the page jump.
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "search") { LitePill(if (query.isBlank()) "بحث" else query, query.isNotBlank(), Icons.Filled.Search) { searching = true } }
+            items(defs, key = { it.key }) { d ->
+                val chosen = sel(d.key)
+                val value = when {
+                    chosen.isEmpty() -> null
+                    chosen.size == 1 -> d.options.getOrNull(chosen.first())
+                    else -> "${d.label} (${chosen.size})"
+                }
+                LitePill(value ?: d.label, value != null && d.key != "sort" || (d.key == "sort" && chosen.isNotEmpty())) { openFilter = d }
+            }
+            if (active) item(key = "clear") {
+                LitePill("مسح الفلاتر", false, Icons.Filled.Close) {
+                    defs.forEach { LiteState.filters.remove("$tag:${it.key}") }; LiteState.query.remove(tag)
+                }
+            }
+        }
+        val res = results
+        when {
+            accounts.isEmpty() -> MessageBox("أضف حساب IPTV من الإعدادات")
+            res == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("نجهّز ال$label…", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            else -> LazyVerticalGrid(
+                columns = GridCells.Adaptive(if (tv) 128.dp else 104.dp), state = grid, modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (!active) rows.forEach { row ->
+                    item(key = "row:" + row.id, span = { GridItemSpan(maxLineSpan) }) {
+                        LiteRow(row, null) { open = it }
+                    }
+                }
+                item(key = "count", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(if (active) "${res.size} نتيجة" else "كل ال$label (${res.size})", fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.padding(top = 14.dp))
+                }
+                if (res.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                    Text("ما فيه شي بهالفلاتر، جرّب تخفف الاختيارات", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(res.size, key = { res[it].key }) { i ->
+                    val p = res[i]
+                    LitePoster(p, if (tv) 128.dp else 104.dp) { open = p }
+                }
+            }
+        }
+    }
+    openFilter?.let { d ->
+        LiteFilterPanel(d.label, d.options, LiteState.filters["$tag:${d.key}"].orEmpty(), d.single,
+            onChange = { LiteState.filters["$tag:${d.key}"] = it }, onClose = { openFilter = null })
+    }
+    if (searching) LiteSearchPanel(query, onDone = { LiteState.query[tag] = it.trim(); searching = false }, onClose = { searching = false })
+    open?.let { p -> StageSheet(p, onDismiss = { open = null }, onOpenSeries = { open = null; onOpenSeries(it) }) }
+}
+
+@Composable
+private fun LitePill(text: String, on: Boolean, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(22.dp)
+    Row(
+        Modifier.height(40.dp).focusFrame(shape).clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.5.dp, if (on) Gold else MaterialTheme.colorScheme.outlineVariant, shape)
+            .clickable(onClick = onClick).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (icon != null) Icon(icon, contentDescription = null, tint = if (on) Gold else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        Text(text, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = if (on) Gold else MaterialTheme.colorScheme.onSurface, modifier = Modifier.widthIn(max = 180.dp))
+    }
+}
+
+/**
+ * A filter's choices in a panel at the side (TV, tablet, car) or the bottom (phone). Several can be chosen at once; nothing
+ * changes behind it until «تم». The dim area closes it on a tap (pointerInput, so the remote never lands on it).
+ */
+@Composable
+private fun LiteFilterPanel(title: String, options: List<String>, chosen: Set<Int>, single: Boolean, onChange: (Set<Int>) -> Unit, onClose: () -> Unit) {
+    var now by remember { mutableStateOf(chosen) }
+    val first = remember { FocusRequester() }
+    val firstIndex = remember { chosen.minOrNull() ?: 0 }
+    Dialog(onDismissRequest = { onChange(now); onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).pointerInput(Unit) { detectTapGestures { onChange(now); onClose() } }) {
+            val side = maxWidth > 640.dp
+            val panel = if (side) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width((maxWidth * 0.38f).coerceIn(320.dp, 480.dp))
+                .clip(RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp))
+            else Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = maxHeight * 0.75f).clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+            Column(
+                panel.background(Color(0xFF1D1A17)).pointerInput(Unit) { detectTapGestures { } }.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                FlowRow(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    options.forEachIndexed { i, o ->
+                        val on = i in now
+                        val shape = RoundedCornerShape(18.dp)
+                        Row(
+                            (if (i == firstIndex) Modifier.focusRequester(first) else Modifier).focusFrame(shape).clip(shape).background(Color(0xFF221F1B))
+                                .border(1.dp, if (on) Gold else Color(0xFF2C2823), shape)
+                                .clickable { now = if (single) (if (on) emptySet() else setOf(i)) else if (on) now - i else now + i }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (on) Icon(Icons.Filled.Check, contentDescription = null, tint = Gold, modifier = Modifier.size(15.dp))
+                            Text(o, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1,
+                                color = if (on) Gold else Color.White)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StageButton("تم", Icons.Filled.Check, primary = true) { onChange(now); onClose() }
+                    if (now.isNotEmpty()) StageButton("مسح", Icons.Filled.Close, primary = false) { now = emptySet() }
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        repeat(6) { androidx.compose.runtime.withFrameNanos { }; if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect }
+    }
+}
+
+@Composable
+private fun LiteSearchPanel(start: String, onDone: (String) -> Unit, onClose: () -> Unit) {
+    var text by remember { mutableStateOf(start) }
+    val first = remember { FocusRequester() }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).pointerInput(Unit) { detectTapGestures { onClose() } }, contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier.padding(top = 40.dp, start = 16.dp, end = 16.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFF1D1A17))
+                    .pointerInput(Unit) { detectTapGestures { } }.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    text, { text = it }, singleLine = true, placeholder = { Text("اسم الفيلم أو المسلسل") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = Gold) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { onDone(text) }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(first),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StageButton("ابحث", Icons.Filled.Search, primary = true) { onDone(text) }
+                    if (text.isNotEmpty()) StageButton("مسح", Icons.Filled.Close, primary = false) { text = ""; onDone("") }
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        repeat(6) { androidx.compose.runtime.withFrameNanos { }; if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect }
+    }
+}

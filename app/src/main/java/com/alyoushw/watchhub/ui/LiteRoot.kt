@@ -36,7 +36,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.navigation.NavGraph.Companion.findStartDestination
-import com.alyoushw.watchhub.data.WatchEntry
+import com.alyoushw.watchhub.data.XtreamKind
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.filled.Face
 
 /**
  * «Watch Hub IPTV»: the light copy (its own app id) with only what the IPTV accounts have — channels in their folders,
@@ -46,7 +48,8 @@ import com.alyoushw.watchhub.data.WatchEntry
 private val LiteTabs = listOf(
     "home" to "الرئيسية",
     "live" to "القنوات",
-    "vod" to "أفلام ومسلسلات",
+    "movies" to "أفلام",
+    "series" to "مسلسلات",
     "settings" to "الإعدادات",
 )
 
@@ -82,6 +85,9 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
                     pushStyle(androidx.compose.ui.text.SpanStyle(color = Gold)); append("IPTV"); pop()
                 }, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                 Spacer(Modifier.weight(1f))
+                // «وضع الأطفال»: the films and series show only kids, cartoon and anime.
+                WhChip("الأطفال", LiteState.kids, icon = androidx.compose.material.icons.Icons.Filled.Face) { LiteState.kids = !LiteState.kids }
+                Spacer(Modifier.width(8.dp))
                 AccountBubble(container.cloud, onSettings = { nav.liteTab("settings") })
             }
             val first = remember { FocusRequester() }
@@ -93,13 +99,23 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
             if (tv && current == "home") LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
         }
         NavHost(navController = nav, startDestination = "home", modifier = Modifier.weight(1f).fillMaxSize()) {
-            composable("home") { LiteHome(nav) }
+            composable("home") {
+                LiteStageHome(
+                    onOpenSeries = { p -> nav.navigate("xtream/series/${Uri.encode(p.item.id)}?acc=${Uri.encode(p.acc.id)}") },
+                    onOpenSeriesId = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                    onOpenLive = { nav.liteTab("live") },
+                    onSettings = { nav.liteTab("settings") },
+                )
+            }
             composable("live") { XtreamLiveChannels(onOpenSettings = { nav.liteTab("settings") }) }
-            composable("vod") {
-                XtreamScreen(onOpenSeries = { id -> nav.navigate("xtream/series/${Uri.encode(id)}") }, onOpenSettings = { nav.liteTab("settings") })
+            composable("movies") {
+                LiteCatalog(XtreamKind.MOVIE, onOpenSeries = {})
+            }
+            composable("series") {
+                LiteCatalog(XtreamKind.SERIES, onOpenSeries = { p -> nav.navigate("xtream/series/${Uri.encode(p.item.id)}?acc=${Uri.encode(p.acc.id)}") })
             }
             composable("settings") {
-                SettingsScreen(onOpenXtream = { nav.liteTab("vod") }, onOpenHistory = { nav.navigate("watch-history") }, onOpenTitle = { _, _ -> })
+                SettingsScreen(onOpenXtream = { nav.liteTab("movies") }, onOpenHistory = { nav.navigate("watch-history") }, onOpenTitle = { _, _ -> })
             }
             composable("watch-history") { WatchHistoryScreen(onBack = { nav.popBackStack() }) }
             composable(
@@ -117,37 +133,5 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
             }
         }
     }
-    }
-}
-
-/** The light home: «تابع المشاهدة» (synced with the main app) and the way into the channels and the films and series. */
-@Composable
-private fun LiteHome(nav: NavHostController) {
-    val container = appContainer()
-    val accounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-        if (accounts.none { it.isComplete }) item(key = "none") {
-            MessageBox(
-                "سجّل دخولك بحساب جوجل وتنزل حسابات IPTV حقتك، أو أضف حساب من الإعدادات",
-                actionLabel = "افتح الإعدادات",
-                onAction = { nav.liteTab("settings") },
-            )
-        }
-        item(key = "continue") {
-            ContinueWatchingRow(
-                onOpenSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
-                kinds = setOf(WatchEntry.LIVE, WatchEntry.EPISODE, WatchEntry.MOVIE),
-                onOpenLive = { nav.liteTab("live") },
-            )
-        }
-        item(key = "go") {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("تصفّح", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    WhChip("القنوات", false, icon = com.alyoushw.watchhub.player.PlayerIcons.Sources) { nav.liteTab("live") }
-                    WhChip("أفلام ومسلسلات", false, icon = androidx.compose.material.icons.Icons.Filled.PlayArrow) { nav.liteTab("vod") }
-                }
-            }
-        }
     }
 }

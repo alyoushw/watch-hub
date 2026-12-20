@@ -247,6 +247,11 @@ data class XtreamSeries(
     val trailer: String? = null,
 )
 
+data class XtreamVodInfo(
+    val plot: String?, val genre: String?, val country: String?, val duration: String?, val cast: String?,
+    val director: String?, val backdrop: String?, val year: String?, val rating: Double?,
+)
+
 class XtreamException(message: String) : ApiException(message)
 
 /** One entry of an Xtream list, only the fields the app uses (values may be numbers or text). */
@@ -902,6 +907,23 @@ class XtreamApi(private val settings: SettingsStore) {
             .build()
             .toString()
     }
+
+    /** A film's page from the account (get_vod_info): its story, genre, country, length and cast. Null when the server has none. */
+    suspend fun vodInfo(id: String, account: XtreamAccount): XtreamVodInfo? = try {
+        val info = ((call(account, "get_vod_info", mapOf("vod_id" to id)) as? JsonObject)?.get("info") as? JsonObject)
+        info?.let { i ->
+            val back = when (val b = i["backdrop_path"]) {
+                is JsonArray -> b.firstOrNull().str()
+                else -> b.str()
+            }?.takeIf { it.startsWith("http") }
+            XtreamVodInfo(
+                plot = i.text("plot") ?: i.text("description"), genre = i.text("genre"), country = i.text("country"),
+                duration = i.text("duration")?.takeIf { it != "00:00:00" }, cast = i.text("cast") ?: i.text("actors"),
+                director = i.text("director"), backdrop = back, year = (i.text("releasedate") ?: i.text("release_date"))?.take(4),
+                rating = i.text("rating")?.toDoubleOrNull(),
+            )
+        }
+    } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
 
     private fun baseUrl(account: XtreamAccount): HttpUrl =
         normalizeHost(account.host).toHttpUrlOrNull()
