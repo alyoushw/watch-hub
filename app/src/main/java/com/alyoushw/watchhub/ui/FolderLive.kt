@@ -157,6 +157,21 @@ private fun qualityLabel(name: String): String {
 }
 
 private const val REAL_4K = "4K حقيقي"
+/** The number of a name's «4K حقيقي و HDR» node (never a real channel number). */
+private const val SPECIAL_NUM = -1
+
+/** A numbered channel with its name's real 4K and HDR qualities added (they are saved once, not in every number). */
+private fun ChannelNode.withSpecial(all: Map<String, ChannelNode>): ChannelNode {
+    val n = number ?: return this
+    if (n == SPECIAL_NUM) return this
+    val prefix = key.substringBeforeLast('\u0001') + '\u0001'
+    val sp = all.values.firstOrNull { it.number == SPECIAL_NUM && it.key.startsWith(prefix) } ?: return this
+    return copy(qualities = (sp.qualities + qualities).sortedBy { qualityRank(it.label) })
+}
+
+/** A name's channels as listed: its «4K حقيقي و HDR» node only when it has no numbered channel to show them in. */
+private fun Brand.listed(): List<ChannelNode> =
+    if (channels.any { it.number != null && it.number != SPECIAL_NUM }) channels.filter { it.number != SPECIAL_NUM } else channels
 
 private fun qualityRank(label: String): Int =
     if (label == REAL_4K) -2 else if (label == "HDR") -1 else QUALITY_ORDER.indexOf(label.lowercase().substringBefore(' ')).let { if (it < 0) 90 else it }
@@ -275,7 +290,7 @@ private val folderJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = t
 @kotlinx.serialization.Serializable
 private class FolderDisk(val key: String, val at: Long, val sections: List<Section>)
 
-private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v6|$it" }
+private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v7|$it" }
 
 /** The lookup map is derived from the tree, so only the tree itself is stored on disk. */
 private fun rebuildAll(sections: List<Section>): Map<String, ChannelNode> {
@@ -529,17 +544,16 @@ private fun buildFolderTree(loaded: List<Triple<XtreamAccount, Map<String, Strin
                 val brands = s.brands.entries
                     .sortedWith(compareBy({ brandPriority(it.key) }, { it.value.label }))
                     .map { (_, b) ->
-                        val extra = b.channels["special"]
-                        val numbered = b.channels.values.any { it.num != null }
+                        // The real 4K and HDR are kept once, in their own node (number SPECIAL_NUM), and listed inside each numbered
+                        // channel only when it is shown (withSpecial): copied into every number, the saved tree grew so big that
+                        // writing it closed the app.
                         val channels = b.channels.entries
-                            .filter { !(it.key == "special" && numbered) } // shown inside each number instead
                             .sortedWith(compareBy({ if (it.key == "special") -1 else it.value.num ?: Int.MAX_VALUE }, { natKey(it.value.title) }))
                             .map { (k, c) ->
-                                val own = c.qualities.values.toList() + (if (extra != null && c.num != null) extra.qualities.values.toList() else emptyList())
-                                val qualities = own.sortedBy { qualityRank(it.label) }
+                                val qualities = c.qualities.values.sortedBy { qualityRank(it.label) }
                                     .map { q -> Quality(q.label, q.hits.sortedBy { natKey(it.channel.name) }) }
                                 val title = if (k == "special" && REAL_4K in c.qualities) "${b.label} $REAL_4K و HDR" else c.title
-                                val node = ChannelNode("${s.label}\u0001${b.label}\u0001$title", title, c.num, qualities)
+                                val node = ChannelNode("${s.label}\u0001${b.label}\u0001$title", title, if (k == "special") SPECIAL_NUM else c.num, qualities)
                                 all[node.key] = node
                                 node
                             }
@@ -671,11 +685,11 @@ fun FolderLiveScreen() {
                     val bk = brandFav(level.section, b)
                     FolderRow(b.label, "${b.channels.size} قناة", favorite = bk in favorites, onLong = { fav(bk) }) { go(Level.BrandLevel(level.section, b)) }
                 }
-                is Level.BrandLevel -> items(level.brand.channels) { ch ->
+                is Level.BrandLevel -> items(level.brand.listed()) { ch ->
                     val ck = channelFav(ch)
                     ChannelRow(ch, colorOf, favorite = ck in favorites, onClick = { go(Level.ChannelLevel(ch)) }, onLong = { fav(ck) })
                 }
-                is Level.ChannelLevel -> items(level.channel.without(hiddenKeys).qualities) { q ->
+                is Level.ChannelLevel -> items(level.channel.withSpecial(vm.allChannels).without(hiddenKeys).qualities) { q ->
                     val qk = qualityFav(level.channel, q)
                     QualityRow(q, colorOf, accent, favorite = qk in favorites, onLong = { fav(qk) }) { openQuality(level.channel, q, go) }
                 }
@@ -871,13 +885,13 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
         val family = if (brand in BEIN_FAMILY) listOf(brand) + BEIN_FAMILY.filter { it != brand } else listOf(brand)
         fun pickOne(tree: Map<String, ChannelNode>?, b: String): ChannelNode? {
             val same = tree?.values?.filter { it.number == num && it.key.split('\u0001').getOrNull(1) == b }.orEmpty()
-            if (same.size <= 1) return same.firstOrNull()
+            if (same.size <= 1) return same.firstOrNull()?.withSpecial(tree.orEmpty())
             // The same channel filed in two sections on different servers (with «sport» on one, without on another): one folder.
             val main = same.firstOrNull { it.key.startsWith("رياضة\u0001") } ?: same.first()
             val merged = same.flatMap { it.qualities }.groupBy { it.label }
                 .map { (label, qs) -> Quality(label, qs.flatMap { it.hits }.distinctBy { it.key }) }
                 .sortedBy { qualityRank(it.label) }
-            return main.copy(qualities = merged)
+            return main.copy(qualities = merged).withSpecial(tree.orEmpty())
         }
         fun pick(tree: Map<String, ChannelNode>?): List<ChannelNode> = if (num == null) listOfNotNull(pickOne(tree, brand)) else family.mapNotNull { pickOne(tree, it) }
         // After the app was closed: the small saved sports part opens at once (the whole tree took ~6 s on a TV).
