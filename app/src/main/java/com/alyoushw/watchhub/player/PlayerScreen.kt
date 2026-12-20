@@ -793,7 +793,7 @@ fun PlayerScreen(
             }
 
             AnimatedVisibility(live && channelBanner && !controls, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopStart)) {
-                ChannelBanner(session.number, title, session.filter ?: quality, session.hasPrevious, session.hasNext)
+                ChannelBanner(session.number, title, session.filter ?: quality, session.hasPrevious, session.hasNext, session.source, ServerColors[session.sourceIndex % ServerColors.size])
             }
 
             session.skipIntroLabel?.let { label ->
@@ -1891,7 +1891,7 @@ private val ServerColors = listOf(
 )
 
 @Composable
-private fun ChannelBanner(number: Int?, title: String, quality: String?, hasPrevious: Boolean, hasNext: Boolean) {
+private fun ChannelBanner(number: Int?, title: String, quality: String?, hasPrevious: Boolean, hasNext: Boolean, server: String?, serverColor: Color) {
     Row(
         Modifier
             .padding(20.dp)
@@ -1905,6 +1905,13 @@ private fun ChannelBanner(number: Int?, title: String, quality: String?, hasPrev
         number?.let { Text("$it", color = Gold, fontSize = 26.sp, fontWeight = FontWeight.Bold) }
         Column {
             Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // The IPTV account here too (the banner shown when changing channels, as under the title in the controls).
+            server?.let {
+                Text(
+                    it, color = serverColor, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                    modifier = Modifier.padding(top = 3.dp).clip(RoundedCornerShape(50)).background(serverColor.copy(alpha = 0.2f)).padding(horizontal = 10.dp, vertical = 1.dp),
+                )
+            }
             quality?.let { Text(it, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp) }
         }
         if (hasNext) Text("▶", color = Color.White.copy(alpha = 0.5f))

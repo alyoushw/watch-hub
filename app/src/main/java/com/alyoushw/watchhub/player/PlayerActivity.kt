@@ -277,6 +277,22 @@ class PlayerActivity : ComponentActivity() {
                     setMedia(at)
                     return
                 }
+                // The device cannot decode this picture (a 4K/HEVC feed on a screen without that decoder): not a dropped
+                // connection, so no retries and no «انقطع الاتصال»; say what it is.
+                val decoder = error.errorCode in listOf(
+                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                )
+                if (decoder && urlIndex < urls.lastIndex) { retries = 0; urlIndex++; setMedia(at); return }
+                if (decoder) {
+                    retries = 0
+                    runCatching { (application as com.alyoushw.watchhub.WatchHubApp).container.cloud.noteProblem("الجهاز ما شغّل «${entry?.title.orEmpty()}» · ${error.errorCodeName}") }
+                    Toast.makeText(this@PlayerActivity, "جهازك ما يقدر يشغّل هالجودة (${error.errorCodeName}) — جرّب نفس القناة بجودة أقل", Toast.LENGTH_LONG).show()
+                    return
+                }
                 // A dropped connection (network change, a busy server) often comes back: try the
                 // same link again a few times, waiting a little longer each time.
                 if (retries < RetryDelays.size) {
@@ -543,8 +559,10 @@ class PlayerActivity : ComponentActivity() {
         session.title = e.title
         session.subtitle = e.subtitle
         session.live = e.isLive
-        session.source = container.settings.xtreamAccount(e.accountId)?.label?.takeIf { it.isNotBlank() }
-        session.sourceIndex = container.settings.xtreamAccounts.value.filter { it.isComplete }.indexOfFirst { it.id == e.accountId }.coerceAtLeast(0)
+        // An entry saved before an account's id changed still finds its account (else the account name was missing).
+        val accId = e.accountId?.let { id -> if (container.settings.xtreamAccount(id) != null) id else container.settings.accountIdChanges[id] ?: id }
+        session.source = container.settings.xtreamAccount(accId)?.label?.takeIf { it.isNotBlank() }
+        session.sourceIndex = container.settings.xtreamAccounts.value.filter { it.isComplete }.indexOfFirst { it.id == accId }.coerceAtLeast(0)
         session.moreAudio = if (e.isLive) ::showAllLiveAudio else null
         shiftMin = 0
         session.rewindMin = 0
