@@ -1668,34 +1668,8 @@ private fun YouTubeSection() {
             Text("إظهار تبويب «اشتراكاتي»", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
             androidx.compose.material3.Switch(checked = subs, onCheckedChange = settings::setSubscriptionsTab, modifier = Modifier.focusFrame())
         }
-        YouTubeTitleRows()
         YouTubeAutoStartRows()
     }
-}
-
-/** The video's name and date on top in full screen: with the buttons, always, or never; and how see-through. */
-@Composable
-private fun YouTubeTitleRows() {
-    val context = LocalContext.current
-    val t = com.alyoushw.watchhub.player.YtTitle
-    var mode by remember { mutableStateOf(t.mode(context)) }
-    var alpha by remember { mutableStateOf(t.alpha(context)) }
-    HorizontalDivider()
-    Text("اسم المقطع وتاريخه فوق (ملء الشاشة)", fontWeight = FontWeight.Bold)
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(t.WITH_BUTTONS to "مع الأزرار ثم يختفي", t.ALWAYS to "ثابت دايم", t.NEVER to "مخفي").forEach { (m, label) ->
-            FilterChip(modifier = Modifier.focusFrame(), selected = mode == m, onClick = { mode = m; t.setMode(context, m) }, label = { Text(label) })
-        }
-    }
-    if (mode != t.NEVER) {
-        Text("الوضوح", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(1f to "100%", 0.75f to "75%", 0.5f to "50%", 0.3f to "30%").forEach { (a, label) ->
-                FilterChip(modifier = Modifier.focusFrame(), selected = kotlin.math.abs(alpha - a) < 0.01f, onClick = { alpha = a; t.setAlpha(context, a) }, label = { Text(label) })
-            }
-        }
-    }
-    Text("ولما يتغير المقطع، اسمه يطلع لك كم ثانية ويختفي (إلا إذا اخترت «مخفي»).", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** Opening YouTube by itself (car boxes like Carlinkit): at start-up, and whenever the app opens. */

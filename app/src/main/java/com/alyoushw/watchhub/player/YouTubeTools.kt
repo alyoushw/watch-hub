@@ -376,8 +376,10 @@ internal fun ToolSettings(
     onSeek: () -> Unit,
     onInterface: () -> Unit,
     onClose: () -> Unit,
+    onTitleStyle: () -> Unit = {},
 ) {
     val first = remember { FocusRequester() }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     fun changed() = tools.save()
     Box(Modifier.fillMaxSize().background(Color(0x88000000)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
@@ -429,6 +431,31 @@ internal fun ToolSettings(
                             tools.show.intValue = i
                             changed()
                         }
+                    }
+                }
+                if (!tvInterface) {
+                    // The video's name and date on top in full screen.
+                    var tMode by remember { mutableStateOf(YtTitle.mode(ctx)) }
+                    var tAlpha by remember { mutableStateOf(YtTitle.alpha(ctx)) }
+                    Section("اسم المقطع وتاريخه فوق") {
+                        listOf(YtTitle.WITH_BUTTONS to "مع الأزرار ثم يختفي", YtTitle.ALWAYS to "ثابت دائماً", YtTitle.NEVER to "مخفي").forEach { (m, s) ->
+                            Chip(s, tMode == m) { tMode = m; YtTitle.setMode(ctx, m); onTitleStyle() }
+                        }
+                    }
+                    if (tMode != YtTitle.NEVER) {
+                        fun setA(a: Float) { tAlpha = a.coerceIn(0.2f, 1f); YtTitle.setAlpha(ctx, tAlpha); onTitleStyle() }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("الوضوح", color = Dim, fontSize = 14.sp)
+                            Spacer(Modifier.width(6.dp))
+                            SmallRound(MinusIcon, "أشف") { setA(tAlpha - 0.1f) }
+                            Slider(
+                                value = tAlpha, onValueChange = { setA(it) }, valueRange = 0.2f..1f,
+                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                                colors = SliderDefaults.colors(thumbColor = Gold, activeTrackColor = Gold, inactiveTrackColor = Line),
+                            )
+                            SmallRound(Icons.Filled.Add, "أوضح") { setA(tAlpha + 0.1f) }
+                        }
+                        Text("ولما يتغير المقطع يطلع اسمه كم ثانية.", color = Dim, fontSize = 12.sp)
                     }
                 }
                 Section("الأزرار الظاهرة") {
@@ -623,6 +650,21 @@ internal val SeekScript = """
             var r = pl && pl.getPlayerResponse && pl.getPlayerResponse();
             var mf = r && r.microformat && r.microformat.playerMicroformatRenderer;
             pd = published(mf && (mf.publishDate || mf.uploadDate));
+          } catch (z) {}
+          // Not in the player's answer (a video opened from another): the page's own date, only if it is this video's.
+          if (!pd) try {
+            var vid = new URLSearchParams(location.search).get('v') || '';
+            var idm = document.querySelector('meta[itemprop="identifier"]');
+            var dm = document.querySelector('meta[itemprop="datePublished"], meta[itemprop="uploadDate"]');
+            if (dm && (!idm || idm.content === vid)) pd = published(dm.content);
+          } catch (z) {}
+          // Else the date as the page writes it under the video («15 hours ago», «19 Dec 2026»).
+          if (!pd) try {
+            var spans = document.querySelectorAll('ytd-watch-info-text #info span, #info-strings yt-formatted-string, ytm-slim-video-information-renderer .secondary-text span');
+            for (var i = 0; i < spans.length && !pd; i++) {
+              var tx = (spans[i].textContent || '').trim();
+              if (/(\d{4}|ago|منذ|قبل|أمس|اليوم)/i.test(tx) && !/(view|مشاهد)/i.test(tx) && tx.length < 40) pd = 'نُشر ' + tx;
+            }
           } catch (z) {}
           ch = String(ch).trim();
           WHTap.info(String(tt).trim(), pd ? (ch ? ch + ' · ' + pd : pd) : ch);

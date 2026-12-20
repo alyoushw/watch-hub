@@ -245,6 +245,7 @@ class YouTubeTvActivity : ComponentActivity() {
                     videoPaused = videoPaused.value,
                     videoTitle = videoTitle.value,
                     titleStyle = titleStyle.value,
+                    onTitleStyle = { titleStyle.value = YtTitle.style(this, fullscreen = fullscreenView != null) },
                     onPrevious = { videoStep(false) },
                     onNext = { videoStep(true) },
                     onPlayPause = {
@@ -1070,6 +1071,7 @@ private fun YouTubeScreen(
     videoPaused: Boolean,
     videoTitle: Pair<String, String>,
     titleStyle: YtTitle.Style = YtTitle.Style(),
+    onTitleStyle: () -> Unit = {},
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1231,6 +1233,7 @@ private fun YouTubeScreen(
                     onPageSize = onPageSize, onAutoFull = onAutoFull,
                     onSeek = { onAutoFull(tools.autoFull.value) },
                     onInterface = { note = "فتحنا ${onInterface()}" },
+                    onTitleStyle = onTitleStyle,
                     onClose = {
                         panel = 0
                         web.requestFocus()
