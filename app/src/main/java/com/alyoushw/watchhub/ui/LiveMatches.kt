@@ -1,5 +1,6 @@
 package com.alyoushw.watchhub.ui
 
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
 
 import android.content.Context
@@ -86,7 +87,11 @@ private class Source(val account: com.alyoushw.watchhub.data.XtreamAccount, val 
 
 /** The keyed sources of each account, kept while the account's channel list is the same: reopening the sources is instant. */
 /** The match sources made ready in the background at start (channels of every account, keyed), so a match's sources show at once. */
-internal suspend fun warmMatchSources(api: com.alyoushw.watchhub.data.XtreamApi, accounts: List<com.alyoushw.watchhub.data.XtreamAccount>) {
+/** One gathering of the match sources at a time: the sources window opened while the start-up one runs waits for it
+ *  (then finds every account ready) instead of gathering the same channels beside it, which ran the memory out. */
+internal val matchSourcesLock = kotlinx.coroutines.sync.Mutex()
+
+internal suspend fun warmMatchSources(api: com.alyoushw.watchhub.data.XtreamApi, accounts: List<com.alyoushw.watchhub.data.XtreamAccount>) = matchSourcesLock.withLock {
     val prep = PrepProgress.begin(accounts.size)
     try {
         for (acc in accounts) {
@@ -171,7 +176,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
         kotlinx.coroutines.withTimeoutOrNull(12_000) { androidx.compose.runtime.snapshotFlow { carriersDone }.first { it } }
         val out = ArrayList<Source>()
         val done = HashSet<String>()
-        for (acc in accounts) {
+        matchSourcesLock.withLock { for (acc in accounts) {
             val got = try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { SourceCache.of(acc, ChannelIndex.channels(container.xtream, acc)) }
             } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
@@ -179,7 +184,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
             done += acc.id
             // Accounts still loading keep their saved sports channels meanwhile.
             all = out + quick.filter { it.account.id !in done }
-        }
+        } }
         if (accounts.isEmpty()) all = emptyList()
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SportsSnapshot.save(context, out) }
     }
@@ -269,7 +274,7 @@ internal fun MatchSourcesDialog(m: LiveMatch, onClose: () -> Unit) {
                 val searchList: @Composable () -> Unit = {
                 when {
                     accounts.isEmpty() -> Text("أضف حساب IPTV من الإعدادات أول.")
-                    all == null && ordered.isEmpty() -> Text("نجمع قنواتك…")
+                    all == null && ordered.isEmpty() -> PrepProgressInline()
                     ordered.isEmpty() -> Text(if (exact != null) "ما لقينا ${exact} في حساباتك. جرّب بحثاً آخر أو اختر قناة ثانية." else "ما لقينا قناة بهذا الاسم في حساباتك.")
                     else -> LazyColumn(Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp - 190f).coerceIn(150f, 560f).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(ordered, key = { it.key }) { g ->

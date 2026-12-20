@@ -126,3 +126,23 @@ fun PrepProgressBadge(modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** «نجمع قنواتك…» inside a window (the corner card is under it), with how far the preparation has got when one is running. */
+@Composable
+fun PrepProgressInline() {
+    val s by PrepProgress.state.collectAsStateWithLifecycle()
+    val cur = s?.takeIf { !it.finished }
+    Column(Modifier.fillMaxWidth()) {
+        val pct = cur?.let { (it.done * 100 / it.total.coerceAtLeast(1)).coerceIn(0, 99) }
+        Text(if (pct != null) "نجمع قنواتك… $pct%" else "نجمع قنواتك…")
+        if (cur != null && pct != null) {
+            Box(Modifier.padding(top = 6.dp).width(220.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF333333))) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(pct / 100f).clip(RoundedCornerShape(3.dp)).background(Gold))
+            }
+            Text(
+                (cur.label.takeIf { it.isNotBlank() }?.let { "$it · " } ?: "") + "انتظر قبل لا تتحرك",
+                color = Color(0xFFAAAAAA), fontSize = 10.5.sp, maxLines = 1, modifier = Modifier.padding(top = 5.dp),
+            )
+        }
+    }
+}

@@ -945,7 +945,7 @@ internal fun CarrierFolder(carrier: String, onPlayed: () -> Unit, fallback: @Com
     val hiddenKeys = rememberHiddenKeys()
     val n = node?.without(hiddenKeys)
     when {
-        !loaded -> Text("نجمع قنواتك…")
+        !loaded -> PrepProgressInline()
         n == null -> fallback()
         else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (nodes.size > 1) {
