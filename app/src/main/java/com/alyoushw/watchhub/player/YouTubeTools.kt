@@ -609,6 +609,7 @@ internal val SeekScript = """
         return 'نُشر ' + da + ' ' + MONTHS[mo - 1] + ' ' + y + ' (' + ago + ')';
       }
       // The playing video's name, and its channel with the publish date, for the app's own buttons.
+      window.__whMeta = function(){ if (fs()) sendMeta(); };
       function sendMeta(){
         if (!window.WHTap || !WHTap.info) return;
         try {
@@ -811,6 +812,20 @@ internal val VoiceScript = """
     })();
 """.trimIndent()
 
+/** How the video's name shows on top in full screen (Settings ▸ YouTube). */
+object YtTitle {
+    const val WITH_BUTTONS = 0
+    const val ALWAYS = 1
+    const val NEVER = 2
+    data class Style(val mode: Int = WITH_BUTTONS, val alpha: Float = 1f, val fullscreen: Boolean = false)
+    private fun prefs(c: android.content.Context) = c.getSharedPreferences("youtube_title", android.content.Context.MODE_PRIVATE)
+    fun mode(c: android.content.Context) = prefs(c).getInt("mode", WITH_BUTTONS)
+    fun alpha(c: android.content.Context) = prefs(c).getFloat("alpha", 1f).coerceIn(0.2f, 1f)
+    fun setMode(c: android.content.Context, m: Int) = prefs(c).edit().putInt("mode", m).apply()
+    fun setAlpha(c: android.content.Context, a: Float) = prefs(c).edit().putFloat("alpha", a).apply()
+    fun style(c: android.content.Context, fullscreen: Boolean) = Style(mode(c), alpha(c), fullscreen)
+}
+
 /** One tap on the video in full screen: previous, play / pause and next, in the middle, for a few seconds. */
 @Composable
 internal fun BoxScope.CenterControls(
@@ -822,6 +837,7 @@ internal fun BoxScope.CenterControls(
     onUsed: () -> Unit,
     title: String = "",
     channel: String = "",
+    titleStyle: YtTitle.Style = YtTitle.Style(),
     progress: (suspend () -> Pair<Double, Double>?)? = null,
     onSeek: (Double) -> Unit = {},
 ) {
@@ -855,11 +871,24 @@ internal fun BoxScope.CenterControls(
             RoundControl(PlayerIcons.Next, "الفيديو التالي", 60.dp) { onNext(); onUsed() }
         }
     }
-    // The video's name and channel on top, as in YouTube's own player, shown and hidden with the buttons.
+    // The video's name and channel on top, as in YouTube's own player: with the buttons (and for a few seconds when a new
+    // video starts), always in full screen, or never, as chosen in the settings.
+    var newVideo by remember { mutableStateOf(false) }
+    LaunchedEffect(title) {
+        if (title.isBlank()) return@LaunchedEffect
+        newVideo = true
+        delay(5_000)
+        newVideo = false
+    }
+    val titleShown = when (titleStyle.mode) {
+        YtTitle.ALWAYS -> titleStyle.fullscreen || visible
+        YtTitle.NEVER -> false
+        else -> visible || (newVideo && titleStyle.fullscreen)
+    }
     if (title.isNotBlank()) {
-        AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+        AnimatedVisibility(titleShown, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
             Column(
-                Modifier.fillMaxWidth()
+                Modifier.fillMaxWidth().alpha(titleStyle.alpha)
                     .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent)))
                     .padding(start = 84.dp, end = 24.dp, top = 14.dp, bottom = 28.dp),
             ) {

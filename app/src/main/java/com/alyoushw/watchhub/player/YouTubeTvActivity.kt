@@ -144,6 +144,7 @@ class YouTubeTvActivity : ComponentActivity() {
                     fullscreenView?.let { frame.removeView(it) }
                     fullscreenView = view
                     fullscreenDone = callback
+                    titleStyle.value = YtTitle.style(this@YouTubeTvActivity, fullscreen = true)
                     frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 }
 
@@ -165,6 +166,9 @@ class YouTubeTvActivity : ComponentActivity() {
                 // YouTube moves between videos without loading a page: each new video can go to the screen.
                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                     view.evaluateJavascript(LightScript, null)
+                    // A new video: its name is read (twice: the page names it a moment late), so it shows for a few seconds.
+                    view.postDelayed({ runCatching { view.evaluateJavascript("window.__whMeta && window.__whMeta()", null) } }, 2_500)
+                    view.postDelayed({ runCatching { view.evaluateJavascript("window.__whMeta && window.__whMeta()", null) } }, 6_000)
                     offerScreen(url)
                     autoFull(view)
                     if (!tvInterface) view.evaluateJavascript(pictureNow(), null)
@@ -240,6 +244,7 @@ class YouTubeTvActivity : ComponentActivity() {
                     controlsAt = controlsAt.longValue,
                     videoPaused = videoPaused.value,
                     videoTitle = videoTitle.value,
+                    titleStyle = titleStyle.value,
                     onPrevious = { videoStep(false) },
                     onNext = { videoStep(true) },
                     onPlayPause = {
@@ -359,6 +364,8 @@ class YouTubeTvActivity : ComponentActivity() {
     private val videoPaused = androidx.compose.runtime.mutableStateOf(false)
 
     private val videoTitle = androidx.compose.runtime.mutableStateOf("" to "")
+    /** The video's name on top in full screen: with the buttons, always, or never, and how see-through (Settings ▸ YouTube). */
+    private val titleStyle = androidx.compose.runtime.mutableStateOf(YtTitle.Style())
 
     private inner class TapBridge {
         /** The playing video's name and channel, read from the page with each tap. */
@@ -437,6 +444,7 @@ class YouTubeTvActivity : ComponentActivity() {
     private fun leaveFullscreen() {
         fullscreenView?.let { host?.removeView(it) }
         fullscreenView = null
+        titleStyle.value = titleStyle.value.copy(fullscreen = false)
         fullscreenDone?.onCustomViewHidden()
         fullscreenDone = null
     }
@@ -596,6 +604,7 @@ class YouTubeTvActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        titleStyle.value = YtTitle.style(this, fullscreen = fullscreenView != null)
         web?.onResume()
         web?.removeCallbacks(keepPlace)
         web?.postDelayed(keepPlace, 10_000)
@@ -1060,6 +1069,7 @@ private fun YouTubeScreen(
     controlsAt: Long,
     videoPaused: Boolean,
     videoTitle: Pair<String, String>,
+    titleStyle: YtTitle.Style = YtTitle.Style(),
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1168,6 +1178,7 @@ private fun YouTubeScreen(
             if (panel == 0 && !tvInterface) {
                 CenterControls(
                     controlsAt, videoPaused, onPrevious, onPlayPause, onNext, onControlsUsed, videoTitle.first, videoTitle.second,
+                    titleStyle = titleStyle,
                     progress = {
                         kotlinx.coroutines.suspendCancellableCoroutine { c ->
                             runCatching { web.evaluateJavascript(ProgressJs) { r -> if (c.isActive) c.resumeWith(Result.success(parseProgress(r))) } }
