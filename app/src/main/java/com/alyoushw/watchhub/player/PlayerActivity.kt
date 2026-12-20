@@ -173,6 +173,9 @@ class PlayerActivity : ComponentActivity() {
         }
     }
     private var retries = 0
+    /** Picture-decoder breaks on this channel: another decoder is tried, and past a few the player stops and says so. */
+    private var decodeFails = 0
+    private var decodeFailAt = 0L
     private var earlyEnds = 0
     private var tracksNoticeFor: String? = null
     private var started = false
@@ -285,6 +288,25 @@ class PlayerActivity : ComponentActivity() {
                     PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
                     PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
                 )
+                // The decoder started and then broke (heavy 4K / HDR): next time this channel goes to the device's other
+                // decoder (or Android's software one), with the big lists let go first so the picture has the memory.
+                if (error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED) {
+                    val codec = (error.cause as? androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException)?.codecInfo?.name
+                    // A break now and then in a long match starts the count again (only breaks close together stop it).
+                    if (System.currentTimeMillis() - decodeFailAt > 120_000) decodeFails = 0
+                    decodeFailAt = System.currentTimeMillis()
+                    decodeFails++
+                    if (decodeFails <= 4) {
+                        val other = codec != null && com.alyoushw.watchhub.data.BadDecoders.names.add(codec)
+                        com.alyoushw.watchhub.data.MemoryTrim.release()
+                        Toast.makeText(this@PlayerActivity, if (other) "الصورة تعثّرت، نجرب طريقة فك ثانية…" else "تعثّرت الصورة، نعيد تشغيلها…", Toast.LENGTH_SHORT).show()
+                        handler.postDelayed({ if (!isFinishing) setMedia(at) }, 800)
+                        return
+                    }
+                    runCatching { (application as com.alyoushw.watchhub.WatchHubApp).container.cloud.noteProblem("الصورة ما اشتغلت «${entry?.title.orEmpty()}» · ${com.alyoushw.watchhub.data.BadDecoders.names.joinToString()}") }
+                    Toast.makeText(this@PlayerActivity, "جربنا كل طرق الفك في جهازك وما ثبتت الصورة لهالقناة — جرّب FHD أو 4K ثاني", Toast.LENGTH_LONG).show()
+                    return
+                }
                 if (decoder && urlIndex < urls.lastIndex) { retries = 0; urlIndex++; setMedia(at); return }
                 if (decoder) {
                     retries = 0
@@ -524,6 +546,8 @@ class PlayerActivity : ComponentActivity() {
 
     /** Starts queue item [i]: saves where the current one stopped, then resumes the new one. */
     private fun playAt(i: Int, continueLive: Boolean = false) {
+        com.alyoushw.watchhub.data.BadDecoders.names.clear()
+        decodeFails = 0
         earlyEnds = 0
         if (i !in queue.indices) return
         resolveJob?.cancel()

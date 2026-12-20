@@ -126,7 +126,19 @@ fun playerRenderers(context: android.content.Context): androidx.media3.exoplayer
             else androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
         )
         .setEnableDecoderFallback(true)
+        // A picture decoder that broke on this channel is skipped, so the next one (another of the device's, or Android's
+        // own software decoder) gets it: a 4K that stumbled on the screen's first decoder can still play, if slower.
+        .setMediaCodecSelector { mime, secure, tunneling ->
+            val all = androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(mime, secure, tunneling)
+            val ok = all.filter { it.name !in BadDecoders.names }
+            ok.ifEmpty { all }
+        }
     return factory
+}
+
+/** The picture decoders that broke on the channel playing now (cleared when the channel changes). */
+object BadDecoders {
+    val names: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 }
 
 /**
