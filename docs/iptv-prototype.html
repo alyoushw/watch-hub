@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watch Hub IPTV</title>
+<style>
+:root{--acc:#E3C06B;--bg1:#5a2d1a}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
+#bg{position:fixed;inset:0;background:radial-gradient(ellipse at 25% 35%,var(--bg1),#0b0807 70%);transition:background 0.8s}
+#shade{position:fixed;inset:0;background:linear-gradient(270deg,rgba(0,0,0,.9),rgba(0,0,0,.35) 55%,transparent),linear-gradient(0deg,#000 4%,transparent 50%)}
+header{position:relative;display:flex;align-items:center;gap:6px;padding:14px 4vw;flex-wrap:wrap}
+.logo{font-weight:900;font-size:20px;margin-left:16px}.logo b{color:var(--acc);transition:color .8s}
+.tab{background:none;border:0;color:#bbb;font-size:15px;padding:8px 12px;border-radius:20px;cursor:pointer}
+.tab.on{color:#111;background:var(--acc);font-weight:700}
+.tab:focus-visible,.f{outline:3px solid var(--acc);outline-offset:3px}
+#clock{margin-right:auto;color:#ccc;font-size:13px}
+.icon{width:18px;height:18px;fill:currentColor;vertical-align:middle}
+main{position:relative;height:calc(100% - 70px)}
+.page{position:absolute;inset:0;display:none;padding:0 4vw}.page.on{display:block}
+.tag{display:inline-block;font-size:12px;color:var(--acc);border:1px solid var(--acc);padding:3px 10px;border-radius:20px;opacity:.9}
+#title{font-size:clamp(30px,6vw,60px);font-weight:900;margin:12px 0 4px;line-height:1.05}
+.meta{color:#ccc;font-size:14px}#desc{color:#ddd;line-height:1.7;max-width:560px;font-size:15px}
+.srv{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.pill{display:flex;align-items:center;gap:8px;padding:7px 12px;border-radius:12px;background:rgba(255,255,255,.09);font-size:13px;border:0;color:#fff;cursor:pointer}
+.bars{display:flex;gap:2px;align-items:flex-end;height:12px}.bars i{width:3px;border-radius:1px;background:currentColor}
+.btn{border:0;border-radius:30px;padding:12px 22px;font-size:15px;font-weight:700;cursor:pointer;display:inline-flex;gap:8px;align-items:center}
+.play{background:var(--acc);color:#111}.ghost{background:rgba(255,255,255,.13);color:#fff}
+.moods{display:flex;gap:8px;margin:14px 0 8px;flex-wrap:wrap}
+.chip{border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.35);color:#ddd;padding:6px 14px;border-radius:18px;font-size:13px;cursor:pointer}
+.chip.on{background:#fff;color:#111;font-weight:700}
+.reel{display:flex;gap:14px;overflow-x:auto;padding:30px 4px 14px;perspective:900px;scrollbar-width:none}
+.card{flex:none;width:112px;height:160px;border-radius:12px;border:0;cursor:pointer;transition:transform .25s,width .25s,height .25s;position:relative;box-shadow:0 8px 24px rgba(0,0,0,.6)}
+.card.sel{width:140px;height:200px;transform:translateY(-22px)}
+.card span{position:absolute;bottom:6px;right:8px;left:8px;font-size:11px;font-weight:700;text-align:right;text-shadow:0 1px 3px #000}
+.wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;margin-top:8px}
+.tile{height:130px;border-radius:16px;position:relative;overflow:hidden;border:0;color:#fff;text-align:right;cursor:pointer;transition:transform .2s}
+.tile:hover,.tile:focus{transform:scale(1.04)}
+.tile .ov{position:absolute;inset:0;background:linear-gradient(0deg,rgba(0,0,0,.85),transparent 65%)}
+.tile b{position:absolute;bottom:28px;right:12px;font-size:15px}.tile small{position:absolute;bottom:10px;right:12px;left:12px;font-size:11px;color:#ccc}
+.tile u{position:absolute;bottom:4px;right:12px;height:3px;background:#e33}
+.live{position:absolute;top:8px;right:8px;background:#e33;font-size:10px;font-weight:700;padding:2px 7px;border-radius:6px}
+.match{box-shadow:0 0 0 3px #3ddc84,0 0 24px #3ddc84}
+.tile.prev .ov{background:linear-gradient(90deg,rgba(255,255,255,.08),rgba(255,255,255,.22),rgba(255,255,255,.08));background-size:200% 100%;animation:sh 1.2s infinite}
+@keyframes sh{to{background-position:-200% 0}}
+#radial{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;z-index:5}
+#radial.on{display:flex}.ring{position:relative;width:300px;height:300px;border-radius:50%;background:rgba(20,18,16,.92);border:1px solid #333}
+.ring button{position:absolute;width:92px;height:62px;margin:-31px -46px;border-radius:14px;border:0;background:rgba(255,255,255,.08);color:#fff;font-size:12px;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+.ring button:hover,.ring button:focus{background:var(--acc);color:#111}
+.ring .mid{left:50%;top:50%;width:80px;height:80px;margin:-40px;border-radius:50%;background:var(--acc);color:#111;font-weight:800}
+#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:rgba(20,18,16,.95);border:1px solid var(--acc);padding:10px 18px;border-radius:14px;font-size:14px;display:none;z-index:6}
+#saver{position:fixed;inset:0;z-index:7;display:none;background:#000}
+#saver.on{display:block}#saver div{position:absolute;inset:0;transition:background 2s}
+#saver p{position:absolute;bottom:40px;right:50px;font-size:34px;font-weight:900;margin:0}
+#saver small{position:absolute;bottom:20px;right:50px;color:#aaa}
+.note{position:fixed;bottom:6px;left:8px;font-size:11px;color:#777}
+.kids #bg{background:radial-gradient(ellipse at 25% 35%,#2a7ad0,#081428 70%)}
+</style></head><body>
+<div id="bg"></div><div id="shade"></div>
+<header>
+ <div class="logo">Watch Hub <b>IPTV</b></div>
+ <button class="tab on" data-p="stage">الحين</button>
+ <button class="tab" data-p="wall">القنوات</button>
+ <button class="tab" id="kidsBtn">وضع الأطفال</button>
+ <button class="tab" id="radBtn"><svg class="icon" viewBox="0 0 24 24"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm0 6a4 4 0 110 8 4 4 0 010-8z"/></svg> القائمة السريعة</button>
+ <span id="clock"></span>
+</header>
+<main>
+ <section class="page on" id="stage">
+  <span class="tag" id="tag"></span>
+  <div id="title"></div><div class="meta" id="meta"></div>
+  <p id="desc"></p>
+  <div class="srv" id="srv"></div>
+  <div style="margin-top:14px;display:flex;gap:10px">
+   <button class="btn play" id="playBtn"><svg class="icon" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>شغّل على أسرع سيرفر</button>
+   <button class="btn ghost" id="binge">ليلة مسلسل</button>
+  </div>
+  <div class="moods" id="moods"></div>
+  <div class="reel" id="reel"></div>
+ </section>
+ <section class="page" id="wall"><div class="moods" id="folders"></div><div class="wall" id="tiles"></div></section>
+</main>
+<div id="radial"><div class="ring" id="ring"></div></div>
+<div id="toast"></div>
+<div id="saver"><div id="sbg"></div><p id="sname"></p><small>نزل جديد في حساباتك · اضغط أي زر للرجوع</small></div>
+<div class="note">نموذج للتجربة · الأسهم أو الماوس · Q = القائمة السريعة · اتركه 20 ثانية = شاشة الانتظار</div>
+<script>
+const M=[
+ {t:"Dune: Part Two",y:2024,g:"خيال علمي",d:"2س 46د",r:8.5,q:"4K HDR",c:"#b8692e",m:["أكشن"],k:0,s:"يتحد بول أتريدس مع الفريمن في حربه للانتقام من المتآمرين الذين دمروا عائلته."},
+ {t:"Inside Out 2",y:2024,g:"رسوم متحركة",d:"1س 36د",r:7.8,q:"FHD",c:"#c0398a",m:["عائلي","ضحك","قصير"],k:1,s:"تستقبل رايلي مشاعر جديدة مع دخولها سن المراهقة، والقلق يريد القيادة."},
+ {t:"الحشاشين",y:2024,g:"تاريخي",d:"30 حلقة",r:8.1,q:"FHD",c:"#7a5a2b",m:["أكشن"],k:0,s:"حكاية حسن الصباح وقلعة ألموت وأتباعه في القرن الحادي عشر."},
+ {t:"Oppenheimer",y:2023,g:"دراما",d:"3س",r:8.3,q:"4K",c:"#c43b1e",m:[],k:0,s:"قصة العالم الذي قاد مشروع مانهاتن وصنع أول قنبلة ذرية."},
+ {t:"Moana 2",y:2024,g:"مغامرة",d:"1س 40د",r:7.0,q:"FHD",c:"#1e7fa8",m:["عائلي","قصير"],k:1,s:"موانا تبحر إلى أبعد البحار في رحلة جديدة بعد نداء من أجدادها."},
+ {t:"A Quiet Place",y:2024,g:"رعب",d:"1س 39د",r:6.9,q:"HD",c:"#3a3a3a",m:["رعب","قصير"],k:0,s:"يوم وصول الكائنات التي تصطاد بالصوت إلى نيويورك."},
+ {t:"The Penguin",y:2024,g:"جريمة",d:"8 حلقات",r:8.6,q:"4K",c:"#4a3a6a",m:["أكشن"],k:0,s:"صعود أوزوالد كوب في عالم الجريمة بمدينة غوثام."},
+ {t:"سبيستون: كابتن ماجد",y:1990,g:"كرتون",d:"52 حلقة",r:9,q:"SD",c:"#2a9a5a",m:["عائلي"],k:1,s:"ماجد عبدالله ولعبه مع فريق المدرسة حتى يصل للمنتخب."},
+ {t:"Deadpool & Wolverine",y:2024,g:"أكشن",d:"2س 8د",r:7.7,q:"4K",c:"#a8201e",m:["أكشن","ضحك"],k:0,s:"ديدبول يجر وولفرين معه في مهمة ستغيّر تاريخ عالم مارفل."}];
+const S=[["سمارترز","#57c98a",4],["ستار","#E3C06B",3],["NM","#8aa4ff",1]];
+const CH=[["beIN SPORTS 1","أرسنال × مانشستر · 62'",68,"#2a7a3a",1],["beIN SPORTS 2","ريال مدريد × إشبيلية · 20'",22,"#2a5a7a",1],["SSC 1","الهلال × النصر · قبل المباراة",10,"#7a2a2a",0],["العربية","نشرة التاسعة",55,"#555",0],["MBC 2","فيلم السهرة",30,"#6a3a8a",0],["روتانا سينما","كيرة والجن",75,"#8a6a2a",0],["سبيستون","كابتن ماجد",15,"#2a8a7a",0],["الجزيرة","حصاد اليوم",85,"#3a3a8a",0]];
+let sel=0,mood="الكل",kids=false,list=M;
+const $=id=>document.getElementById(id);
+function toast(t){const e=$("toast");e.textContent=t;e.style.display="block";clearTimeout(e.h);e.h=setTimeout(()=>e.style.display="none",2600)}
+function show(i){sel=i;const x=list[i];if(!x)return;
+ document.documentElement.style.setProperty("--bg1",x.c);
+ document.documentElement.style.setProperty("--acc",kids?"#7fd0ff":"#E3C06B");
+ $("tag").textContent="أُضيف هالأسبوع في "+(1+i%3)+" من حساباتك";$("title").textContent=x.t;
+ $("meta").innerHTML=`${x.y} · ${x.g} · ${x.d} · <span style="color:var(--acc)">★ ${x.r}</span> · ${x.q}`;$("desc").textContent=x.s;
+ $("srv").innerHTML=S.map(([n,c,b],j)=>`<button class="pill" style="color:${c}" onclick="toast('شغّلنا من ${n}')"><span class="bars">${[4,7,10,12].map((h,k)=>`<i style="height:${h}px;opacity:${k<((b+i+j)%4)+1?1:.25}"></i>`).join("")}</span><span style="color:#fff">${n}</span></button>`).join("");
+ [...document.querySelectorAll(".card")].forEach((c,k)=>c.classList.toggle("sel",k==i))}
+function reel(){list=M.filter(x=>(!kids||x.k)&&(mood=="الكل"||x.m.includes(mood)));
+ $("reel").innerHTML=list.map((x,i)=>`<button class="card" style="background:linear-gradient(160deg,${x.c},#111)" onfocus="show(${i})" onmouseenter="show(${i})" onclick="show(${i});toast('تفتح صفحة ${x.t}')"><span>${x.t}</span></button>`).join("");
+ show(0)}
+$("moods").innerHTML=["الكل","أكشن","ضحك","رعب","عائلي","قصير"].map(m=>`<button class="chip${m=="الكل"?" on":""}">${m=="قصير"?"أقل من ساعة ونص":m}</button>`).join("");
+[...$("moods").children].forEach((b,i)=>b.onclick=()=>{mood=["الكل","أكشن","ضحك","رعب","عائلي","قصير"][i];[...$("moods").children].forEach(x=>x.classList.remove("on"));b.classList.add("on");reel()});
+$("folders").innerHTML=["المفضلة","رياضة","أخبار","أفلام","أطفال","كل المجلدات"].map((f,i)=>`<button class="chip${i?"":" on"}">${f}</button>`).join("");
+$("tiles").innerHTML=CH.map(([n,p,v,c,live])=>`<button class="tile${live&&n.endsWith("1")?" match":""}" style="background:linear-gradient(135deg,${c},#0b0b0b)" onclick="this.classList.toggle('prev');toast(this.classList.contains('prev')?'معاينة صامتة لـ ${n}':'تشغيل ${n}')"><div class="ov"></div>${live?'<span class="live">مباشر</span>':""}<b>${n}</b><small>${p}</small><u style="width:${v*0.8}%"></u></button>`).join("");
+document.querySelectorAll(".tab[data-p]").forEach(b=>b.onclick=()=>{document.querySelectorAll(".tab[data-p]").forEach(x=>x.classList.remove("on"));b.classList.add("on");document.querySelectorAll(".page").forEach(p=>p.classList.toggle("on",p.id==b.dataset.p))});
+$("kidsBtn").onclick=()=>{kids=!kids;document.body.classList.toggle("kids",kids);$("kidsBtn").classList.toggle("on",kids);toast(kids?"وضع الأطفال: أقسام الأطفال بس، والطلعة برقم سري":"رجعنا للوضع العادي");reel()};
+$("playBtn").onclick=()=>toast("قسنا السيرفرات: شغّلنا من سمارترز لأنه الأسرع الحين");
+$("binge").onclick=()=>toast("ليلة مسلسل: الحلقات ورا بعض، والمقدمة والنهاية تتخطى من نفسها");
+const R=[["آخر قناة","beIN 1"],["المفضلة",""],["بحث بالصوت",""],["كمل المسلسل","الحشاشين ح12"],["الأطفال",""],["القناة اللي قبل","SSC 1"]];
+$("ring").innerHTML=R.map(([a,b],i)=>{const an=i/R.length*2*Math.PI-Math.PI/2;return `<button style="left:${50+38*Math.cos(an)}%;top:${50+38*Math.sin(an)}%" onclick="radial(0);toast('${a}${b?' · '+b:''}')">${a}<small style="opacity:.7">${b}</small></button>`}).join("")+`<button class="mid" onclick="radial(0)">إغلاق</button>`;
+function radial(on){$("radial").classList.toggle("on",!!on);if(on)$("ring").querySelector("button").focus()}
+$("radBtn").onclick=()=>radial(1);$("radial").onclick=e=>{if(e.target.id=="radial")radial(0)};
+let idle,si=0;function wake(){$("saver").classList.remove("on");clearTimeout(idle);idle=setTimeout(saver,20000)}
+function saver(){$("saver").classList.add("on");(function step(){if(!$("saver").classList.contains("on"))return;const x=M[si++%M.length];$("sbg").style.background=`radial-gradient(ellipse at 40% 40%,${x.c},#000 75%)`;$("sname").textContent=x.t;setTimeout(step,3500)})()}
+["mousemove","keydown","click","touchstart"].forEach(e=>addEventListener(e,wake));wake();
+addEventListener("keydown",e=>{if(e.key=="q"||e.key=="Q"||e.key=="ض")radial(!$("radial").classList.contains("on"));
+ if($("stage").classList.contains("on")&&(e.key=="ArrowLeft"||e.key=="ArrowRight")){const n=Math.max(0,Math.min(list.length-1,sel+(e.key=="ArrowLeft"?1:-1)));document.querySelectorAll(".card")[n]?.focus();e.preventDefault()}});
+setInterval(()=>{const d=new Date(),h=d.getHours();$("clock").textContent=d.toLocaleTimeString("ar",{hour:"numeric",minute:"2-digit"})+" · "+(h<12?"صباح الخير":"مساء الخير")},1000);
+reel();
+</script></body></html>
