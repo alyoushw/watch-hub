@@ -626,6 +626,7 @@ private fun LitePill(text: String, on: Boolean, icon: androidx.compose.ui.graphi
  * changes behind it until «تم». The dim area closes it on a tap (pointerInput, so the remote never lands on it).
  */
 @Composable
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 private fun LiteFilterPanel(title: String, options: List<String>, chosen: Set<Int>, single: Boolean, onChange: (Set<Int>) -> Unit, onClose: () -> Unit) {
     var now by remember { mutableStateOf(chosen) }
     val first = remember { FocusRequester() }
