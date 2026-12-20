@@ -116,7 +116,8 @@ class AppContainer(context: Context) {
                         .mapNotNull { e -> settings.xtreamAccount(e.accountId)?.let { it to e.seriesId!! } }
                         .distinct().take(if (weakDevice) 6 else 20).toList()
                     // Live channels first (match sources), then films and series.
-                    com.alyoushw.watchhub.ui.warmMatchSources(xtream, accounts)
+                    // The light IPTV copy has no matches page: no match sources gathered.
+                    if (!BuildConfig.IS_LITE) com.alyoushw.watchhub.ui.warmMatchSources(xtream, accounts)
                     xtream.warm(accounts, watching)
                 }
             } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
@@ -342,7 +343,7 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
         runCatching { container.updater.scheduleBackgroundChecks() }
         runCatching { com.alyoushw.watchhub.data.NewEpisodesWorker.schedule(this) }
         runCatching { com.alyoushw.watchhub.data.NightDownloadsWorker.schedule(this) }
-        runCatching { com.alyoushw.watchhub.data.MatchReminders.schedule(this) }
+        if (!BuildConfig.IS_LITE) runCatching { com.alyoushw.watchhub.data.MatchReminders.schedule(this) }
     }
 
     /** Writes every uncaught crash to a file and sends it to the site right away (startup crashes included). */

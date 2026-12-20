@@ -2075,7 +2075,7 @@ private fun MoreScreen(nav: NavHostController) {
 
 /** Small circle in the header: the signed-in account's initial; tap for switch / sign out. Text only, no image loading. */
 @Composable
-private fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSettings: () -> Unit) {
+internal fun AccountBubble(cloud: com.alyoushw.watchhub.data.CloudSync, onSettings: () -> Unit) {
     val st by cloud.state.collectAsStateWithLifecycle()
     val me = st as? com.alyoushw.watchhub.data.CloudSync.State.SignedIn
     var open by remember { mutableStateOf(false) }

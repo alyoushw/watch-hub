@@ -40,7 +40,8 @@ class MainActivity : ComponentActivity() {
                     com.alyoushw.watchhub.ui.TvKeyboardGate {
                         androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
                         // The new interface (top tabs, matches section) is now the main app.
-                        if (safeMode) WatchHubRoot()
+                        if (BuildConfig.IS_LITE) com.alyoushw.watchhub.ui.LiteRoot()
+                        else if (safeMode) WatchHubRoot()
                         else {
                             com.alyoushw.watchhub.ui.NextRoot()
                             androidx.compose.runtime.LaunchedEffect(Unit) {
