@@ -40,7 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -54,7 +54,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -160,6 +159,14 @@ internal object LiteState {
     var kids by mutableStateOf(false)
 }
 
+/** A value worked out in the background whenever [keys] change (the last one stays shown meanwhile). */
+@Composable
+private fun <T> loadState(initial: T, vararg keys: Any?, block: suspend () -> T): T {
+    var v by remember { mutableStateOf(initial) }
+    LaunchedEffect(*keys) { v = block() }
+    return v
+}
+
 @Composable
 internal fun liteAccounts(): List<XtreamAccount> {
     val container = appContainer()
@@ -170,10 +177,9 @@ internal fun liteAccounts(): List<XtreamAccount> {
 @Composable
 internal fun rememberLibrary(kind: XtreamKind, accounts: List<XtreamAccount>): List<LitePick>? {
     val container = appContainer()
-    val list by produceState<List<LitePick>?>(null, kind, accounts) {
-        value = if (accounts.isEmpty()) emptyList() else LiteLibrary.load(container.xtream, kind, accounts)
+    return loadState<List<LitePick>?>(null, kind, accounts) {
+        if (accounts.isEmpty()) emptyList() else LiteLibrary.load(container.xtream, kind, accounts)
     }
-    return list
 }
 
 /** A row of the home or of a tab: its title and its titles. */
@@ -294,7 +300,7 @@ private fun StageHero(p: LitePick, height: Dp, showButtons: Boolean, onPlay: (Li
                     StageMeta(s)
                     if (showButtons) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
                         StageButton(if (s.item.kind == XtreamKind.SERIES) "الحلقات" else "شغّل", Icons.Filled.PlayArrow, primary = true) { onPlay(s) }
-                        StageButton("التفاصيل", Icons.Filled.List, primary = false) { onOpen(s) }
+                        StageButton("التفاصيل", Icons.AutoMirrored.Filled.List, primary = false) { onOpen(s) }
                     }
                 }
                 if (!s.item.image.isNullOrBlank()) AsyncImage(
@@ -357,9 +363,9 @@ internal fun StageSheet(p: LitePick, onDismiss: () -> Unit, onOpenSeries: (LiteP
     val container = appContainer()
     val context = LocalContext.current
     val movie = p.item.kind == XtreamKind.MOVIE
-    val info by produceState<XtreamVodInfo?>(null, p) { if (movie) value = container.xtream.vodInfo(p.item.id, p.acc) }
-    val series by produceState<XtreamSeries?>(null, p) {
-        if (!movie) value = try { container.xtream.series(p.item.id, p.acc) } catch (c: CancellationException) { throw c } catch (_: Exception) { null }
+    val info = loadState<XtreamVodInfo?>(null, p) { if (movie) container.xtream.vodInfo(p.item.id, p.acc) else null }
+    val series = loadState<XtreamSeries?>(null, p) {
+        if (movie) null else try { container.xtream.series(p.item.id, p.acc) } catch (c: CancellationException) { throw c } catch (_: Exception) { null }
     }
     val plot = info?.plot ?: series?.plot
     val back = info?.backdrop ?: series?.backdrop ?: p.item.image
@@ -432,8 +438,8 @@ internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (St
     val movies = rememberLibrary(XtreamKind.MOVIE, accounts)
     val series = rememberLibrary(XtreamKind.SERIES, accounts)
     val history by container.history.entries.collectAsStateWithLifecycle()
-    val rows by produceState<List<LiteRowData>?>(null, movies, series, kids, history) {
-        value = withContext(Dispatchers.Default) {
+    val rows = loadState<List<LiteRowData>?>(null, movies, series, kids, history) {
+        withContext(Dispatchers.Default) {
             val m = movies.orEmpty().forKids(kids)
             val s = series.orEmpty().forKids(kids)
             val a = liteRows(XtreamKind.MOVIE, m, history, "أفلام")
@@ -518,9 +524,9 @@ internal fun LiteCatalog(kind: XtreamKind, onOpenSeries: (LitePick) -> Unit) {
     val query = LiteState.query[tag].orEmpty()
     val snapshot = defs.associate { it.key to sel(it.key) }
     val active = snapshot.any { it.key != "sort" && it.value.isNotEmpty() } || query.isNotBlank()
-    val results by produceState<List<LitePick>?>(null, all, snapshot, query) {
-        val a = all ?: run { value = null; return@produceState }
-        value = withContext(Dispatchers.Default) {
+    val results = loadState<List<LitePick>?>(null, all, snapshot, query) {
+        val a = all ?: return@loadState null
+        withContext(Dispatchers.Default) {
             val g = snapshot["genre"].orEmpty(); val c = snapshot["country"].orEmpty(); val pl = snapshot["platform"].orEmpty()
             val y = snapshot["year"].orEmpty(); val q = snapshot["quality"].orEmpty(); val ac = snapshot["account"].orEmpty()
             val minRate = snapshot["rating"].orEmpty().minOfOrNull { ratingSteps[it] }
@@ -540,8 +546,8 @@ internal fun LiteCatalog(kind: XtreamKind, onOpenSeries: (LitePick) -> Unit) {
             out
         }
     }
-    val rows by produceState<List<LiteRowData>>(emptyList(), all, history) {
-        value = withContext(Dispatchers.Default) { liteRows(kind, all.orEmpty(), history, label).filter { it.id != "new" } }
+    val rows = loadState<List<LiteRowData>>(emptyList(), all, history) {
+        withContext(Dispatchers.Default) { liteRows(kind, all.orEmpty(), history, label).filter { it.id != "new" } }
     }
     var openFilter by remember { mutableStateOf<LiteFilterDef?>(null) }
     var searching by remember { mutableStateOf(false) }
