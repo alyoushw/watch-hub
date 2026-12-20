@@ -69,6 +69,8 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
     val backStack by nav.currentBackStackEntryAsState()
     val current = backStack?.destination?.route
     val tv = isTv()
+    // On the app's own background and text colours (without it «Watch Hub» was drawn black on black).
+    androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
     Column(Modifier.fillMaxSize()) {
         if (current != null && LiteTabs.any { it.first == current }) {
             Row(
@@ -114,6 +116,7 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
                 )
             }
         }
+    }
     }
 }
 
