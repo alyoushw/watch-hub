@@ -27,7 +27,7 @@ main{position:relative;height:calc(100% - 70px)}
 .chip{border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.35);color:#ddd;padding:6px 14px;border-radius:18px;font-size:13px;cursor:pointer}
 .chip.on{background:#fff;color:#111;font-weight:700}
 .reel{display:flex;gap:14px;overflow-x:auto;padding:30px 4px 14px;perspective:900px;scrollbar-width:none}
-.card{flex:none;width:112px;height:160px;border-radius:12px;border:0;cursor:pointer;transition:transform .25s,width .25s,height .25s;position:relative;box-shadow:0 8px 24px rgba(0,0,0,.6)}
+.card{color:#fff;flex:none;width:112px;height:160px;border-radius:12px;border:0;cursor:pointer;transition:transform .25s,width .25s,height .25s;position:relative;box-shadow:0 8px 24px rgba(0,0,0,.6)}
 .card.sel{width:140px;height:200px;transform:translateY(-22px)}
 .card span{position:absolute;bottom:6px;right:8px;left:8px;font-size:11px;font-weight:700;text-align:right;text-shadow:0 1px 3px #000}
 .wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;margin-top:8px}
@@ -51,6 +51,16 @@ main{position:relative;height:calc(100% - 70px)}
 #saver p{position:absolute;bottom:40px;right:50px;font-size:34px;font-weight:900;margin:0}
 #saver small{position:absolute;bottom:20px;right:50px;color:#aaa}
 .note{position:fixed;bottom:6px;left:8px;font-size:11px;color:#777}
+.cat{overflow-y:auto;height:100%;padding-bottom:40px}
+.filters{display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:rgba(20,18,16,.8);border:1px solid #2a2622;border-radius:16px;padding:10px 12px;margin:4px 0 10px}
+.filters label{font-size:12px;color:#999}
+.filters select{background:#1c1a17;color:#fff;border:1px solid #333;border-radius:10px;padding:6px 8px;font-size:13px}
+.gen{display:flex;gap:6px;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:14px}
+.grid .card{width:auto;height:158px}
+h3{font-size:16px;margin:18px 0 0}h3 small{color:var(--acc);font-weight:400;font-size:12px;margin-right:8px}
+.row{display:flex;gap:12px;overflow-x:auto;padding:10px 2px;scrollbar-width:none}.row .card{width:104px;height:150px}
+.count{font-size:12px;color:#aaa;margin-right:auto}
 .kids #bg{background:radial-gradient(ellipse at 25% 35%,#2a7ad0,#081428 70%)}
 </style></head><body>
 <div id="bg"></div><div id="shade"></div>
@@ -58,6 +68,8 @@ main{position:relative;height:calc(100% - 70px)}
  <div class="logo">Watch Hub <b>IPTV</b></div>
  <button class="tab on" data-p="stage">الحين</button>
  <button class="tab" data-p="wall">القنوات</button>
+ <button class="tab" data-p="movies">أفلام</button>
+ <button class="tab" data-p="series">مسلسلات</button>
  <button class="tab" id="kidsBtn">وضع الأطفال</button>
  <button class="tab" id="radBtn"><svg class="icon" viewBox="0 0 24 24"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm0 6a4 4 0 110 8 4 4 0 010-8z"/></svg> القائمة السريعة</button>
  <span id="clock"></span>
@@ -75,6 +87,8 @@ main{position:relative;height:calc(100% - 70px)}
   <div class="moods" id="moods"></div>
   <div class="reel" id="reel"></div>
  </section>
+ <section class="page cat" id="movies"></section>
+ <section class="page cat" id="series"></section>
  <section class="page" id="wall"><div class="moods" id="folders"></div><div class="wall" id="tiles"></div></section>
 </main>
 <div id="radial"><div class="ring" id="ring"></div></div>
@@ -92,6 +106,13 @@ const M=[
  {t:"The Penguin",y:2024,g:"جريمة",d:"8 حلقات",r:8.6,q:"4K",c:"#4a3a6a",m:["أكشن"],k:0,s:"صعود أوزوالد كوب في عالم الجريمة بمدينة غوثام."},
  {t:"سبيستون: كابتن ماجد",y:1990,g:"كرتون",d:"52 حلقة",r:9,q:"SD",c:"#2a9a5a",m:["عائلي"],k:1,s:"ماجد عبدالله ولعبه مع فريق المدرسة حتى يصل للمنتخب."},
  {t:"Deadpool & Wolverine",y:2024,g:"أكشن",d:"2س 8د",r:7.7,q:"4K",c:"#a8201e",m:["أكشن","ضحك"],k:0,s:"ديدبول يجر وولفرين معه في مهمة ستغيّر تاريخ عالم مارفل."}];
+const G=["كوميدي","رومانسي","أكشن","رعب","دراما","خيال علمي","جريمة","تاريخي","عائلي","رسوم","وثائقي","إثارة"];
+const NAMES=["ليالي الصيف","Top Gun: Maverick","The Notebook","الهامور","Barbie","Interstellar","Parasite","Joker","ولاد رزق 3","The Batman","Mad Max","Coco","Frozen II","La La Land","Gladiator II","Wicked","سطار","The Holdovers","Past Lives","Alien: Romulus","Twisters","Furiosa","Civil War","Kung Fu Panda 4","Elemental","أصحاب ولا أعز","Napoleon","Godzilla x Kong","Bad Boys 4","Smile 2"];
+const SER=["الحشاشين","The Penguin","Shogun","Breaking Bad","قيامة عثمان","Squid Game","The Bear","House of the Dragon","Money Heist","شارع الأعشى","Dark","The Last of Us","Wednesday","Fallout","طاش ما طاش","Crash Landing on You","Kingdom","The Crown","Arcane","Stranger Things"];
+const LANG=["عربي","أجنبي","تركي","كوري","هندي"];const ACC=["سمارترز","ستار","NM"];const QQ=["4K","FHD","HD"];
+const COLS=["#b8692e","#c0398a","#7a5a2b","#c43b1e","#1e7fa8","#3a3a3a","#4a3a6a","#2a9a5a","#a8201e","#2b5a7a","#6a8a2a","#8a2a5a"];
+function mk(n,i,ser){return{t:n,y:2010+(i*7)%15,g:[G[i%G.length],G[(i*5+3)%G.length]],r:(6+(i*13)%40/10).toFixed(1),q:QQ[i%3],l:/[ا-ي]/.test(n)?(i%3?"عربي":"تركي"):LANG[1+(i%4)]==="تركي"&&!ser?"أجنبي":LANG[1+(i%4)],a:ACC.filter((_,k)=>(i+k)%2==0||k==i%3),c:COLS[i%COLS.length],ser,e:ser?(1+i%6)+" مواسم":""}}
+const MOV=NAMES.map((n,i)=>mk(n,i,false)),SRS=SER.map((n,i)=>mk(n,i+3,true));
 const S=[["سمارترز","#57c98a",4],["ستار","#E3C06B",3],["NM","#8aa4ff",1]];
 const CH=[["beIN SPORTS 1","أرسنال × مانشستر · 62'",68,"#2a7a3a",1],["beIN SPORTS 2","ريال مدريد × إشبيلية · 20'",22,"#2a5a7a",1],["SSC 1","الهلال × النصر · قبل المباراة",10,"#7a2a2a",0],["العربية","نشرة التاسعة",55,"#555",0],["MBC 2","فيلم السهرة",30,"#6a3a8a",0],["روتانا سينما","كيرة والجن",75,"#8a6a2a",0],["سبيستون","كابتن ماجد",15,"#2a8a7a",0],["الجزيرة","حصاد اليوم",85,"#3a3a8a",0]];
 let sel=0,mood="الكل",kids=false,list=M;
@@ -126,4 +147,28 @@ addEventListener("keydown",e=>{if(e.key=="q"||e.key=="Q"||e.key=="ض")radial(!$(
  if($("stage").classList.contains("on")&&(e.key=="ArrowLeft"||e.key=="ArrowRight")){const n=Math.max(0,Math.min(list.length-1,sel+(e.key=="ArrowLeft"?1:-1)));document.querySelectorAll(".card")[n]?.focus();e.preventDefault()}});
 setInterval(()=>{const d=new Date(),h=d.getHours();$("clock").textContent=d.toLocaleTimeString("ar",{hour:"numeric",minute:"2-digit"})+" · "+(h<12?"صباح الخير":"مساء الخير")},1000);
 reel();
+function catPage(id,data,label){
+ const el=$(id),f={g:new Set(),y:"",r:"",l:"",q:"",a:"",o:"new"};
+ const sel=(k,opts,ph)=>`<label>${ph}</label><select data-k="${k}"><option value="">الكل</option>${opts.map(o=>`<option>${o}</option>`).join("")}</select>`;
+ el.innerHTML=`<div class="filters"><div class="gen">${G.map(g=>`<button class="chip" data-g="${g}">${g}</button>`).join("")}</div>
+ ${sel("y",["2024","2023","2020-2022","2010-2019"],"السنة")}${sel("r",["8+","7+","6+"],"التقييم")}${sel("l",LANG,"اللغة")}${sel("q",QQ,"الجودة")}${sel("a",ACC,"الحساب")}
+ <label>الترتيب</label><select data-k="o"><option value="new">الأحدث</option><option value="top">الأعلى تقييماً</option><option value="az">أ - ي</option></select>
+ <span class="count" id="${id}N"></span></div>
+ <div id="${id}R"></div><h3 id="${id}H">كل ال${label}</h3><div class="grid" id="${id}G"></div>`;
+ const card=x=>`<button class="card" style="background:linear-gradient(160deg,${x.c},#111)" onclick="toast('${x.t} · ${x.g.join("، ")} · ${x.y} · ★${x.r} · في ${x.a.length} من حساباتك')"><span>${x.t}<br><small style="opacity:.75;font-weight:400">${x.q} · ${x.y}</small></span></button>`;
+ function draw(){
+  let v=data.filter(x=>(!f.g.size||x.g.some(g=>f.g.has(g)))&&(!f.l||x.l==f.l)&&(!f.q||x.q==f.q)&&(!f.a||x.a.includes(f.a))&&(!f.r||+x.r>=parseFloat(f.r))&&
+   (!f.y||(f.y.includes("-")?(x.y>=+f.y.split("-")[0]&&x.y<=+f.y.split("-")[1]):x.y==+f.y)));
+  v=[...v].sort((a,b)=>f.o=="top"?b.r-a.r:f.o=="az"?a.t.localeCompare(b.t,"ar"):b.y-a.y);
+  $(id+"G").innerHTML=v.map(card).join("")||'<p style="color:#999">ما فيه شي بهالفلاتر</p>';$(id+"N").textContent=v.length+" "+label;
+  const any=f.g.size||f.y||f.r||f.l||f.q||f.a;$(id+"R").style.display=any?"none":"block";$(id+"H").textContent=any?"النتائج":"كل ال"+label}
+ const seen=data[2],seen2=data[5];
+ const like=w=>data.filter(x=>x!==w&&x.g.some(g=>w.g.includes(g))).slice(0,10);
+ $(id+"R").innerHTML=`<h3>لأنك شاهدت «${seen.t}»<small>${seen.g.join(" · ")}</small></h3><div class="row">${like(seen).map(card).join("")}</div>
+  <h3>اخترنا لك<small>من اللي تحب تشوفه: ${seen.g[0]} و ${seen2.g[0]}</small></h3><div class="row">${data.filter(x=>x.g.includes(seen.g[0])||x.g.includes(seen2.g[0])).slice(0,10).map(card).join("")}</div>
+  <h3>الأعلى تقييماً في حساباتك</h3><div class="row">${[...data].sort((a,b)=>b.r-a.r).slice(0,10).map(card).join("")}</div>
+  <h3>من أقسام سيرفرك: نتفليكس<small>سمارترز</small></h3><div class="row">${data.filter((_,i)=>i%3==0).map(card).join("")}</div>`;
+ el.querySelectorAll("[data-g]").forEach(b=>b.onclick=()=>{const g=b.dataset.g;f.g.has(g)?f.g.delete(g):f.g.add(g);b.classList.toggle("on");draw()});
+ el.querySelectorAll("select").forEach(s=>s.onchange=()=>{f[s.dataset.k]=s.value;draw()});draw()}
+catPage("movies",MOV,"أفلام");catPage("series",SRS,"مسلسلات");
 </script></body></html>
