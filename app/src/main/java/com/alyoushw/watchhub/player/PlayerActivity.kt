@@ -282,7 +282,6 @@ class PlayerActivity : ComponentActivity() {
                 val decoder = error.errorCode in listOf(
                     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                     PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
-                    PlaybackException.ERROR_CODE_DECODING_FAILED,
                     PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
                     PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
                 )
@@ -298,7 +297,9 @@ class PlayerActivity : ComponentActivity() {
                 if (retries < RetryDelays.size) {
                     val wait = RetryDelays[retries]
                     retries++
-                    if (retries == 1) Toast.makeText(this@PlayerActivity, "انقطع الاتصال، نعيد المحاولة…", Toast.LENGTH_SHORT).show()
+                    // A decoder that started and then stumbled (a damaged frame in a heavy 4K feed) plays again when restarted.
+                    val stumbled = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
+                    if (retries == 1) Toast.makeText(this@PlayerActivity, if (stumbled) "تعثّرت الصورة، نعيد تشغيلها…" else "انقطع الاتصال، نعيد المحاولة…", Toast.LENGTH_SHORT).show()
                     handler.postDelayed({ if (!isFinishing) setMedia(at) }, wait)
                     return
                 }
