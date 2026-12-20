@@ -191,6 +191,7 @@ class CarUiState(
 
     /** One step back; false when there is nowhere to go back to (the car app closes). */
     fun back(): Boolean {
+        keys.value?.let { it.onCancel(); return true }
         if (toolSettings.value) { toolSettings.value = false; return true }
         // A dialog or menu of the phone's interface closes first; then its own pages go back, as on the phone.
         if (stack.isEmpty() && backToTopWindow()) return true
@@ -217,6 +218,8 @@ class CarUiState(
 
     /** A text box tapped in a web page (YouTube, Google's sign-in): the car's / phone's keyboard types into it. */
     fun typeInPage(start: String, hint: String, onText: (String) -> Unit) = openKeyboard(start, hint, onText)
+    /** Watch Hub's keyboard on the car screen, while it is open. */
+    internal val keys = mutableStateOf<CarKeysRequest?>(null)
     /** The car's keyboard was closed without typing (set by the page that opened it). */
     var keyboardClosed: (() -> Unit)? = null
     /** The phone's screen over the whole car screen (no side rail). */
@@ -942,7 +945,7 @@ fun CarApp(s: CarUiState, heightPx: Int) {
             // YouTube's picture panel, over the page and over its full-screen video.
             if (s.fitPanel.value && top == null && s.tab.value == CarTab.YOUTUBE) FitPanel(s.ytFit.value, gold, onChange = s::setYtFit) { s.fitPanel.value = false }
             // The floating tools, on every page (not over an open panel).
-            val panelOpen = s.fitPanel.value || s.panel.value != null || s.toolSettings.value || (top == CarPlayerPage && s.locked.value)
+            val panelOpen = s.keys.value != null || s.fitPanel.value || s.panel.value != null || s.toolSettings.value || (top == CarPlayerPage && s.locked.value)
             if (!panelOpen) {
                 val ytOn = top == null && s.tab.value == CarTab.YOUTUBE
                 val fullScreen = top == CarPlayerPage || (ytOn && full != null) || (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value)
@@ -956,6 +959,7 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                 )
             }
             if (s.toolSettings.value) CarToolSettings(s, gold) { s.toolSettings.value = false }
+            s.keys.value?.let { CarKeyboard(s, it, gold) }
         }
     }
 }

@@ -89,29 +89,43 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         })
     }
 
-    /** The car's keyboard, and at the same time a reply box in a notification on the phone: whichever is sent first. */
+    /**
+     * Typing: Watch Hub's own keyboard drawn on the car screen (the car's keyboard is locked while driving), and at the
+     * same time a reply box in a notification on the phone; the car's own keyboard is one button away. Whichever is sent first.
+     */
     private fun openKeyboard(start: String, hint: String, onText: (String) -> Unit) {
         var kb: CarKeyboardScreen? = null
         var finished = false
-        val done: (String) -> Unit = { t ->
+        fun done(t: String) {
+            if (finished) return
             finished = true
             CarSearch.close(carContext)
+            ui.keys.value = null
             if (kb != null && screenManager.top === kb) screenManager.pop()
             kb = null
             onText(t)
         }
-        val k = CarKeyboardScreen(carContext, start, hint, done)
-        kb = k
-        // Closed with the car's back, nothing typed: the page is told (a text box of the phone's interface lets go).
-        k.lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, e ->
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_DESTROY && !finished) {
-                finished = true
-                CarSearch.close(carContext)
-                ui.keyboardClosed?.invoke()
-            }
-        })
-        screenManager.push(k)
-        CarSearch.open(carContext, hint, done)
+        fun cancel() {
+            if (finished) return
+            finished = true
+            CarSearch.close(carContext)
+            ui.keys.value = null
+            if (kb != null && screenManager.top === kb) screenManager.pop()
+            kb = null
+            ui.keyboardClosed?.invoke()
+        }
+        fun carKeyboard() {
+            if (finished || kb != null) return
+            val k = CarKeyboardScreen(carContext, ui.keys.value?.text?.value ?: start, hint) { done(it) }
+            kb = k
+            // Closed with the car's back: Watch Hub's keyboard is there again.
+            k.lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, e ->
+                if (e == androidx.lifecycle.Lifecycle.Event.ON_DESTROY && kb === k) kb = null
+            })
+            screenManager.push(k)
+        }
+        ui.keys.value = CarKeysRequest(start, hint, onText = { done(it) }, onCancel = { cancel() }, carKeyboard = { carKeyboard() })
+        CarSearch.open(carContext, hint) { done(it) }
     }
 
     /** The size the interface was made for: the same screen back is drawn on again, a new size makes it anew. */
