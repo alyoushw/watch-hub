@@ -341,6 +341,9 @@ private fun loadFolderDisk(file: java.io.File?, key: String): FolderCache? {
 /** The sports part of the tree on its own (a small file): what a match's «اختر المصدر» needs, read fast after a restart. */
 private class SportsCache(val key: String, val all: Map<String, ChannelNode>)
 @Volatile private var sportsCache: SportsCache? = null
+// The whole tree (every account's channels) was the one big list never let go on memory pressure: dropped then too
+// (it reloads from the saved file), so a 4K match on a screen short of memory is not closed by the system.
+@Suppress("unused") private val folderTrimHook = com.alyoushw.watchhub.data.MemoryTrim.register { folderCache = null; sportsCache = null }
 private fun sportsFile(file: java.io.File?) = file?.let { java.io.File(it.parentFile, it.name.removeSuffix(".json") + "_sports.json.gz") }
 
 private fun writeSportsDisk(file: java.io.File?, cache: FolderCache) {

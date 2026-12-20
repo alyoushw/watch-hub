@@ -32,7 +32,7 @@ object ExitReports {
                 val stuck = if (kind == CrashInfo.ANR) try {
                     e.traceInputStream?.use { it.readBytes().take(400_000).toByteArray().toString(Charsets.UTF_8) }?.let(CrashInfo::mainThread).orEmpty()
                 } catch (_: Exception) { "" } else ""
-                Exit(kind, "$device\n${e.description.orEmpty()}" + if (stuck.isNotEmpty()) "\n$stuck" else "", e.timestamp)
+                Exit(kind, "$device\n${e.description.orEmpty()}\nذاكرة التطبيق ${e.pss / 1024} MB (RSS ${e.rss / 1024} MB)" + if (stuck.isNotEmpty()) "\n$stuck" else "", e.timestamp)
             }
         } catch (_: Exception) { emptyList() }
     }
