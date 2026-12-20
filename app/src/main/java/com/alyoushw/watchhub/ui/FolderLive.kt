@@ -299,12 +299,32 @@ private fun rebuildAll(sections: List<Section>): Map<String, ChannelNode> {
     return all
 }
 
+/**
+ * Whether a saved tree is for these accounts, read from its first few bytes only («{"key":"…",…}»): an old file (another
+ * key) was read whole before being thrown away, and the big ones saved by the builds that copied the real 4K and HDR
+ * into every number ran the memory out and closed the app each time the channels opened.
+ */
+private fun savedKeyIs(f: java.io.File, key: String): Boolean = runCatching {
+    val head = f.inputStream().buffered(8 * 1024).use { raw ->
+        raw.mark(2)
+        val gz = raw.read() == 0x1f && raw.read() == 0x8b
+        raw.reset()
+        val input = if (gz) java.util.zip.GZIPInputStream(raw) else raw
+        val buf = ByteArray(4096)
+        var n = 0
+        while (n < buf.size) { val r = input.read(buf, n, buf.size - n); if (r < 0) break; n += r }
+        String(buf, 0, n, Charsets.UTF_8)
+    }
+    head.startsWith("{\"key\":" + kotlinx.serialization.json.JsonPrimitive(key).toString() + ",")
+}.getOrDefault(false)
+
 /** Load the saved tree from disk into memory (whatever its age) when memory has none for these
  *  accounts, so «المباشر» opens instantly after the app was fully closed. */
 private fun loadFolderDisk(file: java.io.File?, key: String): FolderCache? {
     if (file == null || key.isBlank() || !file.exists()) return null
     val hit = folderCache
     if (hit != null && hit.key == key) return hit
+    if (!savedKeyIs(file, key)) { file.delete(); return null }
     return runCatching {
         val disk = folderJson.decodeFromString(FolderDisk.serializer(), file.readBytes().let { b ->
             if (b.size > 2 && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte()) java.util.zip.GZIPInputStream(b.inputStream()).use { it.readBytes() }.decodeToString() else b.decodeToString()
@@ -339,6 +359,7 @@ private fun loadSportsDisk(file: java.io.File?, key: String): Map<String, Channe
     if (key.isBlank()) return null
     sportsCache?.takeIf { it.key == key }?.let { return it.all }
     val f = sportsFile(file)?.takeIf { it.exists() } ?: return null
+    if (!savedKeyIs(f, key)) { f.delete(); return null }
     return runCatching {
         val disk = folderJson.decodeFromString(FolderDisk.serializer(), java.util.zip.GZIPInputStream(f.inputStream().buffered(64 * 1024)).use { it.readBytes() }.decodeToString())
         if (disk.key != key || disk.sections.isEmpty()) return null
