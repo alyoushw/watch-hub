@@ -51,7 +51,6 @@ main{position:relative;height:calc(100% - 70px)}
 #saver p{position:absolute;bottom:40px;right:50px;font-size:34px;font-weight:900;margin:0}
 #saver small{position:absolute;bottom:20px;right:50px;color:#aaa}
 .note{position:fixed;bottom:6px;left:8px;font-size:11px;color:#777}
-.cat{overflow-y:auto;height:100%;padding-bottom:40px}
 .filters{display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:rgba(20,18,16,.8);border:1px solid #2a2622;border-radius:16px;padding:10px 12px;margin:4px 0 10px}
 .filters label{font-size:12px;color:#999}
 .filters select{background:#1c1a17;color:#fff;border:1px solid #333;border-radius:10px;padding:6px 8px;font-size:13px}
@@ -61,6 +60,17 @@ main{position:relative;height:calc(100% - 70px)}
 h3{font-size:16px;margin:18px 0 0}h3 small{color:var(--acc);font-weight:400;font-size:12px;margin-right:8px}
 .row{display:flex;gap:12px;overflow-x:auto;padding:10px 2px;scrollbar-width:none}.row .card{width:104px;height:150px}
 .count{font-size:12px;color:#aaa;margin-right:auto}
+.pills{position:sticky;top:0;z-index:2;display:flex;gap:8px;overflow-x:auto;padding:8px 2px 10px;scrollbar-width:none}
+.pillf{flex:none;display:flex;align-items:center;gap:4px;border:1px solid #3a3530;background:rgba(20,18,16,.9);color:#ddd;border-radius:18px;padding:7px 12px;font-size:13px;cursor:pointer}
+.pillf.on{background:var(--acc);color:#111;font-weight:700;border-color:var(--acc)}.pillf.clr{color:#ff8a80}
+.cat{display:none;flex-direction:column}.cat.on{display:flex}.scroll{flex:1;overflow-y:auto;padding-bottom:40px;overscroll-behavior:contain}
+#fpanel{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;z-index:8}#fpanel.on{display:block}
+.fp{position:absolute;top:0;bottom:0;right:0;width:min(380px,92vw);background:#141210;border-left:1px solid #2a2622;display:flex;flex-direction:column;padding:18px}
+.fp h4{margin:0 0 10px;font-size:17px}.opts{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+.opt{display:flex;align-items:center;gap:12px;background:none;border:0;color:#fff;text-align:right;padding:11px 10px;border-radius:10px;font-size:15px;cursor:pointer}
+.opt:hover,.opt:focus{background:rgba(255,255,255,.09)}.box{width:20px;height:20px;border-radius:6px;border:2px solid #777;flex:none}
+.opt.on .box{background:var(--acc);border-color:var(--acc);box-shadow:inset 0 0 0 3px #141210}.opt.on{color:var(--acc);font-weight:700}
+.fpb{display:flex;gap:10px;padding-top:12px}
 .kids #bg{background:radial-gradient(ellipse at 25% 35%,#2a7ad0,#081428 70%)}
 </style></head><body>
 <div id="bg"></div><div id="shade"></div>
@@ -94,7 +104,7 @@ h3{font-size:16px;margin:18px 0 0}h3 small{color:var(--acc);font-weight:400;font
 <div id="radial"><div class="ring" id="ring"></div></div>
 <div id="toast"></div>
 <div id="saver"><div id="sbg"></div><p id="sname"></p><small>نزل جديد في حساباتك · اضغط أي زر للرجوع</small></div>
-<div class="note">نموذج للتجربة · الأسهم أو الماوس · Q = القائمة السريعة · اتركه 20 ثانية = شاشة الانتظار</div>
+<div id="fpanel"></div><div class="note">نموذج للتجربة · الأسهم أو الماوس · Q = القائمة السريعة · اتركه 20 ثانية = شاشة الانتظار</div>
 <script>
 const M=[
  {t:"Dune: Part Two",y:2024,g:"خيال علمي",d:"2س 46د",r:8.5,q:"4K HDR",c:"#b8692e",m:["أكشن"],k:0,s:"يتحد بول أتريدس مع الفريمن في حربه للانتقام من المتآمرين الذين دمروا عائلته."},
@@ -147,28 +157,43 @@ addEventListener("keydown",e=>{if(e.key=="q"||e.key=="Q"||e.key=="ض")radial(!$(
  if($("stage").classList.contains("on")&&(e.key=="ArrowLeft"||e.key=="ArrowRight")){const n=Math.max(0,Math.min(list.length-1,sel+(e.key=="ArrowLeft"?1:-1)));document.querySelectorAll(".card")[n]?.focus();e.preventDefault()}});
 setInterval(()=>{const d=new Date(),h=d.getHours();$("clock").textContent=d.toLocaleTimeString("ar",{hour:"numeric",minute:"2-digit"})+" · "+(h<12?"صباح الخير":"مساء الخير")},1000);
 reel();
+const CTRY=["السعودية","مصر","الكويت","الإمارات","أمريكا","بريطانيا","تركيا","كوريا","الهند","اليابان","إسبانيا","فرنسا"];
+const PLAT=["نتفليكس","شاهد","ديزني+","أمازون","أبل تي في","HBO","OSN+"];
+function enrich(d){d.forEach((x,i)=>{x.ct=x.l=="عربي"?CTRY[i%4]:x.l=="تركي"?"تركيا":x.l=="كوري"?"كوريا":x.l=="هندي"?"الهند":CTRY[4+(i%2)+(i%5==0?6:0)]||"أمريكا";x.pl=PLAT[i%PLAT.length];x.min=80+(i*17)%90;x.new=i%4==0})}
+enrich(MOV);enrich(SRS);
 function catPage(id,data,label){
- const el=$(id),f={g:new Set(),y:"",r:"",l:"",q:"",a:"",o:"new"};
- const sel=(k,opts,ph)=>`<label>${ph}</label><select data-k="${k}"><option value="">الكل</option>${opts.map(o=>`<option>${o}</option>`).join("")}</select>`;
- el.innerHTML=`<div class="filters"><div class="gen">${G.map(g=>`<button class="chip" data-g="${g}">${g}</button>`).join("")}</div>
- ${sel("y",["2024","2023","2020-2022","2010-2019"],"السنة")}${sel("r",["8+","7+","6+"],"التقييم")}${sel("l",LANG,"اللغة")}${sel("q",QQ,"الجودة")}${sel("a",ACC,"الحساب")}
- <label>الترتيب</label><select data-k="o"><option value="new">الأحدث</option><option value="top">الأعلى تقييماً</option><option value="az">أ - ي</option></select>
- <span class="count" id="${id}N"></span></div>
- <div id="${id}R"></div><h3 id="${id}H">كل ال${label}</h3><div class="grid" id="${id}G"></div>`;
- const card=x=>`<button class="card" style="background:linear-gradient(160deg,${x.c},#111)" onclick="toast('${x.t} · ${x.g.join("، ")} · ${x.y} · ★${x.r} · في ${x.a.length} من حساباتك')"><span>${x.t}<br><small style="opacity:.75;font-weight:400">${x.q} · ${x.y}</small></span></button>`;
- function draw(){
-  let v=data.filter(x=>(!f.g.size||x.g.some(g=>f.g.has(g)))&&(!f.l||x.l==f.l)&&(!f.q||x.q==f.q)&&(!f.a||x.a.includes(f.a))&&(!f.r||+x.r>=parseFloat(f.r))&&
-   (!f.y||(f.y.includes("-")?(x.y>=+f.y.split("-")[0]&&x.y<=+f.y.split("-")[1]):x.y==+f.y)));
-  v=[...v].sort((a,b)=>f.o=="top"?b.r-a.r:f.o=="az"?a.t.localeCompare(b.t,"ar"):b.y-a.y);
-  $(id+"G").innerHTML=v.map(card).join("")||'<p style="color:#999">ما فيه شي بهالفلاتر</p>';$(id+"N").textContent=v.length+" "+label;
-  const any=f.g.size||f.y||f.r||f.l||f.q||f.a;$(id+"R").style.display=any?"none":"block";$(id+"H").textContent=any?"النتائج":"كل ال"+label}
- const seen=data[2],seen2=data[5];
- const like=w=>data.filter(x=>x!==w&&x.g.some(g=>w.g.includes(g))).slice(0,10);
+ const el=$(id);const F=[
+  ["g","النوع",G,x=>x.g],["ct","البلد",CTRY,x=>[x.ct]],["pl","المنصة",PLAT,x=>[x.pl]],["l","اللغة",LANG,x=>[x.l]],
+  ["y","السنة",["2024","2023","2022","2020-2021","2015-2019","2010-2014"],x=>[String(x.y)],(v,x)=>v.includes("-")?x.y>=+v.split("-")[0]&&x.y<=+v.split("-")[1]:x.y==+v],
+  ["r","التقييم",["فوق 8","فوق 7","فوق 6"],null,(v,x)=>+x.r>=+v.split(" ")[1]],
+  ["d",label=="أفلام"?"المدة":"مدة الحلقة",["أقل من 90 دقيقة","90 - 120","أكثر من ساعتين"],null,(v,x)=>v[0]=="أ"&&v[1]=="ق"?x.min<90:v[0]=="9"?x.min>=90&&x.min<=120:x.min>120],
+  ["q","الجودة",QQ,x=>[x.q]],["a","الحساب",ACC,x=>x.a],["n","نزل حديثاً",["هالأسبوع"],null,(v,x)=>x.new]];
+ const st={};F.forEach(f=>st[f[0]]=new Set());let sort="الأحدث";
+ el.innerHTML=`<div class="pills" id="${id}P"></div><div class="scroll" id="${id}S"><div id="${id}R"></div><h3 id="${id}H"></h3><div class="grid" id="${id}G"></div></div>`;
+ const card=x=>`<button class="card" style="background:linear-gradient(160deg,${x.c},#111)" onclick="toast('${x.t} · ${x.g.join("، ")} · ${x.ct} · ${x.y} · ★${x.r}')"><span>${x.t}<br><small style="opacity:.75;font-weight:400">${x.q} · ${x.y}</small></span></button>`;
+ function pills(){const any=F.some(f=>st[f[0]].size);
+  $(id+"P").innerHTML=F.map(f=>{const v=[...st[f[0]]];return `<button class="pillf${v.length?" on":""}" data-f="${f[0]}">${f[1]}${v.length?": "+(v.length>2?v.slice(0,2).join(" + ")+" +"+(v.length-2):v.join(" + ")):""}<svg class="icon" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg></button>`}).join("")+
+  `<button class="pillf" data-f="sort">الترتيب: ${sort}<svg class="icon" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg></button>`+(any?`<button class="pillf clr" data-f="clr"><svg class="icon" viewBox="0 0 24 24"><path d="M19 6.4L17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg>مسح الفلاتر</button>`:"");
+  $(id+"P").querySelectorAll("[data-f]").forEach(b=>b.onclick=()=>{const k=b.dataset.f;if(k=="clr"){F.forEach(f=>st[f[0]].clear());draw();return}
+   if(k=="sort")panel("الترتيب",["الأحدث","الأعلى تقييماً","أ - ي","أُضيف مؤخراً"],new Set([sort]),v=>{sort=[...v].pop()||"الأحدث";draw()},true);
+   else{const f=F.find(f=>f[0]==k);panel(f[1]+" (تقدر تختار أكثر من واحد)",f[2],st[k],v=>{st[k]=v;draw()})}})}
+ function draw(){const y=$(id+"S").scrollTop;
+  let v=data.filter(x=>F.every(f=>{const s=st[f[0]];if(!s.size)return true;return [...s].some(o=>f[4]?f[4](o,x):f[3](x).includes(o))}));
+  v=[...v].sort((a,b)=>sort=="الأعلى تقييماً"?b.r-a.r:sort=="أ - ي"?a.t.localeCompare(b.t,"ar"):b.y-a.y);
+  const any=F.some(f=>st[f[0]].size);
+  $(id+"G").innerHTML=v.map(card).join("")||'<p style="color:#999">ما فيه شي بهالفلاتر</p>';
+  $(id+"R").style.display=any?"none":"block";$(id+"H").textContent=(any?"النتائج":"كل ال"+label)+" · "+v.length;pills();
+  $(id+"S").scrollTop=any?0:y}
+ const seen=data[2],seen2=data[5];const like=w=>data.filter(x=>x!==w&&x.g.some(g=>w.g.includes(g))).slice(0,10);
  $(id+"R").innerHTML=`<h3>لأنك شاهدت «${seen.t}»<small>${seen.g.join(" · ")}</small></h3><div class="row">${like(seen).map(card).join("")}</div>
-  <h3>اخترنا لك<small>من اللي تحب تشوفه: ${seen.g[0]} و ${seen2.g[0]}</small></h3><div class="row">${data.filter(x=>x.g.includes(seen.g[0])||x.g.includes(seen2.g[0])).slice(0,10).map(card).join("")}</div>
-  <h3>الأعلى تقييماً في حساباتك</h3><div class="row">${[...data].sort((a,b)=>b.r-a.r).slice(0,10).map(card).join("")}</div>
-  <h3>من أقسام سيرفرك: نتفليكس<small>سمارترز</small></h3><div class="row">${data.filter((_,i)=>i%3==0).map(card).join("")}</div>`;
- el.querySelectorAll("[data-g]").forEach(b=>b.onclick=()=>{const g=b.dataset.g;f.g.has(g)?f.g.delete(g):f.g.add(g);b.classList.toggle("on");draw()});
- el.querySelectorAll("select").forEach(s=>s.onchange=()=>{f[s.dataset.k]=s.value;draw()});draw()}
+  <h3>اخترنا لك<small>من اللي تحب: ${seen.g[0]} و ${seen2.g[0]}</small></h3><div class="row">${data.filter(x=>x.g.includes(seen.g[0])||x.g.includes(seen2.g[0])).slice(0,10).map(card).join("")}</div>
+  <h3>الأعلى تقييماً في حساباتك</h3><div class="row">${[...data].sort((a,b)=>b.r-a.r).slice(0,10).map(card).join("")}</div>`;
+ draw()}
+function panel(title,opts,cur,done,single){const now=new Set(cur);const p=$("fpanel");
+ p.innerHTML=`<div class="fp"><h4>${title}</h4><div class="opts">${opts.map(o=>`<button class="opt${now.has(o)?" on":""}" data-o="${o}"><span class="box"></span>${o}</button>`).join("")}</div><div class="fpb"><button class="btn play" id="fpOk">تم</button><button class="btn ghost" id="fpClr">مسح</button></div></div>`;
+ p.classList.add("on");p.querySelector(".opt").focus();
+ p.querySelectorAll(".opt").forEach(b=>b.onclick=()=>{const o=b.dataset.o;if(single){now.clear();p.querySelectorAll(".opt").forEach(x=>x.classList.remove("on"))}now.has(o)?now.delete(o):now.add(o);b.classList.toggle("on",now.has(o))});
+ const close=()=>{p.classList.remove("on");done(now)};$("fpOk").onclick=close;$("fpClr").onclick=()=>{now.clear();close()};
+ p.onclick=e=>{if(e.target===p)close()}}
 catPage("movies",MOV,"أفلام");catPage("series",SRS,"مسلسلات");
 </script></body></html>
