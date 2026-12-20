@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import com.alyoushw.watchhub.ui.WatchHubRoot
 import com.alyoushw.watchhub.ui.WatchHubTheme
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.fillMaxSize
 
 class MainActivity : ComponentActivity() {
     @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -37,6 +38,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     // TV: the keyboard opens only after OK on a text box, not when the remote lands on it.
                     com.alyoushw.watchhub.ui.TvKeyboardGate {
+                        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
                         // The new interface (top tabs, matches section) is now the main app.
                         if (safeMode) WatchHubRoot()
                         else {
@@ -45,6 +47,9 @@ class MainActivity : ComponentActivity() {
                                 kotlinx.coroutines.delay(8_000)
                                 safety.edit().putInt("starting", -1).apply()
                             }
+                        }
+                        // On every tab: how far the channels' preparation has got (bottom left).
+                        com.alyoushw.watchhub.ui.PrepProgressBadge(androidx.compose.ui.Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft))
                         }
                     }
                 }

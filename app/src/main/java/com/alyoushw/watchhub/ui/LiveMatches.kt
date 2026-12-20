@@ -87,12 +87,17 @@ private class Source(val account: com.alyoushw.watchhub.data.XtreamAccount, val 
 /** The keyed sources of each account, kept while the account's channel list is the same: reopening the sources is instant. */
 /** The match sources made ready in the background at start (channels of every account, keyed), so a match's sources show at once. */
 internal suspend fun warmMatchSources(api: com.alyoushw.watchhub.data.XtreamApi, accounts: List<com.alyoushw.watchhub.data.XtreamAccount>) {
-    for (acc in accounts) {
-        try {
-            val channels = com.alyoushw.watchhub.player.ChannelIndex.channels(api, acc)
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { SourceCache.of(acc, channels) }
-        } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
-    }
+    val prep = PrepProgress.begin(accounts.size)
+    try {
+        for (acc in accounts) {
+            PrepProgress.label(prep, acc.label)
+            try {
+                val channels = com.alyoushw.watchhub.player.ChannelIndex.channels(api, acc)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { SourceCache.of(acc, channels) }
+            } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) {}
+            PrepProgress.step(prep)
+        }
+    } finally { PrepProgress.end(prep) }
 }
 
 private object SourceCache {

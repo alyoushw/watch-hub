@@ -376,17 +376,23 @@ private suspend fun buildAndCacheFolderTree(api: XtreamApi, accounts: List<Xtrea
     if (usable.isEmpty()) return null
     // Accounts side by side; within one account the two calls go one after the other, since many
     // IPTV servers refuse a second connection at the same moment.
+    val prep = PrepProgress.begin(usable.size + 2)
+    try {
+    PrepProgress.label(prep, "مجلدات المباشر")
     val loaded = coroutineScope {
         usable.map { acc ->
             async {
                 val cats = twice { api.categories(XtreamKind.LIVE, acc) }.orEmpty().associate { it.id to it.name }
                 val chans = twice { api.all(XtreamKind.LIVE, acc) }.orEmpty()
+                PrepProgress.step(prep, acc.label)
                 Triple(acc, cats, chans)
             }
         }.awaitAll()
     }
     val whole = loaded.all { (_, cats, chans) -> cats.isNotEmpty() && chans.isNotEmpty() }
+    PrepProgress.label(prep, "ترتيب المجلدات")
     val built = withContext(Dispatchers.Default) { buildFolderTree(loaded) }
+    PrepProgress.step(prep)
     if (built.first.isNotEmpty()) {
         // Keep any non-empty tree in memory AND on disk so the next cold start opens instantly. A
         // partial result (an account was down) is stamped stale so it refreshes next time instead
@@ -397,6 +403,7 @@ private suspend fun buildAndCacheFolderTree(api: XtreamApi, accounts: List<Xtrea
         withContext(Dispatchers.IO) { writeFolderDisk(cacheFile, cache) }
     }
     return built
+    } finally { PrepProgress.end(prep) }
 }
 
 /**

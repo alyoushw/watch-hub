@@ -438,7 +438,22 @@ class YouTubeTvActivity : ComponentActivity() {
         // A video shared to the app («افتح في Watch Hub») opens first, in the current look.
         val shared = sharedUrl?.let { youTubeWatchUrl(it, ui.intValue) }
         sharedUrl = null
-        if (shared != null) view.loadUrl(shared)
+        if (shared != null) {
+            view.loadUrl(shared)
+            // A search opened from the app («ابحث عن الإعلان») in the TV look: the remote goes into the page and onto the results.
+            if (tvInterface && shared.contains("#/search")) {
+                view.postDelayed({ runCatching { view.requestFocus() } }, 1_500)
+                view.postDelayed({
+                    runCatching {
+                        if (view.url?.contains("#/search") == true) {
+                            view.requestFocus()
+                            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
+                            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_DOWN))
+                        }
+                    }
+                }, 3_500)
+            }
+        }
         else if (keepPage && here != null && here.startsWith("http")) view.loadUrl(here) else view.loadUrl(i.url)
     }
 
