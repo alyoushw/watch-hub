@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
@@ -177,6 +178,8 @@ internal object LiteState {
     val filters = mutableStateMapOf<String, Set<Int>>()
     val query = mutableStateMapOf<String, String>()
     var kids by mutableStateOf(false)
+    /** The accounts shown (their ids), or every account (null). Chosen from the «الحسابات» button next to the title. */
+    var accSel by mutableStateOf<Set<String>?>(null)
     /** Where the search looks: one account (its id), or every account (null). */
     var searchAcc by mutableStateOf<String?>(null)
 }
@@ -191,6 +194,13 @@ private fun <T> loadState(initial: T, vararg keys: Any?, block: suspend () -> T)
 
 @Composable
 internal fun liteAccounts(): List<XtreamAccount> {
+    val all = liteAllAccounts()
+    val sel = LiteState.accSel
+    return remember(all, sel) { all.filter { sel == null || it.id in sel }.ifEmpty { all } }
+}
+
+@Composable
+internal fun liteAllAccounts(): List<XtreamAccount> {
     val container = appContainer()
     val all by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     return remember(all) { all.filter { it.isComplete } }
@@ -459,9 +469,14 @@ internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (St
     val tv = isTv()
     val kids = LiteState.kids
     // The home's rows come from a small saved file (made from the lists the search keeps): they show at once.
-    LaunchedEffect(accounts) { LiteHomeRows.load(context, accounts) }
+    val allAccounts = liteAllAccounts()
+    LaunchedEffect(allAccounts) { LiteHomeRows.load(context, allAccounts) }
     val saved by LiteHomeRows.rows.collectAsStateWithLifecycle()
-    val rows = remember(saved, kids) { saved?.map { LiteRowData(it.id, it.title, it.picks.forKids(kids)) }?.filter { it.picks.isNotEmpty() } }
+    val rows = remember(saved, kids, accounts) {
+        val ids = accounts.map { it.id }.toSet()
+        saved?.map { r -> LiteRowData(r.id, r.title, r.picks.filter { p -> p.acc.id in ids || p.alts.any { it.second.id in ids } }.forKids(kids)) }
+            ?.filter { it.picks.isNotEmpty() }
+    }
     var open by remember { mutableStateOf<LitePick?>(null) }
     var focused by remember { mutableStateOf<LitePick?>(null) }
     val heroPool = remember(rows) { rows.orEmpty().firstOrNull()?.picks.orEmpty().filter { !it.item.image.isNullOrBlank() }.take(8) }
@@ -873,7 +888,7 @@ internal object LiteHomeRows {
                 for (k in listOf(XtreamKind.MOVIE, XtreamKind.SERIES)) {
                     val items = try { api.all(k, a) } catch (c: CancellationException) { throw c } catch (_: Exception) { continue }
                     val cats = try { api.categoryNames(k, a) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyMap() }
-                    fun rate(i: XtreamItem) = i.rating?.toDoubleOrNull()?.takeIf { it in 0.1..9.8 } ?: 0.0
+                    fun rate(i: XtreamItem) = i.rating?.toDoubleOrNull()?.takeIf { it in 0.1..9.5 } ?: 0.0
                     fun yearOf(i: XtreamItem) = LiteFacets.of("", i.name, i.year).year
                     // A few hundred per account is all the rows need: the best rated, this year's best, the newest.
                     val pick = LinkedHashSet<XtreamItem>()
@@ -893,6 +908,179 @@ internal object LiteHomeRows {
         withContext(Dispatchers.IO) {
             try { file(context).writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(SavedRow.serializer()), saved)) }
             catch (_: Exception) { }
+        }
+    }
+}
+
+private const val PREFS = "lite"
+
+/** The saved choice of accounts (null = all). */
+internal fun loadAccountChoice(context: android.content.Context) {
+    LiteState.accSel = context.getSharedPreferences(PREFS, 0).getStringSet("accounts", null)?.toSet()?.takeIf { it.isNotEmpty() }
+    LiteState.kids = context.getSharedPreferences(PREFS, 0).getBoolean("kids", false)
+}
+
+private fun saveAccountChoice(context: android.content.Context) {
+    context.getSharedPreferences(PREFS, 0).edit().apply {
+        val s = LiteState.accSel
+        if (s == null) remove("accounts") else putStringSet("accounts", s)
+        putBoolean("kids", LiteState.kids)
+    }.apply()
+}
+
+/** The «الحسابات» button next to the title: what it shows says which accounts are on. */
+@Composable
+internal fun LiteAccountsButton() {
+    val all = liteAllAccounts()
+    if (all.size < 2) return
+    val sel = LiteState.accSel
+    var open by remember { mutableStateOf(false) }
+    val on = all.filter { sel == null || it.id in sel }
+    val label = when {
+        sel == null || on.size == all.size -> "كل الحسابات"
+        on.size == 1 -> on.first().label
+        else -> "${on.size} حسابات"
+    }
+    WhChip(if (LiteState.kids) "$label · أطفال" else label, sel != null, icon = Icons.Filled.Person) { open = true }
+    if (open) LiteAccountsPanel(all, onClose = { open = false })
+}
+
+/** Choose «الكل» or tick the accounts to show; plus the kids mode. Nothing else changes until «تم». */
+@Composable
+private fun LiteAccountsPanel(all: List<XtreamAccount>, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var sel by remember { mutableStateOf(LiteState.accSel) }
+    var kids by remember { mutableStateOf(LiteState.kids) }
+    val first = remember { FocusRequester() }
+    val done = {
+        LiteState.accSel = sel?.takeIf { it.isNotEmpty() && it.size < all.size }
+        LiteState.kids = kids
+        saveAccountChoice(context)
+        onClose()
+    }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
+            val side = maxWidth > 640.dp
+            val panel = if (side) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width((maxWidth * 0.36f).coerceIn(300.dp, 440.dp))
+                .clip(RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp))
+            else Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = maxHeight * 0.8f).clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+            Column(
+                panel.background(Color(0xFF1D1A17)).pointerInput(Unit) { detectTapGestures { } }.verticalScroll(rememberScrollState()).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("الحسابات", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                LiteCheckRow("كل الحسابات", sel == null, Modifier.focusRequester(first)) { sel = null }
+                all.forEach { a ->
+                    val on = sel == null || a.id in sel.orEmpty()
+                    LiteCheckRow(a.label, sel != null && on) {
+                        val cur = sel
+                        sel = when {
+                            cur == null -> setOf(a.id)
+                            a.id in cur -> (cur - a.id).ifEmpty { null }
+                            else -> (cur + a.id).takeIf { it.size < all.size }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                LiteCheckRow("وضع الأطفال (كرتون وأنمي وأطفال بس)", kids) { kids = !kids }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    StageButton("تم", Icons.Filled.Check, primary = true) { done() }
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        repeat(6) { androidx.compose.runtime.withFrameNanos { }; if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect }
+    }
+}
+
+@Composable
+private fun LiteCheckRow(text: String, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier.fillMaxWidth().focusFrame(shape).clip(shape).background(if (on) Gold.copy(alpha = 0.14f) else Color(0xFF221F1B))
+            .border(1.dp, if (on) Gold else Color(0xFF2C2823), shape).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).background(if (on) Gold else Color.Transparent)
+            .border(1.5.dp, if (on) Gold else Color(0xFF6B635A), RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
+            if (on) Icon(Icons.Filled.Check, contentDescription = null, tint = Color(0xFF1C1206), modifier = Modifier.size(16.dp))
+        }
+        Text(text, fontSize = 15.sp, color = if (on) Gold else Color.White, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+    }
+}
+
+/** Whether every account's lists were brought down once already (the first-run screen is then skipped). */
+internal fun litePrepared(context: android.content.Context, accounts: List<XtreamAccount>): Boolean {
+    if (accounts.isEmpty()) return true
+    val done = context.getSharedPreferences(PREFS, 0).getStringSet("prepared", null).orEmpty()
+    return accounts.all { it.id in done }
+}
+
+/**
+ * The first opening after adding accounts, like the other IPTV apps: every account's channels, films and series come down
+ * once with a bar that moves till the end, then the app opens. After that it opens at once (the lists refresh quietly).
+ */
+@Composable
+internal fun LitePrepScreen(accounts: List<XtreamAccount>, onDone: () -> Unit) {
+    val container = appContainer()
+    val context = LocalContext.current
+    val kinds = listOf(XtreamKind.LIVE to "القنوات", XtreamKind.MOVIE to "الأفلام", XtreamKind.SERIES to "المسلسلات")
+    val total = accounts.size * kinds.size
+    var finished by remember { mutableIntStateOf(0) }
+    val status = remember { mutableStateMapOf<String, String>() }
+    var canSkip by remember { mutableStateOf(false) }
+    val finish = {
+        val prefs = context.getSharedPreferences(PREFS, 0)
+        prefs.edit().putStringSet("prepared", prefs.getStringSet("prepared", null).orEmpty() + accounts.map { it.id }).apply()
+        onDone()
+    }
+    LaunchedEffect(accounts) {
+        for (a in accounts) {
+            var failed = 0
+            for ((k, label) in kinds) {
+                status[a.id] = "$label…"
+                val n = try { container.xtream.all(k, a).size } catch (c: CancellationException) { throw c } catch (_: Exception) { -1 }
+                if (n <= 0) failed++
+                finished++
+            }
+            status[a.id] = if (failed == 0) "تم" else if (failed == kinds.size) "ما وصلنا للسيرفر" else "تم (بعض القوائم ما وصلت)"
+        }
+        status["home"] = "نرتّب الرئيسية…"
+        try { LiteHomeRows.refresh(context, container.xtream, accounts) } catch (c: CancellationException) { throw c } catch (_: Exception) { }
+        finish()
+    }
+    LaunchedEffect(Unit) { delay(20_000); canSkip = true }
+    val progress = if (total == 0) 1f else finished.toFloat() / total
+    val animated by androidx.compose.animation.core.animateFloatAsState(progress, tween(600), label = "prep")
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(28.dp).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(androidx.compose.ui.text.buildAnnotatedString {
+                append("Watch Hub ")
+                pushStyle(androidx.compose.ui.text.SpanStyle(color = Gold)); append("IPTV"); pop()
+            }, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+            Text("نجهّز حساباتك… مرة وحدة بس", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Row(Modifier.fillMaxWidth()) {
+                Text("الإجمالي", fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.weight(1f))
+                Text("${(animated * 100).toInt()}%", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Gold)
+            }
+            Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF2A2520))) {
+                Box(Modifier.fillMaxWidth(animated.coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape(6.dp)).background(Gold))
+            }
+            accounts.forEach { a ->
+                val st = status[a.id] ?: "ينتظر"
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(a.label, fontSize = 14.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(st, fontSize = 13.sp, color = if (st.startsWith("تم")) Gold else Color.White.copy(alpha = 0.7f))
+                }
+            }
+            status["home"]?.let { Text(it, fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f)) }
+            Text("بعدها التطبيق يفتح على طول، والقوائم تتحدث بهدوء ورا كل كم ساعة", fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.5f))
+            if (canSkip) StageButton("كمّل بدون انتظار", null, primary = false) { finish() }
         }
     }
 }

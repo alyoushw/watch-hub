@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +39,6 @@ import androidx.navigation.navArgument
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import com.alyoushw.watchhub.data.XtreamKind
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.filled.Face
 
 /**
  * «Watch Hub IPTV»: the light copy (its own app id) with only what the IPTV accounts have — channels in their folders,
@@ -70,12 +70,16 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
         warmFolderCache(container.xtream, savedXtream.filter { it.isComplete }, this, container.liveFolderCache)
     }
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    remember { loadAccountChoice(appContext) }
+    val complete = remember(savedXtream) { savedXtream.filter { it.isComplete } }
+    var prepared by remember(complete) { androidx.compose.runtime.mutableStateOf(litePrepared(appContext, complete)) }
     LaunchedEffect(savedXtream) { warmSearchLists(appContext, container.xtream, savedXtream.filter { it.isComplete }) }
     val backStack by nav.currentBackStackEntryAsState()
     val current = backStack?.destination?.route
     val tv = isTv()
     // On the app's own background and text colours (without it «Watch Hub» was drawn black on black).
     androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    if (!prepared) { LitePrepScreen(complete) { prepared = true }; return@Surface }
     Column(Modifier.fillMaxSize()) {
         if (current != null && LiteTabs.any { it.first == current }) {
             Row(
@@ -86,10 +90,10 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
                     append("Watch Hub ")
                     pushStyle(androidx.compose.ui.text.SpanStyle(color = Gold)); append("IPTV"); pop()
                 }, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                Spacer(Modifier.width(10.dp))
+                // Which accounts are shown (all, or the ticked ones) and the kids mode, in one button.
+                LiteAccountsButton()
                 Spacer(Modifier.weight(1f))
-                // «وضع الأطفال»: the films and series show only kids, cartoon and anime.
-                WhChip("الأطفال", LiteState.kids, icon = androidx.compose.material.icons.Icons.Filled.Face) { LiteState.kids = !LiteState.kids }
-                Spacer(Modifier.width(8.dp))
                 AccountBubble(container.cloud, onSettings = { nav.liteTab("settings") })
             }
             val first = remember { FocusRequester() }
