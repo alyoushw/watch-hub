@@ -152,4 +152,34 @@ internal object LiteFacets {
     fun cleanName(name: String): String =
         name.replace(cleanTagRe, "").replace(cleanTag2Re, "")
             .replace(cleanYearRe, " ").trim().ifEmpty { name }
+
+    /** A title offered to the home rows (already narrowed to a few hundred per account). */
+    class Cand(val acc: Int, val movie: Boolean, val name: String, val year: Int, val rating: Double, val order: Long)
+
+    /**
+     * The home's rows, as positions in [c]: «الرائج» (this year or last, well rated), the best films, the best series, and the
+     * newest added of every account in turn. One title once in the whole home (the same film on two accounts counts once).
+     * Ratings above 9.8 are left out: on these servers they are mostly a placeholder 10, not a real rating.
+     */
+    fun homeRows(c: List<Cand>, thisYear: Int, n: Int = 24): Map<String, List<Int>> {
+        val firstOf = HashMap<String, Int>()
+        val keep = c.indices.filter { i -> firstOf.putIfAbsent(sameKey(c[i].name) + "|" + c[i].year + "|" + c[i].movie, i) == null }
+        val used = HashSet<Int>()
+        fun real(i: Int) = c[i].rating in 0.1..9.8
+        fun take(list: List<Int>): List<Int> = list.filter { it !in used }.take(n).also { used += it }
+        val trending = take(keep.filter { real(it) && c[it].rating >= 6.5 && c[it].year >= thisYear - 1 }
+            .sortedWith(compareByDescending<Int> { c[it].rating }.thenByDescending { c[it].year }))
+        val best = { movie: Boolean ->
+            take(keep.filter { c[it].movie == movie && real(it) && c[it].rating >= 7.0 }
+                .sortedWith(compareByDescending<Int> { c[it].rating }.thenByDescending { c[it].year }))
+        }
+        val bestMovies = best(true)
+        val bestSeries = best(false)
+        // Newest: each account's own newest (its numbers only mean something inside one account), taken in turn.
+        val perAcc = keep.filter { it !in used }.groupBy { c[it].acc }.toSortedMap().values
+            .map { l -> (l.filter { c[it].movie }.sortedByDescending { c[it].order }.take(8) + l.filter { !c[it].movie }.sortedByDescending { c[it].order }.take(4)).toMutableList() }
+        val newest = ArrayList<Int>()
+        while (newest.size < n && perAcc.any { it.isNotEmpty() }) for (l in perAcc) if (l.isNotEmpty() && newest.size < n) newest += l.removeAt(0)
+        return linkedMapOf("trending" to trending, "movies" to bestMovies, "series" to bestSeries, "new" to newest)
+    }
 }

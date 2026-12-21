@@ -316,7 +316,7 @@ private fun StageHero(p: LitePick, height: Dp, showButtons: Boolean, onPlay: (Li
             StageBackdrop(s.item.image, Modifier.fillMaxSize())
             Row(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (s.item.kind == XtreamKind.SERIES) "مسلسل جديد في حساباتك" else "فيلم جديد في حساباتك",
+                    Text(if (s.item.kind == XtreamKind.SERIES) "مسلسل رائج في حساباتك" else "فيلم رائج في حساباتك",
                         fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Gold)
                     Text(s.name, fontSize = if (height > 260.dp) 30.sp else 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -458,30 +458,13 @@ internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (St
     val accounts = liteAccounts()
     val tv = isTv()
     val kids = LiteState.kids
-    // Nothing big is downloaded for the home: the account's own sections, each loading when it comes into view.
-    val movies: List<LitePick>? = null
-    val series: List<LitePick>? = null
-    val history by container.history.entries.collectAsStateWithLifecycle()
-    val rows = loadState<List<LiteRowData>?>(null, movies, series, kids, history) {
-        if (movies == null && series == null) null else withContext(Dispatchers.Default) {
-            val m = movies.orEmpty().forKids(kids)
-            val s = series.orEmpty().forKids(kids)
-            val a = liteRows(XtreamKind.MOVIE, m, history, "أفلام").map { LiteRowData(it.id, it.title, it.picks, "m:" + it.id) }
-            val b = liteRows(XtreamKind.SERIES, s, history, "مسلسلات").map { LiteRowData(it.id, it.title, it.picks, "s:" + it.id) }
-            // Mixed: the new films, the new series, then the personal rows, then the best rated.
-            (a.filter { it.id == "new" } + b.filter { it.id == "new" } + a.filter { it.id == "because" } + b.filter { it.id == "because" } +
-                a.filter { it.id == "picked" } + b.filter { it.id == "picked" } + a.filter { it.id == "top" } + b.filter { it.id == "top" })
-
-        }
-    }
-    val cats = rememberCategories(XtreamKind.MOVIE, accounts)
-    val seriesCats = rememberCategories(XtreamKind.SERIES, accounts)
-    val heroSource = loadState<List<LitePick>?>(null, cats, kids) {
-        cats?.firstOrNull()?.let { sectionPicks(container.xtream, XtreamKind.MOVIE, it, null).forKids(kids) }
-    }
+    // The home's rows come from a small saved file (made from the lists the search keeps): they show at once.
+    LaunchedEffect(accounts) { LiteHomeRows.load(context, accounts) }
+    val saved by LiteHomeRows.rows.collectAsStateWithLifecycle()
+    val rows = remember(saved, kids) { saved?.map { LiteRowData(it.id, it.title, it.picks.forKids(kids)) }?.filter { it.picks.isNotEmpty() } }
     var open by remember { mutableStateOf<LitePick?>(null) }
     var focused by remember { mutableStateOf<LitePick?>(null) }
-    val heroPool = remember(heroSource) { heroSource.orEmpty().filter { !it.item.image.isNullOrBlank() }.take(8) }
+    val heroPool = remember(rows) { rows.orEmpty().firstOrNull()?.picks.orEmpty().filter { !it.item.image.isNullOrBlank() }.take(8) }
     var heroIndex by remember { mutableIntStateOf(0) }
     if (!tv && heroPool.size > 1) LaunchedEffect(heroPool) { while (true) { delay(7000); heroIndex = (heroIndex + 1) % heroPool.size } }
     val hero = (if (tv) focused else null) ?: heroPool.getOrNull(heroIndex % heroPool.size.coerceAtLeast(1))
@@ -503,17 +486,11 @@ internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (St
                 )
             }
             val r = rows
-            if (r == null && accounts.isNotEmpty() && cats == null) item(key = "wait") { Column(Modifier.padding(16.dp)) { PosterRowSkeleton(); Spacer(Modifier.height(16.dp)); PosterRowSkeleton() } }
-            r?.forEach { row -> item(key = "row:" + row.listKey) { LiteRow(row, onFocus = if (tv) { p -> focused = p } else null) { open = it } } }
-            // While the full lists come down the first time, the account's own sections show at once (like any IPTV app).
-            if (r.isNullOrEmpty() && cats != null) {
-                items(cats.take(10), key = { "cat:" + it.acc.id + ":" + it.id }) { c ->
-                    LiteCategoryRow(XtreamKind.MOVIE, c, accounts.size > 1, null, kids, if (tv) { p -> focused = p } else null, onOpen = { open = it }, onAll = null)
-                }
-                items(seriesCats.orEmpty().take(8), key = { "scat:" + it.acc.id + ":" + it.id }) { c ->
-                    LiteCategoryRow(XtreamKind.SERIES, c, accounts.size > 1, null, kids, if (tv) { p -> focused = p } else null, onOpen = { open = it }, onAll = null)
-                }
+            if (r == null && accounts.isNotEmpty()) item(key = "wait") {
+                Text("نجهّز الرائج وأفضل الأفلام والمسلسلات من حساباتك… أول مرة بس", fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
             }
+            r?.forEach { row -> item(key = "row:" + row.listKey) { LiteRow(row, onFocus = if (tv) { p -> focused = p } else null) { open = it } } }
         }
     }
     if (tv) Column(Modifier.fillMaxSize()) {
@@ -839,9 +816,83 @@ private fun LiteGrid(
  * the lists come down once, quietly, a little after the app opens (one at a time, nothing waits for them) and are kept
  * on the device and refreshed every few hours — so a search finds titles at once.
  */
-internal suspend fun warmSearchLists(api: XtreamApi, accounts: List<XtreamAccount>) {
+internal suspend fun warmSearchLists(context: android.content.Context, api: XtreamApi, accounts: List<XtreamAccount>) {
     delay(8_000)
     for (a in accounts) for (k in listOf(XtreamKind.MOVIE, XtreamKind.SERIES)) {
         try { api.all(k, a) } catch (c: CancellationException) { throw c } catch (_: Exception) { }
+    }
+    LiteHomeRows.refresh(context, api, accounts)
+}
+
+@kotlinx.serialization.Serializable
+private class SavedPick(val acc: String, val cat: String = "", val item: XtreamItem)
+
+@kotlinx.serialization.Serializable
+private class SavedRow(val id: String, val items: List<SavedPick>)
+
+/**
+ * The home's rows (الرائج, أفضل الأفلام, أفضل المسلسلات, أُضيف حديثاً) from every account together. Worked out from the lists
+ * the search already keeps (no download of its own), saved in a small file so the next opening shows them at once.
+ */
+internal object LiteHomeRows {
+    val rows = kotlinx.coroutines.flow.MutableStateFlow<List<LiteRowData>?>(null)
+    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    private val titles = mapOf("trending" to "الرائج", "movies" to "أفضل الأفلام", "series" to "أفضل المسلسلات", "new" to "أُضيف حديثاً")
+    private fun file(context: android.content.Context) = java.io.File(context.filesDir, "lite-home.json")
+
+    private fun toRows(saved: List<SavedRow>, accounts: List<XtreamAccount>): List<LiteRowData> {
+        val byId = accounts.withIndex().associate { (i, a) -> a.id to (i to a) }
+        return saved.mapNotNull { r ->
+            val picks = r.items.mapNotNull { sp ->
+                val (ai, acc) = byId[sp.acc] ?: return@mapNotNull null
+                val f = LiteFacets.of(sp.cat, sp.item.name, sp.item.year)
+                LitePick(sp.item, acc, ai, sp.cat, f, LiteFacets.cleanName(sp.item.name),
+                    sp.item.rating?.toDoubleOrNull()?.takeIf { it in 0.0..10.0 } ?: 0.0, sp.item.id.toLongOrNull() ?: 0L)
+            }
+            titles[r.id]?.takeIf { picks.isNotEmpty() }?.let { LiteRowData(r.id, it, picks) }
+        }
+    }
+
+    suspend fun load(context: android.content.Context, accounts: List<XtreamAccount>) {
+        if (rows.value != null) return
+        val list = withContext(Dispatchers.IO) {
+            try {
+                val f = file(context).takeIf { it.exists() } ?: return@withContext null
+                toRows(json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(SavedRow.serializer()), f.readText()), accounts)
+            } catch (c: CancellationException) { throw c } catch (_: Exception) { null }
+        }
+        if (list != null && rows.value == null) rows.value = list
+    }
+
+    suspend fun refresh(context: android.content.Context, api: XtreamApi, accounts: List<XtreamAccount>) {
+        val saved = withContext(Dispatchers.Default) {
+            val thisYear = java.time.LocalDate.now().year
+            val cands = ArrayList<LiteFacets.Cand>()
+            val src = ArrayList<SavedPick>()
+            accounts.forEachIndexed { ai, a ->
+                for (k in listOf(XtreamKind.MOVIE, XtreamKind.SERIES)) {
+                    val items = try { api.all(k, a) } catch (c: CancellationException) { throw c } catch (_: Exception) { continue }
+                    val cats = try { api.categoryNames(k, a) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyMap() }
+                    fun rate(i: XtreamItem) = i.rating?.toDoubleOrNull()?.takeIf { it in 0.1..9.8 } ?: 0.0
+                    fun yearOf(i: XtreamItem) = LiteFacets.of("", i.name, i.year).year
+                    // A few hundred per account is all the rows need: the best rated, this year's best, the newest.
+                    val pick = LinkedHashSet<XtreamItem>()
+                    pick += items.filter { rate(it) >= 7.0 }.sortedByDescending { rate(it) }.take(150)
+                    pick += items.filter { rate(it) >= 6.5 && (it.year?.take(4)?.toIntOrNull() ?: 0) >= thisYear - 1 }.sortedByDescending { rate(it) }.take(150)
+                    pick += items.sortedByDescending { it.id.toLongOrNull() ?: 0L }.take(12)
+                    for (i in pick) {
+                        cands += LiteFacets.Cand(ai, k == XtreamKind.MOVIE, i.name, yearOf(i), rate(i), i.id.toLongOrNull() ?: 0L)
+                        src += SavedPick(a.id, i.categoryId?.let { cats[it] }.orEmpty(), i)
+                    }
+                }
+            }
+            if (cands.isEmpty()) null
+            else LiteFacets.homeRows(cands, thisYear).map { (id, idx) -> SavedRow(id, idx.map { src[it] }) }
+        } ?: return
+        rows.value = toRows(saved, accounts)
+        withContext(Dispatchers.IO) {
+            try { file(context).writeText(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(SavedRow.serializer()), saved)) }
+            catch (_: Exception) { }
+        }
     }
 }
