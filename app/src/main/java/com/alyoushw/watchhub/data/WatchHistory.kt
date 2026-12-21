@@ -134,6 +134,13 @@ class WatchHistory(context: Context) {
         return null
     }
 
+    /** «من البداية»: forget where this film was left in every source and account (the player then starts at 0). */
+    fun forgetContent(e: WatchEntry) {
+        val ck = contentKeyOf(e)
+        _entries.value.filter { it.key == e.key || (ck != null && contentKeyOf(it) == ck) || (e.tmdbId != null && it.kind == e.kind && it.tmdbId == e.tmdbId) }
+            .forEach { remove(it.key) }
+    }
+
     /**
      * The furthest position already watched for the same film/episode from ANY source, so switching
      * provider or account keeps playing from where the user stopped. 0 when there is nothing to resume.

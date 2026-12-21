@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.*
@@ -102,6 +103,8 @@ internal fun SeriesHero(
     /** A film: where I stopped in it (any source), played by «كمّل»; else the main button goes to «وين تشاهده». */
     filmResume: WatchEntry? = null,
     onPlayFilm: ((WatchEntry) -> Unit)? = null,
+    /** A film with a place to resume: the round «من البداية» button beside «كمّل». */
+    onRestartFilm: (() -> Unit)? = null,
 ) {
     val d = rememberSeriesDims()
     val film = info.type != MediaType.TV
@@ -153,6 +156,9 @@ internal fun SeriesHero(
                 modifier = Modifier.weight(1f).heightIn(min = if (d.tv) 56.dp else 52.dp).focusFrame(),
                 colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
             ) { PlayLabel(label, d.body) }
+            if (film && filmResume != null && onRestartFilm != null) OutlinedIconButton(
+                onClick = onRestartFilm, modifier = Modifier.size(if (d.tv) 56.dp else 52.dp).focusFrame(CircleShape),
+            ) { Icon(Icons.Filled.Refresh, contentDescription = "من البداية", tint = Gold) }
             OutlinedIconButton(
                 onClick = onToggleSaved, modifier = Modifier.size(if (d.tv) 56.dp else 52.dp).focusFrame(CircleShape),
             ) {

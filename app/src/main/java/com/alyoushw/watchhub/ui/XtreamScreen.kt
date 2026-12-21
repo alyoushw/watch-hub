@@ -828,13 +828,19 @@ fun XtreamWatchButton(
     onNotFound: () -> Unit = {},
     /** false: only the search and the copies' window, no button of its own (the page's top «مشاهدة» drives it). */
     showButton: Boolean = true,
+    /** The copies' window: its title, the play button's words, and the account picked first (marked «آخر مرة»). */
+    chooseTitle: String = "اختر المصدر",
+    playText: String = "تشغيل من",
+    preferAccount: String? = null,
+    /** «كمّل»: given the single copy's account id (null for none), true when the page played it itself. */
+    resumeOne: ((String?) -> Boolean)? = null,
 ) {
     val container = appContainer()
     val context = LocalContext.current
     val accounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     val usable = accounts.filter { it.isComplete }
     if (usable.isEmpty()) {
-        LaunchedEffect(watchNow) { if (watchNow > 0) { onWatchDone(); onNotFound() } }
+        LaunchedEffect(watchNow) { if (watchNow > 0) { if (resumeOne?.invoke(null) != true) onNotFound(); onWatchDone() } }
         return
     }
 
@@ -935,9 +941,10 @@ fun XtreamWatchButton(
             android.widget.Toast.makeText(context, if (usable.size > 1) "نبحث في حساباتك…" else "نبحث في حسابك…", android.widget.Toast.LENGTH_SHORT).show()
             androidx.compose.runtime.snapshotFlow { searching }.first { !it }
         }
-        when (matches.size) {
-            0 -> onNotFound()
-            1 -> play(matches.first())
+        when {
+            matches.size <= 1 && resumeOne?.invoke(matches.firstOrNull()?.account?.id) == true -> Unit
+            matches.isEmpty() -> onNotFound()
+            matches.size == 1 -> play(matches.first())
             else -> chooseVersion = true
         }
         onWatchDone()
@@ -946,7 +953,7 @@ fun XtreamWatchButton(
     if (chooseVersion) {
         // Source first: the accounts as tiles, then only that account's versions, then one play button.
         val byAccount = remember(matches) { matches.groupBy { it.account.id } }
-        var pickedAccount by remember(matches) { mutableStateOf(matches.firstOrNull()?.account?.id) }
+        var pickedAccount by remember(matches) { mutableStateOf(preferAccount?.takeIf { it in byAccount } ?: matches.firstOrNull()?.account?.id) }
         val versions = byAccount[pickedAccount].orEmpty()
         var pickedKey by remember(pickedAccount, matches) { mutableStateOf(versions.firstOrNull()?.let { "${it.account.id}:${it.item.id}" }) }
         val chosen = versions.firstOrNull { "${it.account.id}:${it.item.id}" == pickedKey } ?: versions.firstOrNull()
@@ -954,7 +961,7 @@ fun XtreamWatchButton(
         LaunchedEffect(Unit) { withFrameNanos { }; runCatching { firstFocus.requestFocus() } }
         AlertDialog(
             onDismissRequest = { chooseVersion = false },
-            title = { Text("اختر المصدر") },
+            title = { Text(chooseTitle) },
             text = {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
@@ -970,7 +977,7 @@ fun XtreamWatchButton(
                                 ) {
                                     Text(list.first().account.label, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurface)
-                                    Text(if (list.size == 1) "نسخة" else "${list.size} نسخ", fontSize = 11.sp,
+                                    Text((if (list.size == 1) "نسخة" else "${list.size} نسخ") + if (id == preferAccount) " · آخر مرة" else "", fontSize = 11.sp,
                                         color = if (on) Color(0xFF1C1206) else MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -999,7 +1006,7 @@ fun XtreamWatchButton(
                             modifier = Modifier.fillMaxWidth().height(48.dp).focusFrame(),
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                            Text("  تشغيل من ${chosen?.account?.label ?: ""}", fontWeight = FontWeight.Bold)
+                            Text("  $playText ${chosen?.account?.label ?: ""}", fontWeight = FontWeight.Bold)
                         }
                     }
                 }

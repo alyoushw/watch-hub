@@ -584,6 +584,10 @@ private fun DetailContent(
     val extraSources by container.settings.extraSources.collectAsStateWithLifecycle()
     // «مشاهدة» at the top: asks the accounts' button below to play (one copy) or to offer the copies (several).
     var watchNow by remember(info.id) { mutableIntStateOf(0) }
+    // What the top button asked for: 0 «مشاهدة», 1 «كمّل», 2 «من البداية».
+    var filmMode by remember(info.id) { mutableIntStateOf(0) }
+    // «من البداية» of a film not in my accounts (another source): that source again, from 0.
+    var restartFrom by remember(info.id) { mutableStateOf<WatchEntry?>(null) }
     sheetFor?.let { r -> SeriesEpisodeSheet(info, isAnime, showNames, lastEp, seasonMap, r, { q -> tukFor = q }) { sheetFor = null } }
     LazyColumn(
         modifier = Modifier.tvScrollAssist(listState),
@@ -597,8 +601,11 @@ private fun DetailContent(
                     onToggleSaved = { if (saved == null) onAdd() else scope.launch { container.store.removeWatch(saved.key) } },
                     onResume = { sheetFor = it },
                     // No place to resume: the main button plays from my accounts at once (or offers the copies).
-                    onEpisodes = { watchNow++ },
-                    filmResume = filmResume, onPlayFilm = { playEntry(context, container, it) })
+                    onEpisodes = { filmMode = 0; watchNow++ },
+                    // «كمّل»: in several accounts it asks where (the player picks up the same minute); else as before.
+                    filmResume = filmResume, onPlayFilm = { filmMode = 1; watchNow++ },
+                    // «من البداية»: the saved place is forgotten everywhere, then the accounts are offered like «مشاهدة».
+                    onRestartFilm = { filmResume?.let { restartFrom = it.copy(positionMs = 0); container.history.forgetContent(it) }; filmMode = 2; watchNow++ })
                 // The accounts' search behind the top «مشاهدة» (no button of its own): one copy plays, several are offered.
                 XtreamWatchButton(
                     isSeries = series, tmdbId = info.id,
@@ -606,12 +613,21 @@ private fun DetailContent(
                     year = info.year, onOpenSeries = onOpenXtreamSeries,
                     watchNow = watchNow, onWatchDone = { watchNow = 0 },
                     showButton = false,
+                    chooseTitle = when (filmMode) { 1 -> "وين تكمّل؟"; 2 -> "من البداية"; else -> "اختر المصدر" },
+                    playText = when (filmMode) { 1 -> "كمّل من"; 2 -> "من البداية من"; else -> "تشغيل من" },
+                    preferAccount = if (filmMode == 1) filmResume?.accountId else null,
+                    // «كمّل» with a single copy (or one from another source): played exactly as before.
+                    resumeOne = if (filmMode == 1) resumeOne@{ one ->
+                        val r = filmResume ?: return@resumeOne false
+                        if (one == null || one == r.accountId) { playEntry(context, container, r); true } else false
+                    } else null,
                     // Not in my accounts: a series goes to its episodes; a film says so.
                     onNotFound = {
                         if (series) {
                             val episodesAt = 2 + (if (!isAnime && extraSources) 1 else 0) + (if (isAnime || extraSources) 1 else 0)
                             scope.launch { listState.animateScrollToItem(episodesAt) }
-                        } else android.widget.Toast.makeText(context, "مو موجود في حساباتك", android.widget.Toast.LENGTH_SHORT).show()
+                        } else if (filmMode == 2 && restartFrom != null) restartFrom?.let { playEntry(context, container, it) }
+                        else android.widget.Toast.makeText(context, "مو موجود في حساباتك", android.widget.Toast.LENGTH_SHORT).show()
                     },
                 )
             }
