@@ -36,6 +36,7 @@ import com.alyoushw.watchhub.data.*
 import com.alyoushw.watchhub.player.PlayerActivity
 import com.alyoushw.watchhub.player.QueueItem
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 
@@ -93,54 +94,71 @@ class AnimeSourcesViewModel(private val container: AppContainer, private val ani
                     hits += container.animeify.search(name, anime.movie)
                     if (anime.malId != null && hits.any { it.malId == anime.malId }) break
                 }
-                // Animeify often names it otherwise (the Japanese name, «Ao Ashi» for «Aoashi»…): the title's other names on
-                // TMDB are tried too, one by one, until something is found. Only when the first names found nothing.
+                // Animeify often names it otherwise (the Japanese name, «Ao Ashi» for «Aoashi»…). Found once, the name that worked is
+                // kept on the phone: next time that one search opens it at once.
+                val memo = container.appContext.getSharedPreferences("animeify_found", android.content.Context.MODE_PRIVATE)
+                val memoKey = "${anime.detailType}:${anime.detailId}"
                 val wanted = mutableListOf(anime.searchTitle, anime.title)
                 var malId = anime.malId
                 suspend fun tryName(name: String): List<AnimeifyTitle> =
                     try { container.animeify.search(name, anime.movie) }
                     catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
-                if (hits.isEmpty()) {
-                    val alts = anime.altNames + if (anime.detailType == MediaType.TV || anime.detailType == MediaType.MOVIE) {
-                        try { container.api.alternativeTitles(anime.detailType, anime.detailId) }
-                        catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
-                    } else emptyList()
-                    wanted += alts
-                    val tried = listOf(anime.searchTitle, anime.title).map(::animeKey).toMutableSet()
-                    // Names in English letters first (Animeify's own are), then the rest (the Japanese one).
-                    for (name in alts.sortedBy { n -> if (n.any { it in 'a'..'z' || it in 'A'..'Z' }) 0 else 1 }) {
-                        if (tried.size >= 8) break
-                        if (!tried.add(animeKey(name))) continue
-                        val found = tryName(name)
-                        hits += found
-                        if (found.isNotEmpty()) break
-                    }
+                if (hits.isEmpty()) memo.getString(memoKey, null)?.takeIf { it.isNotBlank() }?.let { name ->
+                    val found = tryName(name)
+                    if (found.isNotEmpty()) { hits += found; wanted += name }
                 }
-                // Still nothing: MyAnimeList's name for it (Animeify names its titles as MyAnimeList does, «Ao Ashi» for
-                // TMDB's «Aoashi»), then the same title by its MyAnimeList number, which is exact.
+                // Not found by its first names: every other way is tried at the same time (no longer one after another), and the
+                // first that works is taken in this order: TMDB's other names, MyAnimeList's name, the romaji split.
                 if (hits.isEmpty()) {
-                    val mal = try { container.jikan.search(anime.searchTitle.ifBlank { anime.title }, anime.movie).take(3) }
-                        catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
-                    for (a in mal) {
-                        val names = listOfNotNull(a.title, a.titleEnglish).map(::animeKey).toSet()
-                        val found = tryName(a.title)
-                        // The same title by its MyAnimeList number, or (when Animeify keeps no number) by the same name.
-                        if (found.any { it.malId == a.malId || (listOf(it.title) + it.alternativeTitles).any { n -> animeKey(n) in names } }) {
-                            hits += found; malId = a.malId; wanted += a.title; break
+                    val way = kotlinx.coroutines.coroutineScope {
+                        val altsJob = async {
+                            val alts = anime.altNames + if (anime.detailType == MediaType.TV || anime.detailType == MediaType.MOVIE) {
+                                try { container.api.alternativeTitles(anime.detailType, anime.detailId) }
+                                catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                            } else emptyList()
+                            val tried = listOf(anime.searchTitle, anime.title).map(::animeKey).toMutableSet()
+                            // Names in English letters first (Animeify's own are), then the rest (the Japanese one); 6 at most.
+                            val names = alts.sortedBy { n -> if (n.any { it in 'a'..'z' || it in 'A'..'Z' }) 0 else 1 }
+                                .filter { tried.add(animeKey(it)) }.take(6)
+                            val results = names.map { n -> async { tryName(n) } }.map { it.await() }
+                            val hit: Triple<List<AnimeifyTitle>, Int?, String>? =
+                                names.indices.firstOrNull { results[it].isNotEmpty() }?.let { Triple(results[it], null, names[it]) }
+                            Pair(hit, alts)
                         }
+                        // MyAnimeList's name (Animeify names its titles as MyAnimeList does), then the same title by its number.
+                        val malJob = async {
+                            val mal = try { container.jikan.search(anime.searchTitle.ifBlank { anime.title }, anime.movie).take(3) }
+                                catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                            val results = mal.map { a -> async { tryName(a.title) } }.map { it.await() }
+                            mal.indices.firstNotNullOfOrNull { i ->
+                                val a = mal[i]
+                                val names = listOfNotNull(a.title, a.titleEnglish).map(::animeKey).toSet()
+                                results[i].takeIf { found -> found.any { it.malId == a.malId || (listOf(it.title) + it.alternativeTitles).any { n -> animeKey(n) in names } } }
+                                    ?.let { Triple<List<AnimeifyTitle>, Int?, String>(it, a.malId, a.title) }
+                            }
+                        }
+                        // A one-word romaji name split where Japanese words end (after a vowel), «Aoashi» → «Ao ashi».
+                        val splitJob = async {
+                            val one = (listOf(anime.searchTitle, anime.title) + anime.altNames)
+                                .firstOrNull { n -> n.length in 5..14 && n.all { it in 'a'..'z' || it in 'A'..'Z' } }
+                            if (one == null) null else {
+                                val cuts = (2..one.length - 3).filter { one[it - 1].lowercaseChar() in "aeiou" && one[it].lowercaseChar() !in "aeiou" || one[it - 1].lowercaseChar() == 'o' }
+                                val names = cuts.take(4).map { one.substring(0, it) + " " + one.substring(it) }
+                                val results = names.map { n -> async { tryName(n) } }.map { it.await() }
+                                names.indices.firstOrNull { i -> results[i].any { t -> (listOf(t.title) + t.alternativeTitles).any { animeKey(it) == animeKey(one) } } }
+                                    ?.let { Triple<List<AnimeifyTitle>, Int?, String>(results[it], null, names[it]) }
+                            }
+                        }
+                        val (alt, alts) = altsJob.await()
+                        wanted += alts
+                        // The first way that worked: the others are stopped, not waited for.
+                        if (alt != null) { malJob.cancel(); splitJob.cancel(); alt }
+                        else malJob.await()?.also { splitJob.cancel() } ?: splitJob.await()
                     }
-                }
-                // Last, with no other source: a one-word romaji name split where Japanese words end (after a vowel),
-                // «Aoashi» → «Ao ashi», as Animeify writes it. A few tries at most.
-                if (hits.isEmpty()) {
-                    val one = (listOf(anime.searchTitle, anime.title) + anime.altNames)
-                        .firstOrNull { n -> n.length in 5..14 && n.all { it in 'a'..'z' || it in 'A'..'Z' } }
-                    if (one != null) {
-                        val cuts = (2..one.length - 3).filter { one[it - 1].lowercaseChar() in "aeiou" && one[it].lowercaseChar() !in "aeiou" || one[it - 1].lowercaseChar() == 'o' }
-                        for (i in cuts.take(4)) {
-                            val found = tryName(one.substring(0, i) + " " + one.substring(i))
-                            if (found.any { t -> (listOf(t.title) + t.alternativeTitles).any { animeKey(it) == animeKey(one) } }) { hits += found; break }
-                        }
+                    if (way != null) {
+                        hits += way.first; wanted += way.third
+                        way.second?.let { malId = it }
+                        runCatching { memo.edit().putString(memoKey, way.third).apply() }
                     }
                 }
                 titles = hits.distinctBy { it.id }

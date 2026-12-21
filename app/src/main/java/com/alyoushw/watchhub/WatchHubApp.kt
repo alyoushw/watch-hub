@@ -24,6 +24,8 @@ import java.io.File
 
 /** Simple manual dependency container shared by the whole app. */
 class AppContainer(context: Context) {
+    /** For small saved notes (e.g. which Animeify title a page found last time). */
+    val appContext: Context = context.applicationContext
     // One pending request from a Watch Next card; consumed after navigation.
     // A tap on the owner's «بلاغ جديد» notification: open the admin page.
     val openAdmin = kotlinx.coroutines.flow.MutableStateFlow(false)
