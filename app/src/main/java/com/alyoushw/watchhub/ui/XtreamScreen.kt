@@ -826,6 +826,8 @@ fun XtreamWatchButton(
     watchNow: Int = 0,
     onWatchDone: () -> Unit = {},
     onNotFound: () -> Unit = {},
+    /** false: only the search and the copies' window, no button of its own (the page's top «مشاهدة» drives it). */
+    showButton: Boolean = true,
 ) {
     val container = appContainer()
     val context = LocalContext.current
@@ -929,7 +931,10 @@ fun XtreamWatchButton(
     // The top «مشاهدة»: waits for the accounts' answer if it is still coming, then plays or offers the copies.
     LaunchedEffect(watchNow) {
         if (watchNow <= 0) return@LaunchedEffect
-        if (searching) androidx.compose.runtime.snapshotFlow { searching }.first { !it }
+        if (searching) {
+            android.widget.Toast.makeText(context, if (usable.size > 1) "نبحث في حساباتك…" else "نبحث في حسابك…", android.widget.Toast.LENGTH_SHORT).show()
+            androidx.compose.runtime.snapshotFlow { searching }.first { !it }
+        }
         when (matches.size) {
             0 -> onNotFound()
             1 -> play(matches.first())
@@ -1003,6 +1008,7 @@ fun XtreamWatchButton(
         )
     }
 
+    if (!showButton) return
     val colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206))
     when {
         searching && matches.isEmpty() -> Button(onClick = {}, enabled = false, colors = colors, modifier = Modifier.height(44.dp)) {

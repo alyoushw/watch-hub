@@ -597,28 +597,25 @@ private fun DetailContent(
                     onToggleSaved = { if (saved == null) onAdd() else scope.launch { container.store.removeWatch(saved.key) } },
                     onResume = { sheetFor = it },
                     // No place to resume: the main button plays from my accounts at once (or offers the copies).
-                    // (The list shows «وين تشاهده» first: its button only works while it is on screen.)
-                    onEpisodes = { watchNow++; scope.launch { listState.animateScrollToItem(2) } },
+                    onEpisodes = { watchNow++ },
                     filmResume = filmResume, onPlayFilm = { playEntry(context, container, it) })
+                // The accounts' search behind the top «مشاهدة» (no button of its own): one copy plays, several are offered.
+                XtreamWatchButton(
+                    isSeries = series, tmdbId = info.id,
+                    titles = info.matchTitles,
+                    year = info.year, onOpenSeries = onOpenXtreamSeries,
+                    watchNow = watchNow, onWatchDone = { watchNow = 0 },
+                    showButton = false,
+                    // Not in my accounts: a series goes to its episodes; a film says so.
+                    onNotFound = {
+                        if (series) {
+                            val episodesAt = 2 + (if (!isAnime && extraSources) 1 else 0) + (if (isAnime || extraSources) 1 else 0)
+                            scope.launch { listState.animateScrollToItem(episodesAt) }
+                        } else android.widget.Toast.makeText(context, "مو موجود في حساباتك", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                )
             }
             item(key = "story") { SeriesColumn(dims) { Story(info, pad = 0.dp) } }
-            item(key = "where") {
-                SeriesColumn(dims) {
-                    SeriesSection("وين تشاهده", dims)
-                    Text("اشتراكاتي", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
-                    XtreamWatchButton(
-                        isSeries = series, tmdbId = info.id,
-                        titles = info.matchTitles,
-                        year = info.year, onOpenSeries = onOpenXtreamSeries,
-                        watchNow = watchNow, onWatchDone = { watchNow = 0 },
-                        // Not in my accounts: the page goes to its episodes (a series) or stays on «وين تشاهده» (a film).
-                        onNotFound = {
-                            val episodesAt = 3 + (if (!isAnime && extraSources) 1 else 0) + (if (isAnime || extraSources) 1 else 0)
-                            scope.launch { listState.animateScrollToItem(if (series) episodesAt else 2) }
-                        },
-                    )
-                }
-            }
             if (!isAnime && extraSources) item(key = "services") { WatchButtons(info, links, subscribedKeys, onWatch) }
             if (isAnime || extraSources) item(key = "extras") {
                 SeriesColumn(dims) {
