@@ -438,7 +438,7 @@ private val Examples = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SearchScreen(onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, onOpenXtreamSeries: (String) -> Unit = {}) {
+fun SearchScreen(onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, onOpenXtreamSeries: (String) -> Unit = {}, onOpenAnime: ((AnimeLookup) -> Unit)? = null) {
     val container = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -447,6 +447,16 @@ fun SearchScreen(onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, o
     val data by container.store.data.collectAsStateWithLifecycle()
 
     var editing by remember { mutableStateOf<DiscoverFilter?>(null) }
+    // The same words on Animeify (its series and films, some only there): a row above the results.
+    var animeHits by remember { mutableStateOf<List<com.alyoushw.watchhub.data.AnimeifyTitle>>(emptyList()) }
+    val searched = (vm.state as? SearchState.Results)?.let { vm.query.trim() }.orEmpty()
+    LaunchedEffect(searched, onOpenAnime != null) {
+        animeHits = emptyList()
+        if (onOpenAnime == null || searched.length < 2) return@LaunchedEffect
+        val series = try { container.animeify.search(searched, false) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+        val films = try { container.animeify.search(searched, true) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+        animeHits = (series + films).distinctBy { it.id }.take(20)
+    }
     var savingFilter by remember { mutableStateOf<DiscoverFilter?>(null) }
 
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -554,7 +564,10 @@ fun SearchScreen(onOpen: (MediaType, Int) -> Unit, onOpenSettings: () -> Unit, o
                                 )
                             }
                         }
-                        if (s.items.isEmpty()) {
+                        if (animeHits.isNotEmpty() && onOpenAnime != null) {
+                            item(key = "animeify-hits") { AnimeHitsRow(animeHits, onOpenAnime) }
+                        }
+                        if (s.items.isEmpty() && animeHits.isEmpty()) {
                             item {
                                 Text(
                                     "ما لقينا نتائج. جرّب تخفف الفلاتر أو تكتب بطريقة ثانية.",
@@ -906,6 +919,30 @@ private fun SearchRow(item: SearchResult, onClick: () -> Unit) {
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+/** Animeify's titles for the searched words: poster and name, a tap opens its Animeify page. */
+@Composable
+private fun AnimeHitsRow(hits: List<com.alyoushw.watchhub.data.AnimeifyTitle>, onOpen: (AnimeLookup) -> Unit) {
+    Column(Modifier.padding(vertical = 6.dp)) {
+        Text("من أنمي فاي", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(hits, key = { it.id }) { t ->
+                Column(
+                    Modifier.width(104.dp).focusHighlight(RoundedCornerShape(8.dp)).clickable {
+                        onOpen(AnimeLookup(t.title, t.title, t.type == "MOVIE", t.poster, MediaType.ANIME, t.malId ?: 0, t.malId, sourceTitle = t))
+                    },
+                ) {
+                    Box(Modifier.width(104.dp).height(150.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                        if (t.poster != null) coil.compose.AsyncImage(t.poster, contentDescription = t.title,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.matchParentSize())
+                    }
+                    Text(t.title, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                    Text(if (t.type == "MOVIE") "فيلم" else "مسلسل", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }

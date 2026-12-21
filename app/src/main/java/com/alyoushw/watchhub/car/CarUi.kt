@@ -569,6 +569,7 @@ class CarUiState(
         queue.clear(); queue.addAll(items)
         if (stack.lastOrNull() != CarPlayerPage) stack.add(CarPlayerPage)
         openAt(at.coerceIn(0, items.lastIndex), force = true)
+        fillQueue()
         // The phone's network changed (another tower, Wi-Fi gone): the video reconnects from the same spot.
         netJob?.cancel()
         netJob = scope.launch {
@@ -592,6 +593,64 @@ class CarUiState(
                 player?.let { position.longValue = it.currentPosition.coerceAtLeast(0); if (it.duration > 0) duration.longValue = it.duration }
                 if (++n % 15 == 0) save()
             }
+        }
+    }
+
+    private var fillJob: Job? = null
+
+    /**
+     * One episode was given (from the phone's interface): its season's other episodes join the queue, as on the phone's
+     * player, so «الحلقة التالية» and «السابقة» work. From a site (each found when it is its turn), Animeify, or IPTV.
+     */
+    private fun fillQueue() {
+        fillJob?.cancel()
+        if (queue.size != 1) return
+        val cur = queue[0]
+        val e = cur.entry
+        fillJob = scope.launch {
+            val items: List<CarItem> = try {
+                val ref = e.sourceRef
+                val anime = e.animeRef
+                when {
+                    ref != null -> {
+                        val q = ref.query
+                        if (q.type != com.alyoushw.watchhub.data.MediaType.TV || q.season == null || q.episode == null) return@launch
+                        val numbers = container.api.seasonEpisodes(q.tmdbId, q.season).map { it.episodeNumber }.filter { it > 0 }.distinct().sorted()
+                        numbers.map { n ->
+                            if (n == q.episode) cur else {
+                                val nq = q.copy(episode = n)
+                                CarItem(emptyList(), e.copy(
+                                    key = "source:${nq.type.path}:${nq.tmdbId}:${nq.season ?: 0}:$n", itemId = "$n",
+                                    subtitle = "الموسم ${nq.season} · الحلقة $n", sourceRef = ref.copy(query = nq),
+                                    positionMs = 0, durationMs = 0,
+                                ))
+                            }
+                        }
+                    }
+                    anime != null -> container.animeify.episodes(anime.animeId).map { ep ->
+                        if (ep.number == anime.episode) cur else CarItem(emptyList(), e.copy(
+                            key = "animeify:${anime.animeId}:${ep.number}", itemId = ep.number,
+                            subtitle = if (anime.type == "MOVIE") "فيلم" else "الموسم ${anime.season} · الحلقة ${ep.number}",
+                            animeRef = anime.copy(episode = ep.number), positionMs = 0, durationMs = 0,
+                        ))
+                    }
+                    e.kind == WatchEntry.EPISODE -> {
+                        val seriesId = e.seriesId ?: return@launch
+                        val account = container.settings.xtreamAccount(e.accountId) ?: return@launch
+                        val series = container.xtream.series(seriesId, account)
+                        series.episodes.map { ep ->
+                            CarItem(container.xtream.playUrls(ep, account), WatchEntry.episode(account, seriesId, series.name.ifBlank { e.title }, series.cover, ep))
+                        }
+                    }
+                    else -> return@launch
+                }
+            } catch (c: CancellationException) { throw c } catch (_: Exception) { return@launch }
+            val at = items.indexOfFirst { it.entry.key == e.key }
+            // Still the same video, alone in the queue: the season around it.
+            if (at < 0 || items.size < 2 || queue.size != 1 || queue[0].entry.key != e.key) return@launch
+            val list = items.toMutableList().also { it[at] = queue[0] }
+            queue.clear(); queue.addAll(list)
+            index.intValue = at
         }
     }
 

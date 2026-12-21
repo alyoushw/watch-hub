@@ -324,6 +324,7 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                         onOpen = { t, i -> nav.openDetail(t, i) },
                         onOpenSettings = { nav.navigate("settings") },
                         onOpenXtreamSeries = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
+                        onOpenAnime = { nav.navigate(it.route()) },
                     )
                 }
                 composable("watchlist") { WatchlistScreen(onOpen = { t, i -> nav.openDetail(t, i) }) }
