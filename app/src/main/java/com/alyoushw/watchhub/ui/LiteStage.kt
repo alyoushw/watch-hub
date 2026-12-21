@@ -347,11 +347,11 @@ private fun StageHero(p: LitePick, height: Dp, showButtons: Boolean, onPlay: (Li
 }
 
 @Composable
-private fun StageMeta(p: LitePick, extra: List<String> = emptyList()) {
+private fun StageMeta(p: LitePick, extra: List<String> = emptyList(), rating: Double = p.rating) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (p.rating > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+        if (rating > 0) Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Star, contentDescription = null, tint = Gold, modifier = Modifier.size(15.dp))
-            Text(String.format(java.util.Locale.US, "%.1f", p.rating), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White,
+            Text(String.format(java.util.Locale.US, "%.1f", rating), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White,
                 modifier = Modifier.padding(start = 3.dp))
         }
         val bits = listOfNotNull(
@@ -422,7 +422,8 @@ internal fun StageSheet(p: LitePick, onDismiss: () -> Unit, onOpenSeries: (LiteP
                             info?.duration?.let { d -> d.split(":").takeIf { it.size >= 2 }?.let { "${it[0].toIntOrNull() ?: 0} س ${it[1].toIntOrNull() ?: 0} د" } ?: d },
                             series?.episodes?.takeIf { it.isNotEmpty() }?.let { e -> "${e.map { it.season }.distinct().size} مواسم · ${e.size} حلقة" },
                         )
-                        StageMeta(p, extra)
+                        // The rating of the title's own page on the account when it has one (often truer than the list's).
+                        StageMeta(p, extra, info?.rating?.takeIf { it > 0 && it < 10 } ?: series?.rating?.takeIf { it > 0 && it < 10 } ?: p.rating)
                         val genre = info?.genre ?: series?.genre
                         if (!genre.isNullOrBlank()) Text(genre, fontSize = 13.sp, color = Gold, maxLines = 1)
                         Text(
@@ -462,7 +463,12 @@ private fun StageActions(
 
 /** The home: the stage on top, «تابع المشاهدة», then the rows of new, «لأنك شاهدت», «اخترنا لك» and the best rated. */
 @Composable
-internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (String) -> Unit, onOpenLive: () -> Unit, onSettings: () -> Unit) {
+internal fun LiteStageHome(
+    onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (String) -> Unit, onOpenLive: () -> Unit, onSettings: () -> Unit,
+    onOpenSeriesAt: (String, String?) -> Unit = { id, _ -> onOpenSeriesId(id) }, onOpenAnime: (AnimeLookup) -> Unit = {},
+) {
+    var continueEntry by remember { mutableStateOf<WatchEntry?>(null) }
+    continueEntry?.let { e -> LiteContinueSheet(e, onClose = { continueEntry = null }, onOpenSeries = onOpenSeriesAt) }
     val container = appContainer()
     val context = LocalContext.current
     val accounts = liteAccounts()
@@ -496,8 +502,11 @@ internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (St
             item(key = "continue") {
                 ContinueWatchingRow(
                     onOpenSeries = onOpenSeriesId,
-                    kinds = setOf(WatchEntry.LIVE, WatchEntry.EPISODE, WatchEntry.MOVIE),
+                    // Films and episodes only (no channels); a tap asks: continue here, or from another account.
+                    kinds = setOf(WatchEntry.EPISODE, WatchEntry.MOVIE, WatchEntry.ANIME),
                     onOpenLive = onOpenLive,
+                    onOpenAnime = { onOpenAnime(it.animeLookup()) },
+                    onOpenEpisode = { e -> if (e.kind == WatchEntry.ANIME) onOpenAnime(e.animeLookup()) else continueEntry = e },
                 )
             }
             val r = rows
@@ -922,7 +931,7 @@ internal object LiteHomeRows {
                 for (k in listOf(XtreamKind.MOVIE, XtreamKind.SERIES)) {
                     val items = try { api.all(k, a) } catch (c: CancellationException) { throw c } catch (_: Exception) { continue }
                     val cats = try { api.categoryNames(k, a) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyMap() }
-                    fun rate(i: XtreamItem) = i.rating?.toDoubleOrNull()?.takeIf { it in 0.1..9.5 } ?: 0.0
+                    fun rate(i: XtreamItem) = i.rating?.toDoubleOrNull()?.takeIf { it > 0.0 && it < 9.5 } ?: 0.0
                     fun yearOf(i: XtreamItem) = LiteFacets.of("", i.name, i.year).year
                     // A few hundred per account is all the rows need: the best rated, this year's best, the newest.
                     val pick = LinkedHashSet<XtreamItem>()

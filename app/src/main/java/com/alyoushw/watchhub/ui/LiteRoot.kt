@@ -2,6 +2,7 @@ package com.alyoushw.watchhub.ui
 
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -45,11 +46,13 @@ import androidx.compose.foundation.layout.width
  * the accounts' films and series, «تابع المشاهدة», the Google account and its sync. No TMDB pages, matches or YouTube.
  * The same player, channel folders, sign-in and settings as the main app (shared code), so a fix there reaches both.
  */
-private val LiteTabs = listOf(
+private fun liteTabs(matches: Boolean) = listOfNotNull(
     "home" to "الرئيسية",
     "live" to "القنوات",
     "movies" to "أفلام",
     "series" to "مسلسلات",
+    "anime" to "أنمي",
+    ("matches" to "المباريات").takeIf { matches },
     "settings" to "الإعدادات",
 )
 
@@ -72,6 +75,8 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     remember { loadAccountChoice(appContext); true }
     val complete = remember(savedXtream) { savedXtream.filter { it.isComplete } }
+    var matchesOn by remember { androidx.compose.runtime.mutableStateOf(liteMatchesOn(appContext)) }
+    val LiteTabs = liteTabs(matchesOn)
     var prepared by remember(complete) { androidx.compose.runtime.mutableStateOf(litePrepared(appContext, complete)) }
     LaunchedEffect(savedXtream) { warmSearchLists(appContext, container.xtream, savedXtream.filter { it.isComplete }) }
     val backStack by nav.currentBackStackEntryAsState()
@@ -111,7 +116,16 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
                     onOpenSeriesId = { sid -> nav.navigate("xtream/series/${Uri.encode(sid)}") },
                     onOpenLive = { nav.liteTab("live") },
                     onSettings = { nav.liteTab("settings") },
+                    onOpenSeriesAt = { id, acc -> nav.navigate("xtream/series/${Uri.encode(id)}" + (acc?.let { "?acc=${Uri.encode(it)}" } ?: "")) },
+                    onOpenAnime = { nav.navigate(it.route()) },
                 )
+            }
+            composable("anime") { LiteAnime(onOpen = { nav.navigate(it.route()) }) }
+            composable("matches") { LiteMatches() }
+            composable("animeify/{lookup}", arguments = listOf(navArgument("lookup") { type = NavType.StringType })) { e ->
+                val lookup = runCatching { decodeAnimeLookup(e.arguments?.getString("lookup").orEmpty()) }.getOrNull()
+                if (lookup != null) AnimeSourcesScreen(lookup, onBack = { nav.popBackStack() })
+                else MessageBox("تعذّر فتح صفحة الأنمي", actionLabel = "رجوع", onAction = { nav.popBackStack() })
             }
             composable("live") { XtreamLiveChannels(onOpenSettings = { nav.liteTab("settings") }) }
             composable("movies") {
@@ -121,7 +135,12 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
                 LiteCatalog(XtreamKind.SERIES, onOpenSeries = { p -> nav.navigate("xtream/series/${Uri.encode(p.item.id)}?acc=${Uri.encode(p.acc.id)}") })
             }
             composable("settings") {
+                Column(Modifier.fillMaxSize()) {
+                    LiteMatchesSetting(matchesOn) { matchesOn = it; setLiteMatchesOn(appContext, it) }
+                    Box(Modifier.weight(1f)) {
                 SettingsScreen(onOpenXtream = { nav.liteTab("movies") }, onOpenHistory = { nav.navigate("watch-history") }, onOpenTitle = { _, _ -> })
+                    }
+                }
             }
             composable("watch-history") { WatchHistoryScreen(onBack = { nav.popBackStack() }) }
             composable(

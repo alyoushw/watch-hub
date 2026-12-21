@@ -159,13 +159,13 @@ internal object LiteFacets {
     /**
      * The home's rows, as positions in [c]: «الرائج» (this year or last, well rated), the best films, the best series, and the
      * newest added of every account in turn. One title once in the whole home (the same film on two accounts counts once).
-     * Ratings above 9.8 are left out: on these servers they are mostly a placeholder 10, not a real rating.
+     * Ratings of 9.5 and above are left out: on these servers they are mostly a placeholder 10, not a real rating.
      */
     fun homeRows(c: List<Cand>, thisYear: Int, n: Int = 24): Map<String, List<Int>> {
         val firstOf = HashMap<String, Int>()
         val keep = c.indices.filter { i -> firstOf.putIfAbsent(sameKey(c[i].name) + "|" + c[i].year + "|" + c[i].movie, i) == null }
         val used = HashSet<Int>()
-        fun real(i: Int) = c[i].rating in 0.1..9.8
+        fun real(i: Int) = c[i].rating > 0.0 && c[i].rating < 9.5
         fun take(list: List<Int>): List<Int> = list.filter { it !in used }.take(n).also { used += it }
         val trending = take(keep.filter { real(it) && c[it].rating >= 6.5 && c[it].year >= thisYear - 1 }
             .sortedWith(compareByDescending<Int> { c[it].rating }.thenByDescending { c[it].year }))
