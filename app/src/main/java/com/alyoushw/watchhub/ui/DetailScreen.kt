@@ -616,7 +616,7 @@ private fun DetailContent(
                         AnimeifyWatchButton(AnimeLookup(info.title, info.searchTitle, !series,
                             info.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }, info.type, info.id,
                             overview = info.overview, overviewIsEnglish = info.overviewIsEnglish,
-                            backdrop = info.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }), onOpenAnime, Modifier.fillMaxWidth())
+                            backdrop = info.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }, altNames = info.matchTitles), onOpenAnime, Modifier.fillMaxWidth())
                         Spacer(Modifier.height(8.dp))
                     }
                     ExtraSourcesButton(info, isAnime, onOpenSources, filled = false)
@@ -649,7 +649,7 @@ private fun DetailContent(
                     AnimeifyWatchButton(AnimeLookup(info.title, info.searchTitle, info.type == MediaType.MOVIE,
                         info.posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }, info.type, info.id,
                         overview = info.overview, overviewIsEnglish = info.overviewIsEnglish,
-                        backdrop = info.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }), onOpenAnime, Modifier.fillMaxWidth())
+                        backdrop = info.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }, altNames = info.matchTitles), onOpenAnime, Modifier.fillMaxWidth())
                 }
             }
         }

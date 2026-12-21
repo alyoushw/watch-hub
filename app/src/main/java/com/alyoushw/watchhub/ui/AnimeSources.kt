@@ -45,6 +45,8 @@ data class AnimeLookup(
     val detailType: MediaType, val detailId: Int, val malId: Int? = null,
     val overview: String = "", val overviewIsEnglish: Boolean = false, val backdrop: String? = null,
     val sourceTitle: AnimeifyTitle? = null, val initialEpisode: String? = null,
+    /** The title's other names on its page (original Japanese, alternative titles), tried when the first names find nothing. */
+    val altNames: List<String> = emptyList(),
 )
 
 enum class AnimeEpisodeAction { PLAY, DOWNLOAD, DOWNLOAD_SEASON }
@@ -94,23 +96,40 @@ class AnimeSourcesViewModel(private val container: AppContainer, private val ani
                 // Animeify often names it otherwise (the Japanese name, «Ao Ashi» for «Aoashi»…): the title's other names on
                 // TMDB are tried too, one by one, until something is found. Only when the first names found nothing.
                 val wanted = mutableListOf(anime.searchTitle, anime.title)
-                if (hits.isEmpty() && (anime.detailType == MediaType.TV || anime.detailType == MediaType.MOVIE)) {
-                    val alts = try { container.api.alternativeTitles(anime.detailType, anime.detailId) }
+                var malId = anime.malId
+                suspend fun tryName(name: String): List<AnimeifyTitle> =
+                    try { container.animeify.search(name, anime.movie) }
+                    catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                if (hits.isEmpty()) {
+                    val alts = anime.altNames + if (anime.detailType == MediaType.TV || anime.detailType == MediaType.MOVIE) {
+                        try { container.api.alternativeTitles(anime.detailType, anime.detailId) }
                         catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                    } else emptyList()
                     wanted += alts
                     val tried = listOf(anime.searchTitle, anime.title).map(::animeKey).toMutableSet()
-                    for (name in alts.filter { n -> n.any { it in 'a'..'z' || it in 'A'..'Z' } }) {
-                        if (!tried.add(animeKey(name)) || tried.size > 8) continue
-                        val found = try { container.animeify.search(name, anime.movie) }
-                            catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                    // Names in English letters first (Animeify's own are), then the rest (the Japanese one).
+                    for (name in alts.sortedBy { n -> if (n.any { it in 'a'..'z' || it in 'A'..'Z' }) 0 else 1 }) {
+                        if (tried.size >= 8) break
+                        if (!tried.add(animeKey(name))) continue
+                        val found = tryName(name)
                         hits += found
                         if (found.isNotEmpty()) break
+                    }
+                }
+                // Still nothing: MyAnimeList's name for it (Animeify names its titles as MyAnimeList does, «Ao Ashi» for
+                // TMDB's «Aoashi»), then the same title by its MyAnimeList number, which is exact.
+                if (hits.isEmpty()) {
+                    val mal = try { container.jikan.search(anime.searchTitle.ifBlank { anime.title }, anime.movie).take(3) }
+                        catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                    for (a in mal) {
+                        val found = tryName(a.title)
+                        if (found.any { it.malId == a.malId }) { hits += found; malId = a.malId; wanted += a.title; break }
                     }
                 }
                 titles = hits.distinctBy { it.id }
                 // Never treat a MAL id as an Animeify or TMDB id, or auto-play a fuzzy title match.
                 val keys = wanted.map(::animeKey).filter { it.length >= 3 }.toSet()
-                val exact = titles.firstOrNull { anime.malId != null && it.malId == anime.malId }
+                val exact = titles.filter { malId != null && it.malId == malId }.minByOrNull { it.season }
                     ?: titles.filter { candidate ->
                         (listOf(candidate.title) + candidate.alternativeTitles).any { animeKey(it) in keys }
                     }.let { same -> same.singleOrNull() ?: same.filter { it.type != "MOVIE" }.minByOrNull { it.season }?.takeIf { same.isNotEmpty() } }
