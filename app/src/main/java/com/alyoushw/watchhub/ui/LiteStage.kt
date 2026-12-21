@@ -204,7 +204,7 @@ internal fun rememberLibrary(kind: XtreamKind, accounts: List<XtreamAccount>): L
 }
 
 /** A row of the home or of a tab: its title and its titles. */
-internal class LiteRowData(val id: String, val title: String, val picks: List<LitePick>)
+internal class LiteRowData(val id: String, val title: String, val picks: List<LitePick>, val listKey: String = id)
 
 /** «لأنك شاهدت», «اخترنا لك», «الأعلى تقييماً», «أُضيف حديثاً» for one kind, from the library and the history. */
 internal fun liteRows(kind: XtreamKind, all: List<LitePick>, history: List<WatchEntry>, label: String): List<LiteRowData> {
@@ -460,17 +460,18 @@ internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (St
     val series = rememberLibrary(XtreamKind.SERIES, accounts)
     val history by container.history.entries.collectAsStateWithLifecycle()
     val rows = loadState<List<LiteRowData>?>(null, movies, series, kids, history) {
-        withContext(Dispatchers.Default) {
+        if (movies == null && series == null) null else withContext(Dispatchers.Default) {
             val m = movies.orEmpty().forKids(kids)
             val s = series.orEmpty().forKids(kids)
-            val a = liteRows(XtreamKind.MOVIE, m, history, "أفلام")
-            val b = liteRows(XtreamKind.SERIES, s, history, "مسلسلات")
+            val a = liteRows(XtreamKind.MOVIE, m, history, "أفلام").map { LiteRowData(it.id, it.title, it.picks, "m:" + it.id) }
+            val b = liteRows(XtreamKind.SERIES, s, history, "مسلسلات").map { LiteRowData(it.id, it.title, it.picks, "s:" + it.id) }
             // Mixed: the new films, the new series, then the personal rows, then the best rated.
             (a.filter { it.id == "new" } + b.filter { it.id == "new" } + a.filter { it.id == "because" } + b.filter { it.id == "because" } +
                 a.filter { it.id == "picked" } + b.filter { it.id == "picked" } + a.filter { it.id == "top" } + b.filter { it.id == "top" })
-                .map { LiteRowData(it.id + it.title, it.title, it.picks) }
+
         }
     }
+    val cats = rememberCategories(XtreamKind.MOVIE, accounts)
     var open by remember { mutableStateOf<LitePick?>(null) }
     var focused by remember { mutableStateOf<LitePick?>(null) }
     val heroPool = remember(rows) { rows.orEmpty().take(2).flatMap { it.picks.take(6) }.filter { !it.item.image.isNullOrBlank() } }
@@ -495,8 +496,14 @@ internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (St
                 )
             }
             val r = rows
-            if (r == null && accounts.isNotEmpty()) item(key = "wait") { Column(Modifier.padding(16.dp)) { PosterRowSkeleton(); Spacer(Modifier.height(16.dp)); PosterRowSkeleton() } }
-            r?.forEach { row -> item(key = row.id) { LiteRow(row, onFocus = if (tv) { p -> focused = p } else null) { open = it } } }
+            if (r == null && accounts.isNotEmpty() && cats == null) item(key = "wait") { Column(Modifier.padding(16.dp)) { PosterRowSkeleton(); Spacer(Modifier.height(16.dp)); PosterRowSkeleton() } }
+            r?.forEach { row -> item(key = "row:" + row.listKey) { LiteRow(row, onFocus = if (tv) { p -> focused = p } else null) { open = it } } }
+            // While the full lists come down the first time, the account's own sections show at once (like any IPTV app).
+            if (r.isNullOrEmpty() && cats != null) {
+                items(cats.take(12), key = { "cat:" + it.acc.id + ":" + it.id }) { c ->
+                    LiteCategoryRow(XtreamKind.MOVIE, c, accounts.size > 1, null, kids, if (tv) { p -> focused = p } else null, onOpen = { open = it }, onAll = null)
+                }
+            }
         }
     }
     if (tv) Column(Modifier.fillMaxSize()) {
@@ -570,11 +577,14 @@ internal fun LiteCatalog(kind: XtreamKind, onOpenSeries: (LitePick) -> Unit) {
     val rows = loadState<List<LiteRowData>>(emptyList(), all, history) {
         withContext(Dispatchers.Default) { liteRows(kind, all.orEmpty(), history, label).filter { it.id != "new" } }
     }
+    val cats = rememberCategories(kind, accounts)
+    var openCat by remember { mutableStateOf<Pair<String, List<LitePick>>?>(null) }
+    androidx.activity.compose.BackHandler(openCat != null) { openCat = null }
     var openFilter by remember { mutableStateOf<LiteFilterDef?>(null) }
     var searching by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf<LitePick?>(null) }
     val grid = rememberLazyGridState()
-    LaunchedEffect(snapshot, query) { if (grid.firstVisibleItemIndex > 0) grid.scrollToItem(0) }
+    LaunchedEffect(snapshot, query, openCat) { if (grid.firstVisibleItemIndex > 0) grid.scrollToItem(0) }
 
     Column(Modifier.fillMaxSize()) {
         // The pills stay here above the list: choosing never makes the page jump.
@@ -596,35 +606,28 @@ internal fun LiteCatalog(kind: XtreamKind, onOpenSeries: (LitePick) -> Unit) {
             }
         }
         val res = results
+        val cell = if (tv) 128.dp else 104.dp
+        val oc = openCat
         when {
             accounts.isEmpty() -> MessageBox("أضف حساب IPTV من الإعدادات")
-            res == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            oc != null -> LiteGrid(grid, cell, oc.second.forKids(kids), "${oc.first} (${oc.second.size})", back = { openCat = null }) { open = it }
+            active && res == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("نجهّز ال$label…", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("أول مرة بس تاخذ وقت (تنزل قوائم حساباتك)، بعدها تفتح على طول", fontSize = 12.sp,
+                    Text("نجهّز الفلاتر…", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("الفلاتر تحتاج القائمة كاملة، أول مرة بس، بعدها تفتح على طول", fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
                 }
             }
-            else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(if (tv) 128.dp else 104.dp), state = grid, modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                if (!active) rows.forEach { row ->
-                    item(key = "row:" + row.id, span = { GridItemSpan(maxLineSpan) }) {
-                        LiteRow(row, null) { open = it }
-                    }
+            active && res != null -> LiteGrid(grid, cell, res, "${res.size} نتيجة", back = null) { open = it }
+            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
+                items(rows, key = { "row:" + it.listKey }) { row -> LiteRow(row, null) { open = it } }
+                if (cats == null) item(key = "wait") { Column(Modifier.padding(16.dp)) { PosterRowSkeleton(); Spacer(Modifier.height(16.dp)); PosterRowSkeleton() } }
+                else if (cats.isEmpty() && all != null && all.isEmpty()) item(key = "none") {
+                    Text("ما وصلنا شي من السيرفر، تأكد من النت وارجع للصفحة", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp))
                 }
-                item(key = "count", span = { GridItemSpan(maxLineSpan) }) {
-                    Text(if (active) "${res.size} نتيجة" else "كل ال$label (${res.size})", fontSize = 17.sp, fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.padding(top = 14.dp))
-                }
-                if (res.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                    Text("ما فيه شي بهالفلاتر، جرّب تخفف الاختيارات", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                items(res.size, key = { res[it].key }) { i ->
-                    val p = res[i]
-                    LitePoster(p, if (tv) 128.dp else 104.dp) { open = p }
+                else items(cats, key = { "cat:" + it.acc.id + ":" + it.id }) { c ->
+                    LiteCategoryRow(kind, c, accounts.size > 1, all, kids, null, onOpen = { open = it }, onAll = { name, list -> openCat = name to list })
                 }
             }
         }
@@ -731,5 +734,99 @@ private fun LiteSearchPanel(start: String, onDone: (String) -> Unit, onClose: ()
     }
     LaunchedEffect(Unit) {
         repeat(6) { androidx.compose.runtime.withFrameNanos { }; if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect }
+    }
+}
+
+/** A section of an account, as the account lists it (shown before the full lists are down). */
+internal class LiteCat(val acc: XtreamAccount, val accIndex: Int, val id: String, val name: String)
+
+/** The sections of every account: one small call each, so the tabs show something at once. */
+@Composable
+internal fun rememberCategories(kind: XtreamKind, accounts: List<XtreamAccount>): List<LiteCat>? {
+    val api = appContainer().xtream
+    return loadState<List<LiteCat>?>(null, kind, accounts) {
+        kotlinx.coroutines.coroutineScope {
+            accounts.mapIndexed { i, a ->
+                async {
+                    try { api.categories(kind, a).map { LiteCat(a, i, it.id, it.name) } }
+                    catch (c: CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                }
+            }.map { it.await() }.flatten()
+        }
+    }
+}
+
+private val sectionMemo = object : LinkedHashMap<String, List<LitePick>>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<LitePick>>?) = size > 60
+}
+
+/** One section's titles: from the full list when it is already down, else straight from the account (a small call). */
+private suspend fun sectionPicks(api: XtreamApi, kind: XtreamKind, c: LiteCat, library: List<LitePick>?): List<LitePick> {
+    if (library != null) return withContext(Dispatchers.Default) {
+        library.filter { p -> (p.acc.id == c.acc.id && p.item.categoryId == c.id) || p.alts.any { (i, a) -> a.id == c.acc.id && i.categoryId == c.id } }
+    }
+    val k = "${c.acc.id}|$kind|${c.id}"
+    synchronized(sectionMemo) { sectionMemo[k] }?.let { return it }
+    val items = try { api.items(kind, c.id, c.acc) } catch (e: CancellationException) { throw e } catch (_: Exception) { return emptyList() }
+    val out = withContext(Dispatchers.Default) {
+        items.map { i ->
+            val f = LiteFacets.of(c.name, i.name, i.year)
+            LitePick(i, c.acc, c.accIndex, c.name, f, LiteFacets.cleanName(i.name), i.rating?.toDoubleOrNull()?.takeIf { it in 0.0..10.0 } ?: 0.0, i.id.toLongOrNull() ?: 0L)
+        }.sortedByDescending { it.order }
+    }
+    if (out.isNotEmpty()) synchronized(sectionMemo) { sectionMemo[k] = out }
+    return out
+}
+
+/** A section as a row: loads only when it scrolls into view; «الكل» opens every title of it. */
+@Composable
+internal fun LiteCategoryRow(
+    kind: XtreamKind, c: LiteCat, showAccount: Boolean, library: List<LitePick>?, kids: Boolean,
+    onFocus: ((LitePick) -> Unit)?, onOpen: (LitePick) -> Unit, onAll: ((String, List<LitePick>) -> Unit)?,
+) {
+    val api = appContainer().xtream
+    val tv = isTv()
+    val picks = loadState<List<LitePick>?>(null, c.acc.id, c.id, library != null, kids) { sectionPicks(api, kind, c, library).forKids(kids) }
+    val title = LiteFacets.cleanName(c.name) + if (showAccount) " · ${c.acc.label}" else ""
+    if (picks != null && picks.isEmpty()) return
+    Column(Modifier.padding(top = 14.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (onAll != null && picks != null && picks.size > 6) {
+                val shape = RoundedCornerShape(16.dp)
+                Text("الكل (${picks.size})", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Gold,
+                    modifier = Modifier.focusFrame(shape).clip(shape).clickable { onAll(title, picks) }.padding(horizontal = 12.dp, vertical = 6.dp))
+            }
+        }
+        if (picks == null) Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) { PosterRowSkeleton() }
+        else LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(picks.take(30), key = { it.key }) { p -> LitePoster(p, if (tv) 124.dp else 108.dp, onFocus) { onOpen(p) } }
+        }
+    }
+}
+
+/** Every title of a list in a grid (a section's «الكل», or what the filters found). */
+@Composable
+private fun LiteGrid(
+    grid: androidx.compose.foundation.lazy.grid.LazyGridState, cell: Dp, list: List<LitePick>, header: String,
+    back: (() -> Unit)?, onOpen: (LitePick) -> Unit,
+) {
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(cell), state = grid, modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+                Text(header, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (back != null) StageButton("رجوع", Icons.Filled.Close, primary = false, onClick = back)
+            }
+        }
+        if (list.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+            Text("ما فيه شي هني، جرّب تخفف الاختيارات", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        items(list.size, key = { list[it].key }) { i -> val p = list[i]; LitePoster(p, cell) { onOpen(p) } }
     }
 }
