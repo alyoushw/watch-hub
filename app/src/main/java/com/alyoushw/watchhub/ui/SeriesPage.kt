@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.*
@@ -141,17 +142,17 @@ internal fun SeriesHero(
             // «كمّل» from the last episode I played (any source); after a finished one, the next episode.
             val req = if (film) null else last?.let { nextReq(it, map) }
             val label = when {
-                film && filmResume != null -> "▶  كمّل · ${formatClock(filmResume.positionMs)}"
-                film -> "▶  مشاهدة"
-                req == null -> "▶  مشاهدة"
-                last?.finished == true -> "▶  الحلقة التالية · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
-                else -> "▶  كمّل · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
+                film && filmResume != null -> "كمّل · ${formatClock(filmResume.positionMs)}"
+                film -> "مشاهدة"
+                req == null -> "مشاهدة"
+                last?.finished == true -> "الحلقة التالية · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
+                else -> "كمّل · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
             }
             Button(
                 onClick = { if (film && filmResume != null && onPlayFilm != null) onPlayFilm(filmResume) else if (req != null) onResume(req) else onEpisodes() },
                 modifier = Modifier.weight(1f).heightIn(min = if (d.tv) 56.dp else 52.dp).focusFrame(),
                 colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
-            ) { Text(label, fontWeight = FontWeight.Bold, fontSize = d.body, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            ) { PlayLabel(label, d.body) }
             OutlinedIconButton(
                 onClick = onToggleSaved, modifier = Modifier.size(if (d.tv) 56.dp else 52.dp).focusFrame(CircleShape),
             ) {
@@ -178,6 +179,14 @@ internal fun SeriesHero(
         Spacer(Modifier.height(12.dp))
         RatingChips(info, d)
     }
+}
+
+/** A gold button's words with the play icon before them (a drawn icon, never a text symbol). */
+@Composable
+private fun PlayLabel(text: String, size: androidx.compose.ui.unit.TextUnit) {
+    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
+    Spacer(Modifier.width(8.dp))
+    Text(text, fontWeight = FontWeight.Bold, fontSize = size, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** «1:23:05» / «23:05»: where a film was left. */
@@ -720,7 +729,7 @@ private fun EpisodeSheet(
                         onClick = { onDismiss(); playEntry(context, container, part) },
                         modifier = Modifier.first(true).fillMaxWidth().heightIn(min = 52.dp).focusFrame(),
                         colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
-                    ) { Text("▶  كمّل من ${epClock(part.positionMs)}", fontWeight = FontWeight.Bold, fontSize = d.body) }
+                    ) { PlayLabel("كمّل من ${epClock(part.positionMs)}", d.body) }
                 }
                 // The source I watched this show from: one press for the next episode.
                 if (part == null && pref != null) {
@@ -730,7 +739,7 @@ private fun EpisodeSheet(
                         colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF1C1206)),
                     ) {
                         if (busy == pref.first) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF1C1206))
-                        else Text("▶  شاهد من ${pref.second}", fontWeight = FontWeight.Bold, fontSize = d.body)
+                        else PlayLabel("شاهد من ${pref.second}", d.body)
                     }
                 }
                 if (subs.isNotEmpty()) {
@@ -753,10 +762,14 @@ private fun SourceLine(label: String, busy: Boolean, canDownload: Boolean, d: Se
         OutlinedButton(onClick = onPlay, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 50.dp).focusFrame(RoundedCornerShape(14.dp)),
             shape = RoundedCornerShape(14.dp)) {
             if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            else Text("▶  $label", fontSize = d.body, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Start, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Gold, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(label, fontSize = d.body, textAlign = TextAlign.Start, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         if (canDownload) OutlinedButton(onClick = onDownload, enabled = !busy, modifier = Modifier.size(50.dp).focusFrame(RoundedCornerShape(14.dp)),
-            shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(0.dp)) { Text("⬇", fontSize = 18.sp, color = Gold) }
+            shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(0.dp)) { Icon(WhIcons.Download, contentDescription = "تحميل", tint = Gold, modifier = Modifier.size(20.dp)) }
     }
 }
 

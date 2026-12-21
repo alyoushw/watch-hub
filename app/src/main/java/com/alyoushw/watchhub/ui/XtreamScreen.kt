@@ -982,7 +982,7 @@ fun XtreamWatchButton(
                                 .clickable { pickedKey = key }.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text((if (on) "✓  " else "") + choice.item.name, fontWeight = FontWeight.Bold, color = if (on) Gold else MaterialTheme.colorScheme.onSurface)
+                            Text(choice.item.name, fontWeight = FontWeight.Bold, color = if (on) Gold else MaterialTheme.colorScheme.onSurface)
                             val meta = listOfNotNull(choice.category, choice.item.year).joinToString(" · ")
                             if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
