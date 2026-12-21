@@ -91,12 +91,29 @@ class AnimeSourcesViewModel(private val container: AppContainer, private val ani
                     hits += container.animeify.search(name, anime.movie)
                     if (anime.malId != null && hits.any { it.malId == anime.malId }) break
                 }
+                // Animeify often names it otherwise (the Japanese name, «Ao Ashi» for «Aoashi»…): the title's other names on
+                // TMDB are tried too, one by one, until something is found. Only when the first names found nothing.
+                val wanted = mutableListOf(anime.searchTitle, anime.title)
+                if (hits.isEmpty() && (anime.detailType == MediaType.TV || anime.detailType == MediaType.MOVIE)) {
+                    val alts = try { container.api.alternativeTitles(anime.detailType, anime.detailId) }
+                        catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                    wanted += alts
+                    val tried = listOf(anime.searchTitle, anime.title).map(::animeKey).toMutableSet()
+                    for (name in alts.filter { n -> n.any { it in 'a'..'z' || it in 'A'..'Z' } }) {
+                        if (!tried.add(animeKey(name)) || tried.size > 8) continue
+                        val found = try { container.animeify.search(name, anime.movie) }
+                            catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                        hits += found
+                        if (found.isNotEmpty()) break
+                    }
+                }
                 titles = hits.distinctBy { it.id }
                 // Never treat a MAL id as an Animeify or TMDB id, or auto-play a fuzzy title match.
+                val keys = wanted.map(::animeKey).filter { it.length >= 3 }.toSet()
                 val exact = titles.firstOrNull { anime.malId != null && it.malId == anime.malId }
                     ?: titles.filter { candidate ->
-                        candidate.title.equals(anime.searchTitle, ignoreCase = true) || candidate.title.equals(anime.title, ignoreCase = true)
-                    }.singleOrNull()
+                        (listOf(candidate.title) + candidate.alternativeTitles).any { animeKey(it) in keys }
+                    }.let { same -> same.singleOrNull() ?: same.filter { it.type != "MOVIE" }.minByOrNull { it.season }?.takeIf { same.isNotEmpty() } }
                 if (exact != null) loadTitle(exact)
             } catch (e: AnimeifyException) { error = e.message }
             finally { if (isActive) loading = false }
@@ -173,6 +190,9 @@ class AnimeSourcesViewModel(private val container: AppContainer, private val ani
     fun queue(server: String): List<QueueItem> = episodes.map { QueueItem(emptyList(), entry(it, server)) } +
         nextSeason?.let { (next, eps) -> eps.map { QueueItem(emptyList(), entry(it, server, next)) } }.orEmpty()
 }
+
+/** A name reduced to its letters and digits, lower case: «Ao Ashi» and «Aoashi» are the same. */
+private fun animeKey(name: String): String = name.lowercase().filter { it.isLetterOrDigit() }
 
 private val AnimeNavigationJson = Json { ignoreUnknownKeys = true }
 
