@@ -236,10 +236,12 @@ internal fun specialQuality(name: String): String? {
 
 /** Only Smarters' «THMANYAH | NM» folder: its «Thamanya 4K 1…4» are real 4K although they carry a number. */
 private fun isSmartersThmanyah4k(acc: XtreamAccount, category: String, name: String): Boolean {
-    val a = acc.name.lowercase()
-    return ("smarter" in a || "سمارتر" in a) && FlThmanyahNm.containsMatchIn(category) && "4k" in qualityTags(name)
+    val a = (acc.name + " " + acc.label).lowercase()
+    if (!("smarter" in a || "سمارتر" in a)) return false
+    // Any separator between the two words («THMANYAH | NM», «THMANYAH ┃ NM», «THMANYAH-NM»).
+    val words = category.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+    return words.any { it.startsWith("thmany") || it.startsWith("thamany") } && "nm" in words && "4k" in qualityTags(name)
 }
-private val FlThmanyahNm = Regex("(?i)thmanyah?\\s*\\|\\s*nm\\b")
 
 private val FlNba = Regex("(?i)(?<![a-z])nba(?![a-z])")
 private val FlRealRes = Regex("(?<!\\d)(3840|2160)(?!\\d)")
@@ -297,7 +299,7 @@ private val folderJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = t
 @kotlinx.serialization.Serializable
 private class FolderDisk(val key: String, val at: Long, val sections: List<Section>)
 
-private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v7|$it" }
+private fun accountsKey(accounts: List<XtreamAccount>) = accounts.filter { it.isComplete }.joinToString { it.id }.let { if (it.isBlank()) it else "v8|$it" }
 
 /** The lookup map is derived from the tree, so only the tree itself is stored on disk. */
 private fun rebuildAll(sections: List<Section>): Map<String, ChannelNode> {
