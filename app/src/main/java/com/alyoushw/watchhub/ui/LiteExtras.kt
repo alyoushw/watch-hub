@@ -209,7 +209,6 @@ private fun AnimeifyTitle.lookup(episode: String? = null) = AnimeLookup(
     title, title, type == "MOVIE", poster, MediaType.ANIME, malId ?: 0, malId, sourceTitle = this, initialEpisode = episode,
 )
 
-private class AnimeRow(val id: String, val title: String, val items: List<Pair<AnimeifyTitle, String?>>)
 
 /** The anime tab: only Animeify — the latest episodes, this season, the most watched; each row is one small call, loaded when seen. */
 @Composable
