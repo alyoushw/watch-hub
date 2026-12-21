@@ -234,6 +234,13 @@ internal fun specialQuality(name: String): String? {
     return null
 }
 
+/** Only Smarters' «THMANYAH | NM» folder: its «Thamanya 4K 1…4» are real 4K although they carry a number. */
+private fun isSmartersThmanyah4k(acc: XtreamAccount, category: String, name: String): Boolean {
+    val a = acc.name.lowercase()
+    return ("smarter" in a || "سمارتر" in a) && FlThmanyahNm.containsMatchIn(category) && "4k" in qualityTags(name)
+}
+private val FlThmanyahNm = Regex("(?i)thmanyah?\\s*\\|\\s*nm\\b")
+
 private val FlNba = Regex("(?i)(?<![a-z])nba(?![a-z])")
 private val FlRealRes = Regex("(?<!\\d)(3840|2160)(?!\\d)")
 
@@ -550,7 +557,7 @@ private fun buildFolderTree(loaded: List<Triple<XtreamAccount, Map<String, Strin
                 // Sports: HDR feeds and the real 4K («4K» with no number, 3840/2160p, event only) are two qualities listed inside
                 // every numbered channel of that name (they carry no number of their own).
                 val special = if (section == "رياضة") (specialQuality(name)?.takeUnless { it == "4k-real" && bLabel == "ألوان" } // ألوان has no real 4K
-                    ?: if (bLabel == "الثمانية" && qualityTags(name).any { it == "4k" || it == "uhd" }) "4k-real" else null) else null // every Thamanya 4K is real 4K
+                    ?: if (isSmartersThmanyah4k(acc, catName, name)) "4k-real" else null) else null
                 val num = if (special != null) null else numberOf(name)
                 val qLabel = when (special) { "hdr" -> "HDR"; "4k-real" -> REAL_4K; else -> qualityLabel(name) }
                 val chTitle = if (special != null) "$bLabel HDR" else if (num != null) "$bLabel $num" else cleanTitle(name)
