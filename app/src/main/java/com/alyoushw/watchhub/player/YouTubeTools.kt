@@ -618,6 +618,8 @@ internal val SeekScript = """
           '.ytp-fullscreen-grid', '.ytp-fullscreen-quick-actions', '.ytp-speedmaster-overlay', '.ytp-overlay-bottom-right', '.ytp-overlay-top-right'];
         var sel = [];
         ['.ytp-fullscreen ', ':fullscreen ', ':-webkit-full-screen '].forEach(function(f){ parts.forEach(function(x){ sel.push(f + x); }); });
+        // YouTube's own buttons are never drawn, in any look: a press on the video brings the app's own (one layer only).
+        sel = sel.concat(['.ytp-chrome-bottom', '.ytp-chrome-top', '.ytp-gradient-bottom', '.ytp-gradient-top', '#player-control-overlay']);
         st.textContent = '.ytp-contextmenu{display:none!important}' + sel.join(',') + '{display:none!important}';
         (document.head || document.documentElement).appendChild(st);
       })();
@@ -697,12 +699,31 @@ internal val SeekScript = """
           try { p.dispatchEvent(new MouseEvent('mouseout', {bubbles: true, view: window, relatedTarget: document.body})); } catch (z) {}
         }, 3000);
       }
+      // Not full screen (the regular page, the small player while browsing): a press on the video takes it to full screen,
+      // where the app's own buttons show at once.
+      function playerAt(t){
+        if (!t || !t.closest || adHit(t) || ytButton(t)) return null;
+        var p = t.closest('#movie_player, .html5-video-player, #player-container-id, ytm-player');
+        return p && p.querySelector('video') ? p : null;
+      }
+      function goFull(p){
+        try {
+          var r = p.requestFullscreen ? p.requestFullscreen() : (p.webkitRequestFullscreen && p.webkitRequestFullscreen());
+          if (r && r.catch) r.catch(function(){});
+        } catch (x) {}
+        setTimeout(function(){
+          if (!fs() || !window.WHTap) return;
+          var v = fsVideo();
+          sendMeta();
+          WHTap.tap(!!(v && v.paused));
+        }, 600);
+      }
       window.addEventListener('click', function(e){
-        if (fs() || !desk() || e.button !== 0) return;
-        var p = onVideo(e.target);
+        if (fs() || e.button !== 0) return;
+        var p = playerAt(e.target);
         if (!p) return;
         e.preventDefault(); e.stopImmediatePropagation();
-        wake(p, e.clientX, e.clientY);
+        goFull(p);
       }, true);
       // A mouse resting on the player after a press keeps YouTube's buttons up: they still go 3 s after the last move.
       window.addEventListener('mousemove', function(e){
@@ -777,12 +798,11 @@ internal val SeekScript = """
           WHTap.tap(!!v.paused);
           return;
         }
-        // The regular (computer) look, not full screen: a tap on a playing video shows YouTube's buttons, as on a phone,
-        // instead of pausing it (pausing is the button's). A tap on the buttons themselves, or on a paused video, is YouTube's.
-        if (location.hostname === 'www.youtube.com' && !v.paused && e.target && e.target.closest &&
-            !e.target.closest('.ytp-chrome-bottom, .ytp-chrome-top, .ytp-popup, .ytp-ce-element, .ytp-ad-module, button, a')) {
+        // Not full screen, any look: a tap on the video takes it to full screen with the app's own buttons (YouTube's are
+        // never drawn). A tap on an ad or a button is YouTube's.
+        if (!fs() && playerAt(e.target)) {
           e.preventDefault(); e.stopImmediatePropagation();
-          wake(boxOf(v), t.clientX, t.clientY);
+          goFull(boxOf(v));
         }
       }, {capture: true, passive: false});
       // Full screen: a press held a little (a slow swipe) is not YouTube's «hold for 2x»: the speed it had stays.

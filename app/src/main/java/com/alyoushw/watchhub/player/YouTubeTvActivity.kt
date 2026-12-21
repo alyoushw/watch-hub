@@ -166,6 +166,12 @@ class YouTubeTvActivity : ComponentActivity() {
                 // YouTube moves between videos without loading a page: each new video can go to the screen.
                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                     view.evaluateJavascript(LightScript, null)
+                    // A new page or video: nothing of the last video's layer stays on it, and a page still thinking it is in
+                    // full screen (back was pressed there) leaves it, so the new video goes to full screen as it should.
+                    controlsAt.longValue = 0L
+                    videoTitle.value = "" to ""
+                    if (fullscreenView == null) view.evaluateJavascript(
+                        "(function(){var d=document;if((d.fullscreenElement||d.webkitFullscreenElement)){try{(d.exitFullscreen||d.webkitExitFullscreen).call(d)}catch(x){}}})()", null)
                     // A new video: its name is read (twice: the page names it a moment late), so it shows for a few seconds.
                     view.postDelayed({ runCatching { view.evaluateJavascript("window.__whMeta && window.__whMeta()", null) } }, 2_500)
                     view.postDelayed({ runCatching { view.evaluateJavascript("window.__whMeta && window.__whMeta()", null) } }, 6_000)
