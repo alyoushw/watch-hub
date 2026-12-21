@@ -451,8 +451,8 @@ fun PlayerScreen(
     // TV: leave room for the 300 ms fade within 2.5 s, including idle settings menus.
     val autoHideReady = tv || playing
     // An open panel (sound, subtitles, quality…) stays until Back or a choice closes it: only the bare controls hide.
-    LaunchedEffect(controls, touchedAt, autoHideReady, menu, tv) {
-        if (controls && autoHideReady && menu == null) {
+    LaunchedEffect(controls, touchedAt, autoHideReady, menu, tv, folders) {
+        if (controls && autoHideReady && menu == null && !folders) {
             delay(if (tv) 2_200L else 4_000L)
             controls = false
         }
@@ -485,8 +485,9 @@ fun PlayerScreen(
     val playFocus = remember { FocusRequester() }
     val seekFocus = remember { FocusRequester() }
     val unlockFocus = remember { FocusRequester() }
-    LaunchedEffect(controls, menu, tv, live, locked) {
-        if (!tv || menu != null) return@LaunchedEffect
+    LaunchedEffect(controls, menu, tv, live, locked, folders) {
+        // The qualities panel («الجودات والسيرفرات») keeps the remote like any open menu.
+        if (!tv || menu != null || folders) return@LaunchedEffect
         // Wait for the animated controls to attach; menus keep their own focus.
         withFrameNanos { }
         runCatching {
@@ -539,10 +540,12 @@ fun PlayerScreen(
                 .fillMaxSize()
                 .background(Color.Black)
                 .focusRequester(rootFocus)
-                .focusProperties { if (tv) canFocus = !controls && menu == null }
+                .focusProperties { if (tv) canFocus = !controls && menu == null && !folders }
                 .focusable()
                 .onPreviewKeyEvent { e ->
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    // The qualities panel is open: the remote moves in it (not the channel, not the controls).
+                    if (folders) return@onPreviewKeyEvent false
                     // The slow-connection card and the loading-ahead box take the remote while shown.
                     if ((session.slowNet != null || session.preloading != null) && !controls && menu == null) return@onPreviewKeyEvent false
                     poke()
