@@ -157,7 +157,7 @@ internal object LiteLibrary {
                     val same = LiteFacets.sameKey(it.name) + "|" + f.year
                     val prev = seen[same]
                     if (prev != null) { prev.alts += it to acc; continue }
-                    val r = it.rating?.toDoubleOrNull()?.takeIf { v -> v in 0.0..10.0 } ?: 0.0
+                    val r = LiteFacets.realRating(it.rating?.toDoubleOrNull())
                     val p = LitePick(it, acc, ai, cat, f, LiteFacets.cleanName(it.name), r, it.id.toLongOrNull() ?: 0L)
                     seen[same] = p
                     list += p
@@ -423,7 +423,7 @@ internal fun StageSheet(p: LitePick, onDismiss: () -> Unit, onOpenSeries: (LiteP
                             series?.episodes?.takeIf { it.isNotEmpty() }?.let { e -> "${e.map { it.season }.distinct().size} مواسم · ${e.size} حلقة" },
                         )
                         // The rating of the title's own page on the account when it has one (often truer than the list's).
-                        StageMeta(p, extra, info?.rating?.takeIf { it > 0 && it < 10 } ?: series?.rating?.takeIf { it > 0 && it < 10 } ?: p.rating)
+                        StageMeta(p, extra, LiteFacets.realRating(info?.rating).takeIf { it > 0 } ?: LiteFacets.realRating(series?.rating).takeIf { it > 0 } ?: p.rating)
                         val genre = info?.genre ?: series?.genre
                         if (!genre.isNullOrBlank()) Text(genre, fontSize = 13.sp, color = Gold, maxLines = 1)
                         Text(
@@ -809,7 +809,7 @@ private suspend fun sectionPicks(api: XtreamApi, kind: XtreamKind, c: LiteCat, l
     val out = withContext(Dispatchers.Default) {
         items.map { i ->
             val f = LiteFacets.of(c.name, i.name, i.year)
-            LitePick(i, c.acc, c.accIndex, c.name, f, LiteFacets.cleanName(i.name), i.rating?.toDoubleOrNull()?.takeIf { it in 0.0..10.0 } ?: 0.0, i.id.toLongOrNull() ?: 0L)
+            LitePick(i, c.acc, c.accIndex, c.name, f, LiteFacets.cleanName(i.name), LiteFacets.realRating(i.rating?.toDoubleOrNull()), i.id.toLongOrNull() ?: 0L)
         }.sortedByDescending { it.order }
     }
     if (out.isNotEmpty()) synchronized(sectionMemo) { sectionMemo[k] = out }
@@ -905,7 +905,7 @@ internal object LiteHomeRows {
                 val (ai, acc) = byId[sp.acc] ?: return@mapNotNull null
                 val f = LiteFacets.of(sp.cat, sp.item.name, sp.item.year)
                 LitePick(sp.item, acc, ai, sp.cat, f, LiteFacets.cleanName(sp.item.name),
-                    sp.item.rating?.toDoubleOrNull()?.takeIf { it in 0.0..10.0 } ?: 0.0, sp.item.id.toLongOrNull() ?: 0L)
+                    LiteFacets.realRating(sp.item.rating?.toDoubleOrNull()), sp.item.id.toLongOrNull() ?: 0L)
             }
             titles[r.id]?.takeIf { picks.isNotEmpty() }?.let { LiteRowData(r.id, it, picks) }
         }
@@ -931,7 +931,7 @@ internal object LiteHomeRows {
                 for (k in listOf(XtreamKind.MOVIE, XtreamKind.SERIES)) {
                     val items = try { api.all(k, a) } catch (c: CancellationException) { throw c } catch (_: Exception) { continue }
                     val cats = try { api.categoryNames(k, a) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyMap() }
-                    fun rate(i: XtreamItem) = i.rating?.toDoubleOrNull()?.takeIf { it > 0.0 && it < 9.5 } ?: 0.0
+                    fun rate(i: XtreamItem) = LiteFacets.realRating(i.rating?.toDoubleOrNull())
                     fun yearOf(i: XtreamItem) = LiteFacets.of("", i.name, i.year).year
                     // A few hundred per account is all the rows need: the best rated, this year's best, the newest.
                     val pick = LinkedHashSet<XtreamItem>()
@@ -945,7 +945,10 @@ internal object LiteHomeRows {
                 }
             }
             if (cands.isEmpty()) null
-            else LiteFacets.homeRows(cands, thisYear).map { (id, idx) -> SavedRow(id, idx.map { src[it] }) }
+            else LiteFacets.homeRows(cands, thisYear).map { (id, idx) ->
+                // The row shows the title's lowest rating across accounts, worked out in homeRows.
+                SavedRow(id, idx.map { i -> src[i].let { sp -> SavedPick(sp.acc, sp.cat, sp.item.copy(rating = cands[i].rating.takeIf { it > 0 }?.let { String.format(java.util.Locale.US, "%.1f", it) })) } })
+            }
         } ?: return
         rows.value = toRows(saved, accounts)
         withContext(Dispatchers.IO) {

@@ -78,7 +78,11 @@ internal object LiteFacets {
     private val yearAnyRe = Regex("(?<![0-9])(19[3-9]\\d|20[0-3]\\d)(?![0-9])")
     private val keyTagRe = Regex("^\\s*[a-z0-9]{2,4}\\s*[|:\\-]\\s*")
     private val keyYearRe = Regex("\\((19|20)\\d{2}\\)|\\[[^\\]]*\\]|\\([a-z]{2,3}\\)")
-    private val multiTagRe = Regex("^\\s*[A-Za-z]{2,3}(?:-[A-Za-z]{1,4})+\\s*[|:]\\s*")
+    private val multiTagRe = Regex("^\\s*(?:[A-Z0-9]{2,3}(?:-[A-Z0-9]{1,4})+|(?i:imdb(?:\\s+to[pb])?))\\s*[|:]\\s*")
+    private val partRe = Regex("\\bpart\\b")
+
+    /** A rating worth showing: on these servers 9 and above is mostly a placeholder, not a real rating. */
+    fun realRating(r: Double?): Double = if (r != null && r > 0.0 && r < 9.0) r else 0.0
     private val keyQualRe = Regex("\\b(4k|uhd|fhd|hd|sd|1080p?|720p?|hevc|multi[- ]?sub|مترجم|مدبلج)\\b")
     private val cleanTagRe = Regex("^\\s*[A-Za-z0-9]{2,4}\\s*[|:]\\s*")
     private val cleanTag2Re = Regex("^\\s*[A-Z]{2,3}\\s+-\\s+")
@@ -142,9 +146,9 @@ internal object LiteFacets {
 
     /** «Spider-Man: No Way Home (2021) 4K» and «AR| Spider Man No Way Home» → the same key, to show a title once across accounts. */
     fun sameKey(name: String): String {
-        val s = name.lowercase()
-            .replace(multiTagRe, "")
+        val s = name.replace(multiTagRe, "").lowercase()
             .replace(keyTagRe, "")
+            .replace(partRe, " ")
             .replace(keyYearRe, " ")
             .replace(keyQualRe, " ")
         return words(s.replace('-', ' ')).joinToString(" ")
@@ -156,18 +160,32 @@ internal object LiteFacets {
             .replace(cleanYearRe, " ").trim().ifEmpty { name }
 
     /** A title offered to the home rows (already narrowed to a few hundred per account). */
-    class Cand(val acc: Int, val movie: Boolean, val name: String, val year: Int, val rating: Double, val order: Long)
+    class Cand(val acc: Int, val movie: Boolean, val name: String, val year: Int, var rating: Double, val order: Long)
 
     /**
      * The home's rows, as positions in [c]: «الرائج» (this year or last, well rated), the best films, the best series, and the
      * newest added of every account in turn. One title once in the whole home (the same film on two accounts counts once).
-     * Ratings of 9.5 and above are left out: on these servers they are mostly a placeholder 10, not a real rating.
+     * Ratings of 9 and above are left out: on these servers they are mostly a placeholder 10, not a real rating.
      */
     fun homeRows(c: List<Cand>, thisYear: Int, n: Int = 24): Map<String, List<Int>> {
+        // The same title on several accounts (or in another language «Avatar Aang: Le …» / «Avatar Aang: The …») counts once,
+        // with the lowest of its ratings (one server's inflated number does not lift it).
         val firstOf = HashMap<String, Int>()
-        val keep = c.indices.filter { i -> firstOf.putIfAbsent(sameKey(c[i].name) + "|" + c[i].year + "|" + c[i].movie, i) == null }
+        val keep = ArrayList<Int>()
+        for (i in c.indices) {
+            c[i].rating = realRating(c[i].rating)
+            val key = sameKey(c[i].name)
+            val tail = "|" + c[i].year + "|" + c[i].movie
+            val head = cleanName(c[i].name).substringBefore(':', "").lowercase().trim()
+            val keys = listOfNotNull(key + tail, head.takeIf { it.split(' ').size >= 2 && c[i].year > 0 }?.let { "h:" + it + tail })
+            val first = keys.firstNotNullOfOrNull { firstOf[it] }
+            if (first == null) { keys.forEach { firstOf[it] = i }; keep += i; continue }
+            keys.forEach { firstOf.putIfAbsent(it, first) }
+            val a = c[first].rating; val b = c[i].rating
+            c[first].rating = if (a == 0.0) b else if (b == 0.0) a else minOf(a, b)
+        }
         val used = HashSet<Int>()
-        fun real(i: Int) = c[i].rating > 0.0 && c[i].rating < 9.5
+        fun real(i: Int) = c[i].rating > 0.0
         fun take(list: List<Int>): List<Int> = list.filter { it !in used }.take(n).also { used += it }
         val trending = take(keep.filter { real(it) && c[it].rating >= 6.5 && c[it].year >= thisYear - 1 }
             .sortedWith(compareByDescending<Int> { c[it].rating }.thenByDescending { c[it].year }))
