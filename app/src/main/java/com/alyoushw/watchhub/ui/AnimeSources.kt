@@ -122,8 +122,25 @@ class AnimeSourcesViewModel(private val container: AppContainer, private val ani
                     val mal = try { container.jikan.search(anime.searchTitle.ifBlank { anime.title }, anime.movie).take(3) }
                         catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
                     for (a in mal) {
+                        val names = listOfNotNull(a.title, a.titleEnglish).map(::animeKey).toSet()
                         val found = tryName(a.title)
-                        if (found.any { it.malId == a.malId }) { hits += found; malId = a.malId; wanted += a.title; break }
+                        // The same title by its MyAnimeList number, or (when Animeify keeps no number) by the same name.
+                        if (found.any { it.malId == a.malId || (listOf(it.title) + it.alternativeTitles).any { n -> animeKey(n) in names } }) {
+                            hits += found; malId = a.malId; wanted += a.title; break
+                        }
+                    }
+                }
+                // Last, with no other source: a one-word romaji name split where Japanese words end (after a vowel),
+                // «Aoashi» → «Ao ashi», as Animeify writes it. A few tries at most.
+                if (hits.isEmpty()) {
+                    val one = (listOf(anime.searchTitle, anime.title) + anime.altNames)
+                        .firstOrNull { n -> n.length in 5..14 && n.all { it in 'a'..'z' || it in 'A'..'Z' } }
+                    if (one != null) {
+                        val cuts = (2..one.length - 3).filter { one[it - 1].lowercaseChar() in "aeiou" && one[it].lowercaseChar() !in "aeiou" || one[it - 1].lowercaseChar() == 'o' }
+                        for (i in cuts.take(4)) {
+                            val found = tryName(one.substring(0, i) + " " + one.substring(i))
+                            if (found.any { t -> (listOf(t.title) + t.alternativeTitles).any { animeKey(it) == animeKey(one) } }) { hits += found; break }
+                        }
                     }
                 }
                 titles = hits.distinctBy { it.id }
