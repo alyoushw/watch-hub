@@ -77,7 +77,8 @@ internal object LiteFacets {
     private val yearParenRe = Regex("\\((19|20)\\d{2}\\)")
     private val yearAnyRe = Regex("(?<![0-9])(19[3-9]\\d|20[0-3]\\d)(?![0-9])")
     private val keyTagRe = Regex("^\\s*[a-z0-9]{2,4}\\s*[|:\\-]\\s*")
-    private val keyYearRe = Regex("\\((19|20)\\d{2}\\)|\\[[^\\]]*\\]")
+    private val keyYearRe = Regex("\\((19|20)\\d{2}\\)|\\[[^\\]]*\\]|\\([a-z]{2,3}\\)")
+    private val multiTagRe = Regex("^\\s*[A-Za-z]{2,3}(?:-[A-Za-z]{1,4})+\\s*[|:]\\s*")
     private val keyQualRe = Regex("\\b(4k|uhd|fhd|hd|sd|1080p?|720p?|hevc|multi[- ]?sub|مترجم|مدبلج)\\b")
     private val cleanTagRe = Regex("^\\s*[A-Za-z0-9]{2,4}\\s*[|:]\\s*")
     private val cleanTag2Re = Regex("^\\s*[A-Z]{2,3}\\s+-\\s+")
@@ -142,6 +143,7 @@ internal object LiteFacets {
     /** «Spider-Man: No Way Home (2021) 4K» and «AR| Spider Man No Way Home» → the same key, to show a title once across accounts. */
     fun sameKey(name: String): String {
         val s = name.lowercase()
+            .replace(multiTagRe, "")
             .replace(keyTagRe, "")
             .replace(keyYearRe, " ")
             .replace(keyQualRe, " ")
@@ -150,7 +152,7 @@ internal object LiteFacets {
 
     /** Clean name for showing: without the «AR| » tag and the year in brackets. */
     fun cleanName(name: String): String =
-        name.replace(cleanTagRe, "").replace(cleanTag2Re, "")
+        name.replace(multiTagRe, "").replace(cleanTagRe, "").replace(cleanTag2Re, "")
             .replace(cleanYearRe, " ").trim().ifEmpty { name }
 
     /** A title offered to the home rows (already narrowed to a few hundred per account). */

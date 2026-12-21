@@ -1218,7 +1218,7 @@ fun ContinueWatchingRow(
             title = { Text(e.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    if (!(com.alyoushw.watchhub.BuildConfig.IS_LITE && e.kind == WatchEntry.MOVIE && e.sourceRef == null && e.fourURef == null)) OutlinedButton(
                         modifier = Modifier.fillMaxWidth().focusFrame(),
                         onClick = {
                             menuFor = null
@@ -1233,7 +1233,7 @@ fun ContinueWatchingRow(
                             }
                         },
                     ) { Text(openLabel) }
-                    if ((e.kind == WatchEntry.EPISODE || e.kind == WatchEntry.ANIME) && e.sourceRef == null) {
+                    if ((e.kind == WatchEntry.EPISODE || e.kind == WatchEntry.ANIME) && e.sourceRef == null && !com.alyoushw.watchhub.BuildConfig.IS_LITE) {
                         OutlinedButton(
                             modifier = Modifier.fillMaxWidth().focusFrame(),
                             onClick = {
