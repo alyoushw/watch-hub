@@ -177,6 +177,8 @@ internal object LiteState {
     val filters = mutableStateMapOf<String, Set<Int>>()
     val query = mutableStateMapOf<String, String>()
     var kids by mutableStateOf(false)
+    /** Where the search looks: one account (its id), or every account (null). */
+    var searchAcc by mutableStateOf<String?>(null)
 }
 
 /** A value worked out in the background whenever [keys] change (the last one stays shown meanwhile). */
@@ -535,7 +537,9 @@ internal fun LiteCatalog(kind: XtreamKind, onOpenSeries: (LitePick) -> Unit) {
     val accounts = liteAccounts()
     val kids = LiteState.kids
     // The full list is fetched only for a search (asked by the viewer); browsing uses the account's own sections.
-    val library = if (LiteState.query[kind.name].isNullOrBlank()) null else rememberLibrary(kind, accounts)
+    val searchAcc = LiteState.searchAcc
+    val searchIn = remember(accounts, searchAcc) { accounts.filter { searchAcc == null || it.id == searchAcc }.ifEmpty { accounts } }
+    val library = if (LiteState.query[kind.name].isNullOrBlank()) null else rememberLibrary(kind, searchIn)
     val all = remember(library, kids) { library?.forKids(kids) }
     val history by container.history.entries.collectAsStateWithLifecycle()
     val label = if (kind == XtreamKind.MOVIE) "أفلام" else "مسلسلات"
@@ -628,7 +632,7 @@ internal fun LiteCatalog(kind: XtreamKind, onOpenSeries: (LitePick) -> Unit) {
         LiteFilterPanel(d.label, d.options, LiteState.filters["$tag:${d.key}"].orEmpty(), d.single,
             onChange = { LiteState.filters["$tag:${d.key}"] = it }, onClose = { openFilter = null })
     }
-    if (searching) LiteSearchPanel(query, onDone = { LiteState.query[tag] = it.trim(); searching = false }, onClose = { searching = false })
+    if (searching) LiteSearchPanel(query, accounts, onDone = { LiteState.query[tag] = it.trim(); searching = false }, onClose = { searching = false })
     open?.let { p -> StageSheet(p, onDismiss = { open = null }, onOpenSeries = { open = null; onOpenSeries(it) }) }
 }
 
@@ -701,7 +705,7 @@ private fun LiteFilterPanel(title: String, options: List<String>, chosen: Set<In
 }
 
 @Composable
-private fun LiteSearchPanel(start: String, onDone: (String) -> Unit, onClose: () -> Unit) {
+private fun LiteSearchPanel(start: String, accounts: List<XtreamAccount>, onDone: (String) -> Unit, onClose: () -> Unit) {
     var text by remember { mutableStateOf(start) }
     val first = remember { FocusRequester() }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -717,6 +721,13 @@ private fun LiteSearchPanel(start: String, onDone: (String) -> Unit, onClose: ()
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { onDone(text) }),
                     modifier = Modifier.fillMaxWidth().focusRequester(first),
                 )
+                if (accounts.size > 1) {
+                    Text("وين تدوّر؟", fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item(key = "all") { WhChip("كل الحسابات", LiteState.searchAcc == null) { LiteState.searchAcc = null } }
+                        items(accounts, key = { it.id }) { a -> WhChip(a.label, LiteState.searchAcc == a.id) { LiteState.searchAcc = a.id } }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StageButton("ابحث", Icons.Filled.Search, primary = true) { onDone(text) }
                     if (text.isNotEmpty()) StageButton("مسح", Icons.Filled.Close, primary = false) { text = ""; onDone("") }
@@ -820,5 +831,17 @@ private fun LiteGrid(
             Text("ما فيه شي هني، جرّب تخفف الاختيارات", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         items(list.size, key = { list[it].key }) { i -> val p = list[i]; LitePoster(p, cell) { onOpen(p) } }
+    }
+}
+
+/**
+ * Xtream servers have no search of their own, so a search reads the account's full list. Like the other IPTV apps,
+ * the lists come down once, quietly, a little after the app opens (one at a time, nothing waits for them) and are kept
+ * on the device and refreshed every few hours — so a search finds titles at once.
+ */
+internal suspend fun warmSearchLists(api: XtreamApi, accounts: List<XtreamAccount>) {
+    delay(8_000)
+    for (a in accounts) for (k in listOf(XtreamKind.MOVIE, XtreamKind.SERIES)) {
+        try { api.all(k, a) } catch (c: CancellationException) { throw c } catch (_: Exception) { }
     }
 }

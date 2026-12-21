@@ -69,6 +69,7 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
     LaunchedEffect(savedXtream) {
         warmFolderCache(container.xtream, savedXtream.filter { it.isComplete }, this, container.liveFolderCache)
     }
+    LaunchedEffect(savedXtream) { warmSearchLists(container.xtream, savedXtream.filter { it.isComplete }) }
     val backStack by nav.currentBackStackEntryAsState()
     val current = backStack?.destination?.route
     val tv = isTv()
