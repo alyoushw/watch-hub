@@ -145,7 +145,7 @@ private fun sectionOf(text: String): String {
         has("quran", "قران", "قرآن", "sunnah", "islam", "اسلام", "اقرا", "المجد", "مكه", "المدينه", "دينيه") -> "دينية"
         has("documentary", "وثائق", "nat geo", "discovery", "history", "animal planet") -> "وثائقي"
         has("music", "موسيق", "اغاني", "clip", "كليب", "mtv", "mazzika", "مزيكا") -> "موسيقى"
-        has("sport", "سبورت", "رياض", "bein", "بين", "ssc", "alkass", "الكاس", "kass", "dazn", "koora", "كوره", "كوورة", "football", "nba", "ufc", "wwe", "thmany", "ثماني", "arryadia", "الرياضي", "abu dhabi", "dubai sport", "ad sport") -> "رياضة"
+        has("sport", "سبورت", "رياض", "bein", "بين", "ssc", "alkass", "الكاس", "kass", "dazn", "koora", "كوره", "كوورة", "football", "nba", "ufc", "wwe", "thmany", "thamany", "ثماني", "arryadia", "الرياضي", "abu dhabi", "dubai sport", "ad sport") -> "رياضة"
         else -> "أخرى"
     }
 }
@@ -549,7 +549,8 @@ private fun buildFolderTree(loaded: List<Triple<XtreamAccount, Map<String, Strin
                 val bLabel = brandOf(catName, name)
                 // Sports: HDR feeds and the real 4K («4K» with no number, 3840/2160p, event only) are two qualities listed inside
                 // every numbered channel of that name (they carry no number of their own).
-                val special = if (section == "رياضة") specialQuality(name)?.takeUnless { it == "4k-real" && bLabel == "ألوان" } else null // ألوان has no real 4K
+                val special = if (section == "رياضة") (specialQuality(name)?.takeUnless { it == "4k-real" && bLabel == "ألوان" } // ألوان has no real 4K
+                    ?: if (bLabel == "الثمانية" && qualityTags(name).any { it == "4k" || it == "uhd" }) "4k-real" else null) else null // every Thamanya 4K is real 4K
                 val num = if (special != null) null else numberOf(name)
                 val qLabel = when (special) { "hdr" -> "HDR"; "4k-real" -> REAL_4K; else -> qualityLabel(name) }
                 val chTitle = if (special != null) "$bLabel HDR" else if (num != null) "$bLabel $num" else cleanTitle(name)
