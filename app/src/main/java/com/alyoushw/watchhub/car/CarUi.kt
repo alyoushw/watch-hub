@@ -570,6 +570,7 @@ class CarUiState(
         if (stack.lastOrNull() != CarPlayerPage) stack.add(CarPlayerPage)
         openAt(at.coerceIn(0, items.lastIndex), force = true)
         fillQueue()
+        watchMarks()
         // The phone's network changed (another tower, Wi-Fi gone): the video reconnects from the same spot.
         netJob?.cancel()
         netJob = scope.launch {
@@ -597,6 +598,78 @@ class CarUiState(
     }
 
     private var fillJob: Job? = null
+
+    // --- «تخطي المقدمة», as on the phone's player: where each series' intro is, learned from the skips (shared with the phone) ---
+    /** The button's words while it is offered, else null. */
+    val skipLabel = mutableStateOf<String?>(null)
+    private var marksJob: Job? = null
+    private class IntroLearn(val series: String, val start: Long, var end: Long, val at: Long, val show: String?)
+    private var introPending: IntroLearn? = null
+    private val marks get() = container.marks
+    private fun seriesKey(e: WatchEntry) = "${e.accountId}:${e.seriesId}"
+    private fun showKey(e: WatchEntry) = e.tmdbId?.let { "tmdb:$it" }
+    private fun introOf(e: WatchEntry) = marks.intro(seriesKey(e)) ?: showKey(e)?.let(marks::intro)
+
+    /** Twice a second: offers or hides the button, and keeps what a skip taught. */
+    private fun watchMarks() {
+        marksJob?.cancel()
+        marksJob = scope.launch {
+            var lastPos = -1L
+            while (true) {
+                delay(500)
+                val p = player
+                val e = current()?.entry
+                if (p == null || e == null || !e.isEpisode || e.seriesId == null || stack.lastOrNull() != CarPlayerPage) {
+                    skipLabel.value = null; lastPos = -1L; continue
+                }
+                val pos = p.currentPosition
+                val dur = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: continue
+                val key = seriesKey(e)
+                val seeked = lastPos >= 0 && kotlin.math.abs(pos - lastPos) > 3_000
+                val prev = lastPos
+                lastPos = pos
+                val learned = introOf(e)
+                // Skipped by hand in the opening minutes away from the learned intro: this show's intro moves.
+                if (seeked && introPending == null && learned != null && skipLabel.value == null && prev in 0..420_000 &&
+                    pos - prev in 20_000..180_000 && prev !in (learned.first - 3_000)..learned.last) {
+                    marks.setIntroVaries(key, true)
+                    marks.setIntro(key, prev, pos)
+                }
+                val varies = learned != null && marks.introVaries(key)
+                skipLabel.value = when {
+                    introPending != null -> null
+                    learned != null && pos in (learned.first - 3_000)..(learned.last - 5_000) -> "تخطي المقدمة"
+                    learned != null && varies && pos in 5_000..360_000 && pos !in learned.first..learned.last && dur > 600_000 -> "تخطي المقدمة"
+                    learned == null && pos in 5_000..240_000 && dur > 600_000 -> "تخطي المقدمة +٨٥ث"
+                    else -> null
+                }
+                // After a skip, a seek within 30 s corrects where the intro ends; then it is kept.
+                introPending?.let { ip ->
+                    if (seeked && pos > ip.start && pos - ip.start < 600_000) ip.end = pos
+                    if (System.currentTimeMillis() - ip.at > 30_000) {
+                        marks.setIntro(ip.series, ip.start, ip.end)
+                        ip.show?.let { marks.setIntro(it, ip.start, ip.end) }
+                        introPending = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun skipIntro() {
+        val p = player ?: return
+        val e = current()?.entry ?: return
+        val key = seriesKey(e)
+        val learned = introOf(e)
+        val from = p.currentPosition
+        val inPattern = learned != null && from in (learned.first - 3_000)..learned.last
+        if (inPattern) marks.setIntroVaries(key, false)
+        val to = if (learned != null && inPattern) learned.last else from + (learned?.let { it.last - it.first }?.coerceIn(20_000, 180_000) ?: 85_000)
+        p.seekTo(to)
+        position.longValue = to
+        skipLabel.value = null
+        introPending = IntroLearn(key, if (learned != null && inPattern) learned.first else from, to, System.currentTimeMillis(), showKey(e))
+    }
 
     /**
      * One episode was given (from the phone's interface): its season's other episodes join the queue, as on the phone's
@@ -661,6 +734,7 @@ class CarUiState(
         index.intValue = i; urlIndex = 0; message.value = null; position.longValue = 0; duration.longValue = 0
         if (force) animeFor = null
         retries = 0; earlyEnds = 0; reResolved = false; retryJob?.cancel()
+        introPending = null; skipLabel.value = null
         fit.value = VideoFit.decode(fitKey()?.let { k -> runCatching { fitPrefs.getString(k, null) }.getOrNull() })
         start(resume = true)
     }
@@ -756,6 +830,7 @@ class CarUiState(
         ticker?.cancel()
         retryJob?.cancel()
         netJob?.cancel()
+        marksJob?.cancel(); skipLabel.value = null
         animeJob?.cancel()
         sourceJob?.cancel()
         sourceUri?.let { runCatching { container.playbackEngines.release(it) } }
@@ -856,6 +931,7 @@ class CarUiState(
         ticker?.cancel()
         retryJob?.cancel()
         netJob?.cancel()
+        marksJob?.cancel()
         player?.release()
         player = null
     }
@@ -1879,6 +1955,22 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
         seekLabel?.let {
             Text(it, color = gold, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center).padding(bottom = 140.dp)
                 .clip(RoundedCornerShape(24.dp)).background(Color(0xB8000000)).padding(horizontal = 20.dp, vertical = 10.dp))
+        }
+        // «تخطي المقدمة»: on the left end above the timeline, shown with or without the other buttons.
+        val skip = s.skipLabel.value
+        if (skip != null && !s.locked.value && s.panel.value == null && !s.fitPanel.value) {
+            Row(
+                Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 96.dp)
+                    .clip(RoundedCornerShape(26.dp)).background(Color(0xE6000000)).border(1.5.dp, gold, RoundedCornerShape(26.dp))
+                    .carHit { touched = System.currentTimeMillis(); s.skipIntro() }
+                    .clickable { touched = System.currentTimeMillis(); s.skipIntro() }
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(skip, color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(8.dp))
+                Icon(PlayerIcons.Next, null, tint = gold, modifier = Modifier.size(22.dp).mirrored())
+            }
         }
         s.panel.value?.let { type -> TrackPanel(s, type, gold) }
         if (s.fitPanel.value) FitPanel(s.fit.value, gold, onChange = s::setFit) { s.fitPanel.value = false }
