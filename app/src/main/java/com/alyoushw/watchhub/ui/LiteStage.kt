@@ -90,9 +90,9 @@ import com.alyoushw.watchhub.player.PlayerActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 
 /*
  * «المسرح» — the IPTV app's own look. Everything comes from the accounts: their films and series in one library (a title
@@ -106,31 +106,53 @@ internal class LitePick(
     val f: LiteFacets.Facets, val name: String, val rating: Double, val order: Long,
 ) {
     /** The same title on the other accounts (played if this one fails). */
-    val alts = ArrayList<Pair<XtreamItem, XtreamAccount>>(0)
+    val alts = java.util.concurrent.CopyOnWriteArrayList<Pair<XtreamItem, XtreamAccount>>()
     val key: String get() = "${acc.id}:${item.id}"
 }
 
 internal object LiteLibrary {
-    private val cache = object : LinkedHashMap<String, List<LitePick>>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<LitePick>>?) = size > 2
-    }
-    private val lock = Mutex()
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
+    private val flows = HashMap<String, kotlinx.coroutines.flow.MutableStateFlow<List<LitePick>?>>()
 
-    /** Every film (or series) of [accounts], one entry per title, newest added first. */
-    suspend fun load(api: XtreamApi, kind: XtreamKind, accounts: List<XtreamAccount>): List<LitePick> {
+    /**
+     * Every film (or series) of [accounts], one entry per title, newest added first. Loaded once and shared by the home and
+     * the tabs (switching tabs never starts it again); the accounts download together, and the list shows as soon as the
+     * first one is ready, then grows as the others arrive.
+     */
+    fun flow(api: XtreamApi, kind: XtreamKind, accounts: List<XtreamAccount>): kotlinx.coroutines.flow.StateFlow<List<LitePick>?> {
         val key = kind.name + "|" + accounts.joinToString(",") { it.id + "@" + it.host + "/" + it.username }
-        lock.withLock { cache[key] }?.let { return it }
-        val out = withContext(Dispatchers.Default) {
+        synchronized(flows) {
+            flows[key]?.let { return it }
+            flows.keys.filter { it.startsWith(kind.name + "|") }.forEach { flows.remove(it) }
+            val f = kotlinx.coroutines.flow.MutableStateFlow<List<LitePick>?>(null)
+            flows[key] = f
+            scope.launch {
+                val out = try { build(api, kind, accounts) { f.value = it } } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                f.value = out
+                // Nothing came (no internet?): the next visit tries again.
+                if (out.isEmpty()) synchronized(flows) { if (flows[key] === f) flows.remove(key) }
+            }
+            return f
+        }
+    }
+
+    private suspend fun build(api: XtreamApi, kind: XtreamKind, accounts: List<XtreamAccount>, partial: (List<LitePick>) -> Unit): List<LitePick> =
+        kotlinx.coroutines.coroutineScope {
+            val loads = accounts.map { acc ->
+                async {
+                    val items = try { api.all(kind, acc) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                    val cats = try { api.categoryNames(kind, acc) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyMap() }
+                    items to cats
+                }
+            }
             val seen = HashMap<String, LitePick>()
             val list = ArrayList<LitePick>()
-            accounts.forEachIndexed { ai, acc ->
-                val items = try { api.all(kind, acc) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyList() }
-                val cats = try { api.categoryNames(kind, acc) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyMap() }
-                val catFacets = HashMap<String, LiteFacets.Facets>()
+            loads.forEachIndexed { ai, load ->
+                val acc = accounts[ai]
+                val (items, cats) = load.await()
                 for (it in items) {
                     val cat = it.categoryId?.let { c -> cats[c] }.orEmpty()
                     val f = LiteFacets.of(cat, it.name, it.year)
-                    catFacets.getOrPut(cat) { f }
                     val same = LiteFacets.sameKey(it.name) + "|" + f.year
                     val prev = seen[same]
                     if (prev != null) { prev.alts += it to acc; continue }
@@ -139,13 +161,11 @@ internal object LiteLibrary {
                     seen[same] = p
                     list += p
                 }
+                if (ai < accounts.lastIndex && list.isNotEmpty()) partial(list.sortedByDescending { it.order })
             }
             list.sortByDescending { it.order }
             list
         }
-        if (out.isNotEmpty()) lock.withLock { cache[key] = out }
-        return out
-    }
 }
 
 /** Kids genres: what «وضع الأطفال» keeps. */
@@ -177,9 +197,10 @@ internal fun liteAccounts(): List<XtreamAccount> {
 @Composable
 internal fun rememberLibrary(kind: XtreamKind, accounts: List<XtreamAccount>): List<LitePick>? {
     val container = appContainer()
-    return loadState<List<LitePick>?>(null, kind, accounts) {
-        if (accounts.isEmpty()) emptyList() else LiteLibrary.load(container.xtream, kind, accounts)
-    }
+    if (accounts.isEmpty()) return emptyList()
+    val flow = remember(kind, accounts) { LiteLibrary.flow(container.xtream, kind, accounts) }
+    val list by flow.collectAsStateWithLifecycle()
+    return list
 }
 
 /** A row of the home or of a tab: its title and its titles. */
@@ -578,7 +599,11 @@ internal fun LiteCatalog(kind: XtreamKind, onOpenSeries: (LitePick) -> Unit) {
         when {
             accounts.isEmpty() -> MessageBox("أضف حساب IPTV من الإعدادات")
             res == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("نجهّز ال$label…", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("نجهّز ال$label…", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("أول مرة بس تاخذ وقت (تنزل قوائم حساباتك)، بعدها تفتح على طول", fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                }
             }
             else -> LazyVerticalGrid(
                 columns = GridCells.Adaptive(if (tv) 128.dp else 104.dp), state = grid, modifier = Modifier.fillMaxSize(),
