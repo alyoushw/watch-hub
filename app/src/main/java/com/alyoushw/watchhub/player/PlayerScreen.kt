@@ -899,7 +899,12 @@ fun PlayerScreen(
                             poke()
                         },
                         onMenu = {
-                            menu = it
+                            // The sources button: straight to the qualities and servers, unless «نفس القناة في حساباتك» is on in
+                            // Settings (its search through every account is heavy on a TV and held the remote up).
+                            if (it == Menu.SOURCES && onPlayList != null &&
+                                !context.getSharedPreferences("player", android.content.Context.MODE_PRIVATE).getBoolean("sameChannel", false)) {
+                                folders = true
+                            } else menu = it
                             poke()
                         },
                         onResize = {

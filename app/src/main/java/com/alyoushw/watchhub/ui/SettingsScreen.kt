@@ -1590,6 +1590,15 @@ private fun LiveLookSection() {
         // Optional: the last 30 minutes of a channel kept on the device, for «رجوع للخلف» on any channel.
         val ctx = androidx.compose.ui.platform.LocalContext.current
         val prefs = remember { ctx.getSharedPreferences("player", android.content.Context.MODE_PRIVATE) }
+        var same by remember { mutableStateOf(prefs.getBoolean("sameChannel", false)) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("«نفس القناة في حساباتك» في المشغّل", fontWeight = FontWeight.Medium)
+                Text("يدوّر على القناة في كل حساباتك قبل الجودات (أثقل على التلفزيون). مطفأ: الزر يفتح الجودات والسيرفرات على طول.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            androidx.compose.material3.Switch(checked = same, onCheckedChange = { same = it; prefs.edit().putBoolean("sameChannel", it).apply() }, modifier = Modifier.focusFrame())
+        }
         var buffer by remember { mutableStateOf(prefs.getBoolean("liveBuffer", false)) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("احفظ آخر 30 دقيقة من البث", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
