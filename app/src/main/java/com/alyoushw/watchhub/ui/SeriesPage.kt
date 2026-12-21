@@ -143,7 +143,7 @@ internal fun SeriesHero(
             val label = when {
                 film && filmResume != null -> "▶  كمّل · ${formatClock(filmResume.positionMs)}"
                 film -> "▶  مشاهدة"
-                req == null -> "▶  الحلقات"
+                req == null -> "▶  مشاهدة"
                 last?.finished == true -> "▶  الحلقة التالية · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
                 else -> "▶  كمّل · الموسم ${req.season} الحلقة ${req.ep.episodeNumber}"
             }

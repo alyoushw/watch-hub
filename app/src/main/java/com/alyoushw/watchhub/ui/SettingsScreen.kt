@@ -149,6 +149,8 @@ fun SettingsScreen(onOpenXtream: () -> Unit = {}, onOpenHistory: () -> Unit = {}
                     HorizontalDivider()
                     LiveLookSection()
                     HorizontalDivider()
+                    ExtraSourcesSection()
+                    HorizontalDivider()
                     HiddenChannelsSection()
                     HorizontalDivider()
                     NightDownloadsSection()
@@ -295,6 +297,21 @@ private fun SettingsRow(icon: String, title: String, subtitle: String, vector: a
             if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
         Text("‹", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 20.sp)
+    }
+}
+
+/** The title page's extra buttons (Netflix, Prime…, «مصادر إضافية»): hidden unless turned on. */
+@Composable
+private fun ExtraSourcesSection() {
+    val settings = appContainer().settings
+    val on by settings.extraSources.collectAsStateWithLifecycle()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("أزرار المصادر الإضافية في صفحة العمل", fontWeight = FontWeight.Bold)
+            Text("نتفليكس، برايم، ومصادر إضافية. مطفأة: زر «مشاهدة» يشغّل من حساباتك على طول.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(checked = on, onCheckedChange = settings::setExtraSources, modifier = Modifier.focusFrame())
     }
 }
 

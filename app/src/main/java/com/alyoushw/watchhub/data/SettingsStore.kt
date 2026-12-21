@@ -16,6 +16,14 @@ class SettingsStore(context: Context) {
         e.apply()
     }
 
+    /** The title page's extra buttons (Netflix / Prime…, «مصادر إضافية»): off unless turned on in Settings ▸ IPTV. */
+    private val _extraSources = MutableStateFlow(prefs.getBoolean("extra_sources", false))
+    val extraSources: StateFlow<Boolean> = _extraSources.asStateFlow()
+    fun setExtraSources(value: Boolean) {
+        prefs.edit().putBoolean("extra_sources", value).apply()
+        _extraSources.value = value
+    }
+
     private val _watchNext = MutableStateFlow(prefs.getBoolean("watch_next", false))
     val watchNext: StateFlow<Boolean> = _watchNext.asStateFlow()
     fun setWatchNext(value: Boolean) {

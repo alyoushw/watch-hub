@@ -98,6 +98,7 @@ import com.alyoushw.watchhub.data.WatchEntry
 import com.alyoushw.watchhub.player.PlayerActivity
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 
 /** Channels, films and series of the user's Xtream Codes account, one category at a time. */
 class XtreamViewModel(private val api: XtreamApi, start: XtreamKind = XtreamKind.LIVE) : ViewModel() {
@@ -821,12 +822,19 @@ fun XtreamWatchButton(
     titles: List<String>,
     year: String?,
     onOpenSeries: (String) -> Unit,
+    /** Raised by the page's top «مشاهدة»: one copy plays (a series opens), several are offered, none calls [onNotFound]. */
+    watchNow: Int = 0,
+    onWatchDone: () -> Unit = {},
+    onNotFound: () -> Unit = {},
 ) {
     val container = appContainer()
     val context = LocalContext.current
     val accounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     val usable = accounts.filter { it.isComplete }
-    if (usable.isEmpty()) return
+    if (usable.isEmpty()) {
+        LaunchedEffect(watchNow) { if (watchNow > 0) { onWatchDone(); onNotFound() } }
+        return
+    }
 
     val memoKey0 = "${if (isSeries) "s" else "m"}:$tmdbId:${usable.joinToString(",") { it.id }}"
     val now0 = FoundNow.map[memoKey0]?.takeIf { System.currentTimeMillis() - it.first < FOUND_FRESH_MS }?.second
@@ -916,6 +924,18 @@ fun XtreamWatchButton(
         } else {
             PlayerActivity.start(context, container.xtream.playUrls(found, acc), WatchEntry.movie(found, acc, tmdbId))
         }
+    }
+
+    // The top «مشاهدة»: waits for the accounts' answer if it is still coming, then plays or offers the copies.
+    LaunchedEffect(watchNow) {
+        if (watchNow <= 0) return@LaunchedEffect
+        if (searching) androidx.compose.runtime.snapshotFlow { searching }.first { !it }
+        when (matches.size) {
+            0 -> onNotFound()
+            1 -> play(matches.first())
+            else -> chooseVersion = true
+        }
+        onWatchDone()
     }
 
     if (chooseVersion) {

@@ -58,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -580,6 +581,9 @@ private fun DetailContent(
             autoPlay = true, compact = true) { tukFor = null }
     }
 
+    val extraSources by container.settings.extraSources.collectAsStateWithLifecycle()
+    // «مشاهدة» at the top: asks the accounts' button below to play (one copy) or to offer the copies (several).
+    var watchNow by remember(info.id) { mutableIntStateOf(0) }
     sheetFor?.let { r -> SeriesEpisodeSheet(info, isAnime, showNames, lastEp, seasonMap, r, { q -> tukFor = q }) { sheetFor = null } }
     LazyColumn(
         modifier = Modifier.tvScrollAssist(listState),
@@ -592,8 +596,9 @@ private fun DetailContent(
                 SeriesHero(info, saved != null, lastEp, seasonMap,
                     onToggleSaved = { if (saved == null) onAdd() else scope.launch { container.store.removeWatch(saved.key) } },
                     onResume = { sheetFor = it },
-                    // A film: the main button goes to «وين تشاهده».
-                    onEpisodes = { scope.launch { listState.animateScrollToItem(if (series) (if (isAnime) 4 else 5) else 2) } },
+                    // No place to resume: the main button plays from my accounts at once (or offers the copies).
+                    // (The list shows «وين تشاهده» first: its button only works while it is on screen.)
+                    onEpisodes = { watchNow++; scope.launch { listState.animateScrollToItem(2) } },
                     filmResume = filmResume, onPlayFilm = { playEntry(context, container, it) })
             }
             item(key = "story") { SeriesColumn(dims) { Story(info, pad = 0.dp) } }
@@ -605,11 +610,17 @@ private fun DetailContent(
                         isSeries = series, tmdbId = info.id,
                         titles = info.matchTitles,
                         year = info.year, onOpenSeries = onOpenXtreamSeries,
+                        watchNow = watchNow, onWatchDone = { watchNow = 0 },
+                        // Not in my accounts: the page goes to its episodes (a series) or stays on «وين تشاهده» (a film).
+                        onNotFound = {
+                            val episodesAt = 3 + (if (!isAnime && extraSources) 1 else 0) + (if (isAnime || extraSources) 1 else 0)
+                            scope.launch { listState.animateScrollToItem(if (series) episodesAt else 2) }
+                        },
                     )
                 }
             }
-            if (!isAnime) item(key = "services") { WatchButtons(info, links, subscribedKeys, onWatch) }
-            item(key = "extras") {
+            if (!isAnime && extraSources) item(key = "services") { WatchButtons(info, links, subscribedKeys, onWatch) }
+            if (isAnime || extraSources) item(key = "extras") {
                 SeriesColumn(dims) {
                     Text("مصادر إضافية", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
                     if (isAnime) {
@@ -619,7 +630,7 @@ private fun DetailContent(
                             backdrop = info.backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }, altNames = info.matchTitles), onOpenAnime, Modifier.fillMaxWidth())
                         Spacer(Modifier.height(8.dp))
                     }
-                    ExtraSourcesButton(info, isAnime, onOpenSources, filled = false)
+                    if (extraSources) ExtraSourcesButton(info, isAnime, onOpenSources, filled = false)
                 }
             }
             if (series) item(key = "episodes") { SeriesEpisodes(info, isAnime, showNames, lastEp, seasonMap) { sheetFor = it } }
