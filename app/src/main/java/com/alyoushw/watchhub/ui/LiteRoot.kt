@@ -70,7 +70,7 @@ fun LiteRoot(nav: NavHostController = rememberNavController()) {
         warmFolderCache(container.xtream, savedXtream.filter { it.isComplete }, this, container.liveFolderCache)
     }
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    remember { loadAccountChoice(appContext) }
+    remember { loadAccountChoice(appContext); true }
     val complete = remember(savedXtream) { savedXtream.filter { it.isComplete } }
     var prepared by remember(complete) { androidx.compose.runtime.mutableStateOf(litePrepared(appContext, complete)) }
     LaunchedEffect(savedXtream) { warmSearchLists(appContext, container.xtream, savedXtream.filter { it.isComplete }) }
