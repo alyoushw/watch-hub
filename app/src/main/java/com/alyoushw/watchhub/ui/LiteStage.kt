@@ -456,8 +456,9 @@ internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (St
     val accounts = liteAccounts()
     val tv = isTv()
     val kids = LiteState.kids
-    val movies = rememberLibrary(XtreamKind.MOVIE, accounts)
-    val series = rememberLibrary(XtreamKind.SERIES, accounts)
+    // Nothing big is downloaded for the home: the account's own sections, each loading when it comes into view.
+    val movies: List<LitePick>? = null
+    val series: List<LitePick>? = null
     val history by container.history.entries.collectAsStateWithLifecycle()
     val rows = loadState<List<LiteRowData>?>(null, movies, series, kids, history) {
         if (movies == null && series == null) null else withContext(Dispatchers.Default) {
@@ -472,9 +473,13 @@ internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (St
         }
     }
     val cats = rememberCategories(XtreamKind.MOVIE, accounts)
+    val seriesCats = rememberCategories(XtreamKind.SERIES, accounts)
+    val heroSource = loadState<List<LitePick>?>(null, cats, kids) {
+        cats?.firstOrNull()?.let { sectionPicks(container.xtream, XtreamKind.MOVIE, it, null).forKids(kids) }
+    }
     var open by remember { mutableStateOf<LitePick?>(null) }
     var focused by remember { mutableStateOf<LitePick?>(null) }
-    val heroPool = remember(rows) { rows.orEmpty().take(2).flatMap { it.picks.take(6) }.filter { !it.item.image.isNullOrBlank() } }
+    val heroPool = remember(heroSource) { heroSource.orEmpty().filter { !it.item.image.isNullOrBlank() }.take(8) }
     var heroIndex by remember { mutableIntStateOf(0) }
     if (!tv && heroPool.size > 1) LaunchedEffect(heroPool) { while (true) { delay(7000); heroIndex = (heroIndex + 1) % heroPool.size } }
     val hero = (if (tv) focused else null) ?: heroPool.getOrNull(heroIndex % heroPool.size.coerceAtLeast(1))
@@ -500,8 +505,11 @@ internal fun LiteStageHome(onOpenSeries: (LitePick) -> Unit, onOpenSeriesId: (St
             r?.forEach { row -> item(key = "row:" + row.listKey) { LiteRow(row, onFocus = if (tv) { p -> focused = p } else null) { open = it } } }
             // While the full lists come down the first time, the account's own sections show at once (like any IPTV app).
             if (r.isNullOrEmpty() && cats != null) {
-                items(cats.take(12), key = { "cat:" + it.acc.id + ":" + it.id }) { c ->
+                items(cats.take(10), key = { "cat:" + it.acc.id + ":" + it.id }) { c ->
                     LiteCategoryRow(XtreamKind.MOVIE, c, accounts.size > 1, null, kids, if (tv) { p -> focused = p } else null, onOpen = { open = it }, onAll = null)
+                }
+                items(seriesCats.orEmpty().take(8), key = { "scat:" + it.acc.id + ":" + it.id }) { c ->
+                    LiteCategoryRow(XtreamKind.SERIES, c, accounts.size > 1, null, kids, if (tv) { p -> focused = p } else null, onOpen = { open = it }, onAll = null)
                 }
             }
         }
@@ -526,29 +534,15 @@ internal fun LiteCatalog(kind: XtreamKind, onOpenSeries: (LitePick) -> Unit) {
     val tv = isTv()
     val accounts = liteAccounts()
     val kids = LiteState.kids
-    val library = rememberLibrary(kind, accounts)
+    // The full list is fetched only for a search (asked by the viewer); browsing uses the account's own sections.
+    val library = if (LiteState.query[kind.name].isNullOrBlank()) null else rememberLibrary(kind, accounts)
     val all = remember(library, kids) { library?.forKids(kids) }
     val history by container.history.entries.collectAsStateWithLifecycle()
     val label = if (kind == XtreamKind.MOVIE) "أفلام" else "مسلسلات"
     val tag = kind.name
     fun sel(k: String): Set<Int> = LiteState.filters["$tag:$k"].orEmpty()
-    val defs = remember(all, accounts) {
-        val a = all.orEmpty()
-        fun present(n: Int, f: (LitePick) -> Collection<Int>): List<Int> {
-            val seen = IntArray(n); a.forEach { p -> f(p).forEach { if (it in 0 until n) seen[it]++ } }
-            return (0 until n).filter { seen[it] > 0 }
-        }
-        listOfNotNull(
-            present(LiteFacets.genres.size) { it.f.genres }.takeIf { it.isNotEmpty() }?.let { LiteFilterDef("genre", "النوع", LiteFacets.genres.map { o -> o.label }) },
-            present(LiteFacets.countries.size) { listOf(it.f.country) }.takeIf { it.isNotEmpty() }?.let { LiteFilterDef("country", "البلد", LiteFacets.countries.map { o -> o.label }) },
-            present(LiteFacets.platforms.size) { listOf(it.f.platform) }.takeIf { it.isNotEmpty() }?.let { LiteFilterDef("platform", "المنصة", LiteFacets.platforms.map { o -> o.label }) },
-            LiteFilterDef("year", "السنة", LiteFacets.years),
-            LiteFilterDef("rating", "التقييم", ratingSteps.map { "${it.toInt()} وفوق" }, single = true),
-            present(LiteFacets.qualities.size) { listOf(it.f.quality) }.takeIf { it.isNotEmpty() }?.let { LiteFilterDef("quality", "الجودة", LiteFacets.qualities.map { o -> o.label }) },
-            accounts.takeIf { it.size > 1 }?.let { acc -> LiteFilterDef("account", "الحساب", acc.map { it.label }) },
-            LiteFilterDef("sort", "الترتيب", sortNames, single = true),
-        )
-    }
+    // Filters that need the whole list (genre, country, year…) are left out: they would mean downloading everything first.
+    val defs = remember { emptyList<LiteFilterDef>() }
     val query = LiteState.query[tag].orEmpty()
     val snapshot = defs.associate { it.key to sel(it.key) }
     val active = snapshot.any { it.key != "sort" && it.value.isNotEmpty() } || query.isNotBlank()
@@ -574,9 +568,7 @@ internal fun LiteCatalog(kind: XtreamKind, onOpenSeries: (LitePick) -> Unit) {
             out
         }
     }
-    val rows = loadState<List<LiteRowData>>(emptyList(), all, history) {
-        withContext(Dispatchers.Default) { liteRows(kind, all.orEmpty(), history, label).filter { it.id != "new" } }
-    }
+    val rows = emptyList<LiteRowData>()
     val cats = rememberCategories(kind, accounts)
     var openCat by remember { mutableStateOf<Pair<String, List<LitePick>>?>(null) }
     androidx.activity.compose.BackHandler(openCat != null) { openCat = null }
@@ -613,8 +605,8 @@ internal fun LiteCatalog(kind: XtreamKind, onOpenSeries: (LitePick) -> Unit) {
             oc != null -> LiteGrid(grid, cell, oc.second.forKids(kids), "${oc.first} (${oc.second.size})", back = { openCat = null }) { open = it }
             active && res == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("نجهّز الفلاتر…", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("الفلاتر تحتاج القائمة كاملة، أول مرة بس، بعدها تفتح على طول", fontSize = 12.sp,
+                    Text("نبحث في كل ال$label…", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("أول بحث بس ياخذ وقت، بعده يصير على طول", fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
                 }
             }
