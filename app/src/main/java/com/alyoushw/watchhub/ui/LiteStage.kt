@@ -739,16 +739,48 @@ internal class LiteCat(val acc: XtreamAccount, val accIndex: Int, val id: String
 @Composable
 internal fun rememberCategories(kind: XtreamKind, accounts: List<XtreamAccount>): List<LiteCat>? {
     val api = appContainer().xtream
-    return loadState<List<LiteCat>?>(null, kind, accounts) {
-        kotlinx.coroutines.coroutineScope {
+    val dir = LocalContext.current.applicationContext.filesDir
+    var v by remember(kind, accounts) { mutableStateOf<List<LiteCat>?>(null) }
+    LaunchedEffect(kind, accounts) {
+        // The saved sections show at once; the account is asked again quietly and the list changes only if it changed.
+        fun file(a: XtreamAccount) = java.io.File(dir, "lite-cats-" + Integer.toHexString("${a.host}|${a.username}|$kind".hashCode()) + ".txt")
+        val saved = withContext(Dispatchers.IO) {
+            accounts.map { a ->
+                try { file(a).takeIf { it.exists() }?.readLines()?.mapNotNull { l -> l.split('\t', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } } }
+                catch (_: Exception) { null }
+            }
+        }
+        if (saved.all { it != null }) v = saved.flatMapIndexed { i, l -> l.orEmpty().map { (id, name) -> LiteCat(accounts[i], i, id, name) } }
+        val fresh = kotlinx.coroutines.coroutineScope {
             accounts.mapIndexed { i, a ->
                 async {
-                    try { api.categories(kind, a).map { LiteCat(a, i, it.id, it.name) } }
-                    catch (c: CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                    try { api.categories(kind, a).map { it.id to it.name.replace('\n', ' ').replace('\t', ' ') } }
+                    catch (c: CancellationException) { throw c } catch (_: Exception) { saved[i].orEmpty() }
                 }
-            }.map { it.await() }.flatten()
+            }.map { it.await() }
         }
+        withContext(Dispatchers.IO) {
+            accounts.forEachIndexed { i, a ->
+                if (fresh[i].isNotEmpty() && fresh[i] != saved[i]) try { file(a).writeText(fresh[i].joinToString("\n") { "${it.first}\t${it.second}" }) } catch (_: Exception) { }
+            }
+        }
+        if (fresh != saved || v == null) v = fresh.flatMapIndexed { i, l -> l.map { (id, name) -> LiteCat(accounts[i], i, id, name) } }
     }
+    return v
+}
+
+private val groupMemo = object : LinkedHashMap<String, Map<String, List<XtreamItem>>>(8, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, List<XtreamItem>>>?) = size > 4
+}
+
+/** An account's saved list split by section once (no call to the server: the list is already on the device). */
+private suspend fun grouped(api: XtreamApi, kind: XtreamKind, acc: XtreamAccount): Map<String, List<XtreamItem>> {
+    val k = "${acc.host}|${acc.username}|$kind"
+    synchronized(groupMemo) { groupMemo[k] }?.let { return it }
+    val list = try { api.all(kind, acc) } catch (c: CancellationException) { throw c } catch (_: Exception) { emptyList() }
+    val g = withContext(Dispatchers.Default) { list.groupBy { it.categoryId.orEmpty() } }
+    if (g.isNotEmpty()) synchronized(groupMemo) { groupMemo[k] = g }
+    return g
 }
 
 private val sectionMemo = object : LinkedHashMap<String, List<LitePick>>(64, 0.75f, true) {
@@ -762,7 +794,9 @@ private suspend fun sectionPicks(api: XtreamApi, kind: XtreamKind, c: LiteCat, l
     }
     val k = "${c.acc.id}|$kind|${c.id}"
     synchronized(sectionMemo) { sectionMemo[k] }?.let { return it }
-    val items = try { api.items(kind, c.id, c.acc) } catch (e: CancellationException) { throw e } catch (_: Exception) { return emptyList() }
+    // From the list kept on the device; the server is asked only if that list has nothing for this section.
+    val items = grouped(api, kind, c.acc)[c.id]
+        ?: try { api.items(kind, c.id, c.acc) } catch (e: CancellationException) { throw e } catch (_: Exception) { return emptyList() }
     val out = withContext(Dispatchers.Default) {
         items.map { i ->
             val f = LiteFacets.of(c.name, i.name, i.year)
