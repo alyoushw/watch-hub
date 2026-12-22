@@ -292,9 +292,10 @@ private fun AnimeUpdateCard(update: AnimeifyUpdate, airing: Boolean, modifier: M
         Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
             AsyncImage(anime.poster, contentDescription = anime.displayName, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))))
-            Text(if (airing) "مستمر" else "الحلقة ${update.episode.number}", color = if (airing) Color.White else Color(0xFF1C1206),
+            // The episode number is written under the poster, so only «مستمر» sits on top (the rating has the other corner).
+            if (airing) Text("مستمر", color = Color.White,
                 fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-                    .background(if (airing) Color(0xFF477838) else Gold, RoundedCornerShape(7.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
+                    .background(Color(0xFF477838), RoundedCornerShape(7.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
             Text(anime.displayName, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.align(Alignment.BottomStart).padding(10.dp))
             // Animeify's own users' rating, only when someone rated it.
