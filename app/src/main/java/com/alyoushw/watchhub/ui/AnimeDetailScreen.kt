@@ -243,7 +243,7 @@ private fun AnimeContent(vm: AnimeDetailViewModel, anime: JAnime, onOpen: (Media
         }
 
         anime.trailer?.youtubeId?.takeIf { it.isNotBlank() }?.let { youtubeId ->
-            item { Trailers(listOf(Trailer(youtubeId, "الإعلان الرسمي"))) { com.alyoushw.watchhub.player.YouTubeTvActivity.open(context, it.url) } }
+            item { Trailers(listOf(Trailer(youtubeId, "الإعلان الرسمي"))) { context.openUrl(it.url) } }
         }
 
         item { AnimeStory(anime) }

@@ -709,7 +709,7 @@ private fun DetailContent(
         }
 
         if (info.trailers.isNotEmpty()) {
-            item { Trailers(info.trailers) { com.alyoushw.watchhub.player.YouTubeTvActivity.open(context, it.url) } }
+            item { Trailers(info.trailers) { context.openUrl(it.url) } }
         }
         run {
             // Always: TMDB's trailer can be removed from YouTube, so a search for it is offered too.
