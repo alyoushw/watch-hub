@@ -78,6 +78,7 @@ import com.alyoushw.watchhub.data.WatchItem
 import com.alyoushw.watchhub.data.WatchStatus
 import com.alyoushw.watchhub.data.openInService
 import com.alyoushw.watchhub.data.openUrl
+import com.alyoushw.watchhub.data.openYouTubeVideo
 import com.alyoushw.watchhub.data.searchOn
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -243,7 +244,7 @@ private fun AnimeContent(vm: AnimeDetailViewModel, anime: JAnime, onOpen: (Media
         }
 
         anime.trailer?.youtubeId?.takeIf { it.isNotBlank() }?.let { youtubeId ->
-            item { Trailers(listOf(Trailer(youtubeId, "الإعلان الرسمي"))) { context.openUrl(it.url) } }
+            item { Trailers(listOf(Trailer(youtubeId, "الإعلان الرسمي"))) { context.openYouTubeVideo(it.key) } }
         }
 
         item { AnimeStory(anime) }

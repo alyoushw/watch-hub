@@ -102,6 +102,8 @@ import com.alyoushw.watchhub.data.appLabel
 import com.alyoushw.watchhub.data.openCustomApp
 import com.alyoushw.watchhub.data.openProviderApp
 import com.alyoushw.watchhub.data.openUrl
+import com.alyoushw.watchhub.data.openYouTubeVideo
+import com.alyoushw.watchhub.data.openYouTubeSearch
 import com.alyoushw.watchhub.data.watchOn
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -709,7 +711,7 @@ private fun DetailContent(
         }
 
         if (info.trailers.isNotEmpty()) {
-            item { Trailers(info.trailers) { context.openUrl(it.url) } }
+            item { Trailers(info.trailers) { context.openYouTubeVideo(it.key) } }
         }
         run {
             // Always: TMDB's trailer can be removed from YouTube, so a search for it is offered too.
@@ -723,8 +725,8 @@ private fun DetailContent(
                         } else {
                             "${info.searchTitle} ${info.year.orEmpty()} trailer"
                         }
-                        val q = java.net.URLEncoder.encode(text.replace("  ", " ").trim(), "UTF-8").replace("+", "%20")
-                        com.alyoushw.watchhub.player.YouTubeTvActivity.openHere(context, "https://www.youtube.com/results?search_query=$q")
+                        // In the YouTube app itself, never the app's own YouTube page.
+                        context.openYouTubeSearch(text.replace("  ", " ").trim())
                     },
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color(0xFFFF0000))

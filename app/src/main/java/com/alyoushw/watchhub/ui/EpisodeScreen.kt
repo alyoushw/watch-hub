@@ -67,6 +67,7 @@ import com.alyoushw.watchhub.data.MediaType
 import com.alyoushw.watchhub.data.TmdbApi
 import com.alyoushw.watchhub.data.WatchEntry
 import com.alyoushw.watchhub.data.openUrl
+import com.alyoushw.watchhub.data.openYouTubeVideo
 import com.alyoushw.watchhub.player.PlayerActivity
 import com.alyoushw.watchhub.player.QueueItem
 import kotlinx.coroutines.launch
@@ -483,7 +484,7 @@ fun EpisodeScreen(
                 if (isSeries && entry.seriesId != null && entry.accountId != null) RoundAction(WhIcons.LiveTv, "صفحة المسلسل", "IPTV") {
                     entry.accountId.let { container.settings.setActiveXtream(it) }; entry.seriesId.let(onOpenXtreamSeries)
                 }
-                trailer?.let { RoundAction(WhIcons.Trailer, "الإعلان", null) { context.openUrl("https://www.youtube.com/watch?v=${it.key}") } }
+                trailer?.let { RoundAction(WhIcons.Trailer, "الإعلان", null) { context.openYouTubeVideo(it.key) } }
             }
         }
         current?.overview?.takeIf { it.isNotBlank() }?.let { o ->

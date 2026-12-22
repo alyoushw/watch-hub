@@ -116,6 +116,38 @@ fun Context.openUrl(url: String) {
     }
 }
 
+/** The YouTube apps (TV first on a TV), never the app's own YouTube page. */
+private val YouTubeApps = listOf("com.google.android.youtube.tv", "com.google.android.youtube", "com.amazon.firetv.youtube")
+
+/** A trailer in the YouTube app itself (phone or TV); the browser only when there is no YouTube app. */
+fun Context.openYouTubeVideo(id: String) {
+    for (pkg in YouTubeApps) {
+        for (uri in listOf("vnd.youtube:$id", "https://www.youtube.com/watch?v=$id")) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(pkg).launchedFrom(this)); return
+            } catch (_: ActivityNotFoundException) {} catch (_: SecurityException) {}
+        }
+    }
+    openUrl("https://www.youtube.com/watch?v=$id")
+}
+
+/** A search in the YouTube app itself (phone or TV); the browser only when there is no YouTube app. */
+fun Context.openYouTubeSearch(query: String) {
+    val url = "https://www.youtube.com/results?search_query=" + Uri.encode(query)
+    for (pkg in YouTubeApps) {
+        val tries = listOf(
+            Intent(Intent.ACTION_SEARCH).putExtra(android.app.SearchManager.QUERY, query).putExtra("query", query),
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)),
+        )
+        for (i in tries) {
+            try {
+                startActivity(i.setPackage(pkg).launchedFrom(this)); return
+            } catch (_: ActivityNotFoundException) {} catch (_: SecurityException) {}
+        }
+    }
+    openUrl(url)
+}
+
 /** Every package the service's app ships under (phone and Fire/TV builds). */
 private val StreamingService.packages: List<String>
     get() = when (this) {

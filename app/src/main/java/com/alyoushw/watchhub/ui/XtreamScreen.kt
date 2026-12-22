@@ -1,5 +1,6 @@
 package com.alyoushw.watchhub.ui
 
+import com.alyoushw.watchhub.data.openYouTubeVideo
 import com.alyoushw.watchhub.data.MediaType
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material3.TextButton
@@ -744,8 +745,7 @@ fun XtreamSeriesScreen(seriesId: String, onBack: () -> Unit, accountId: String? 
                                 series.trailer?.let { v ->
                                     OutlinedButton(
                                         onClick = {
-                                            try { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.youtube.com/watch?v=$v"))) }
-                                            catch (_: Exception) {}
+                                            context.openYouTubeVideo(v)
                                         },
                                         modifier = Modifier.padding(top = 10.dp).focusFrame(),
                                     ) {
