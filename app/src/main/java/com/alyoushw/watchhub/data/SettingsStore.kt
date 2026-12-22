@@ -39,6 +39,65 @@ class SettingsStore(context: Context) {
         val next = _myChannels.value.filterNot { it.same(item) } + if (inside) listOf(item) else emptyList()
         prefs.edit().putString("my_channels", next.joinToString("\n") { it.encode() }).apply()
         _myChannels.value = next
+        channelsTouched()
+    }
+
+    // ---------- «قنواتي», starred channels and channel folders: synced with the Google account ----------
+
+    /** When this device last changed them (0: never, since they were synced). */
+    val channelsAt: Long get() = prefs.getLong(KEY_CHANNELS_AT, 0)
+    /** Called after every change made on this device (the account sync sends it). */
+    var onChannelsChanged: (() -> Unit)? = null
+    private fun channelsTouched() {
+        prefs.edit().putLong(KEY_CHANNELS_AT, System.currentTimeMillis()).apply()
+        onChannelsChanged?.invoke()
+    }
+
+    /** What is sent to the account: each list as the text it is saved as. */
+    fun channelsBlob(): Map<String, String> = mapOf(
+        "fav" to prefs.getString(KEY_XTREAM_FAV, "").orEmpty(),
+        "folders" to prefs.getString(KEY_XTREAM_FOLDERS, "").orEmpty(),
+        "folderFav" to prefs.getString(KEY_FOLDER_FAV, "").orEmpty(),
+        "mine" to prefs.getString(KEY_MY_CHANNELS, "").orEmpty(),
+    )
+    fun hasChannels(): Boolean = _xtreamFavorites.value.isNotEmpty() || _xtreamFolders.value.isNotEmpty() ||
+        _folderFavorites.value.isNotEmpty() || _myChannels.value.isNotEmpty()
+
+    /** The account's lists, newer than this device's: they replace them. */
+    fun setChannelsFromCloud(b: Map<String, String>, at: Long) {
+        if (at <= channelsAt) return
+        writeChannels(b, at)
+    }
+
+    /**
+     * First meeting of a device that never synced them with an account that has them: both are kept (nothing made on
+     * this device before the sync is lost), stamped now so the joined lists go back to the account.
+     */
+    fun joinChannelsFromCloud(b: Map<String, String>) {
+        val fav = (_xtreamFavorites.value + b["fav"].orEmpty().split(',').filter { it.isNotBlank() }).joinToString(",")
+        val remoteFolders = runCatching { accountsJson.decodeFromString(foldersSerializer, b["folders"].orEmpty()) }.getOrDefault(emptyMap())
+        val folders = (remoteFolders.keys + _xtreamFolders.value.keys).associateWith { k ->
+            (remoteFolders[k].orEmpty() + _xtreamFolders.value[k].orEmpty()).distinct()
+        }
+        val folderFav = (_folderFavorites.value + b["folderFav"].orEmpty().split('\n').filter { it.isNotBlank() }).joinToString("\n")
+        val remoteMine = b["mine"].orEmpty().split('\n').mapNotNull { MyChannel.decode(it) }
+        val mine = (remoteMine + _myChannels.value.filter { l -> remoteMine.none { it.same(l) } }).joinToString("\n") { it.encode() }
+        writeChannels(mapOf("fav" to fav, "folders" to accountsJson.encodeToString(foldersSerializer, folders), "folderFav" to folderFav, "mine" to mine),
+            System.currentTimeMillis())
+    }
+
+    private fun writeChannels(b: Map<String, String>, at: Long) {
+        prefs.edit().putString(KEY_XTREAM_FAV, b["fav"].orEmpty()).putString(KEY_XTREAM_FOLDERS, b["folders"].orEmpty())
+            .putString(KEY_FOLDER_FAV, b["folderFav"].orEmpty()).putString(KEY_MY_CHANNELS, b["mine"].orEmpty())
+            .putLong(KEY_CHANNELS_AT, at).apply()
+        reloadChannels()
+    }
+
+    private fun reloadChannels() {
+        _xtreamFavorites.value = prefs.getString(KEY_XTREAM_FAV, "").orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+        _xtreamFolders.value = loadFolders()
+        _folderFavorites.value = prefs.getString(KEY_FOLDER_FAV, "").orEmpty().split('\n').filter { it.isNotBlank() }.toSet()
+        _myChannels.value = prefs.getString(KEY_MY_CHANNELS, "").orEmpty().split('\n').mapNotNull { MyChannel.decode(it) }
     }
 
     private val _watchNext = MutableStateFlow(prefs.getBoolean("watch_next", false))
@@ -238,6 +297,7 @@ class SettingsStore(context: Context) {
         val now = _xtreamFavorites.value.let { if (id in it) it - id else it + id }
         prefs.edit().putString(KEY_XTREAM_FAV, now.joinToString(",")).apply()
         _xtreamFavorites.value = now
+        channelsTouched()
     }
 
     private val _xtreamRecent = MutableStateFlow(
@@ -299,6 +359,7 @@ class SettingsStore(context: Context) {
         val now = _folderFavorites.value.let { if (key in it) it - key else it + key }
         prefs.edit().putString(KEY_FOLDER_FAV, now.joinToString("\n")).apply()
         _folderFavorites.value = now
+        channelsTouched()
     }
 
     // ---------- channel folders ("رياضة", "أخبار", …) ----------
@@ -317,6 +378,7 @@ class SettingsStore(context: Context) {
     private fun storeFolders(map: Map<String, List<String>>) {
         prefs.edit().putString(KEY_XTREAM_FOLDERS, accountsJson.encodeToString(foldersSerializer, map)).apply()
         _xtreamFolders.value = map
+        channelsTouched()
     }
 
     fun createFolder(name: String) {
@@ -344,7 +406,7 @@ class SettingsStore(context: Context) {
     // ---------- profiles (guest / signed-in account) ----------
 
     /** The settings that belong to a person (not to the device): kept apart for the guest and each account. */
-    private val profileStringKeys = listOf(KEY_XTREAM_ACCOUNTS, KEY_XTREAM_ACTIVE, KEY_XTREAM_FAV, KEY_XTREAM_RECENT, KEY_XTREAM_FOLDERS, KEY_FOLDER_FAV)
+    private val profileStringKeys = listOf(KEY_XTREAM_ACCOUNTS, KEY_XTREAM_ACTIVE, KEY_XTREAM_FAV, KEY_XTREAM_RECENT, KEY_XTREAM_FOLDERS, KEY_FOLDER_FAV, KEY_MY_CHANNELS)
 
     /**
      * Puts [from]'s personal settings aside (or drops them when [discard]) and brings back [to]'s
@@ -360,6 +422,9 @@ class SettingsStore(context: Context) {
         if (discard) e.remove("$KEY_XTREAM_UPDATED@$from") else e.putLong("$KEY_XTREAM_UPDATED@$from", prefs.getLong(KEY_XTREAM_UPDATED, 0))
         e.putLong(KEY_XTREAM_UPDATED, prefs.getLong("$KEY_XTREAM_UPDATED@$to", 0))
         e.remove("$KEY_XTREAM_UPDATED@$to")
+        if (discard) e.remove("$KEY_CHANNELS_AT@$from") else e.putLong("$KEY_CHANNELS_AT@$from", prefs.getLong(KEY_CHANNELS_AT, 0))
+        e.putLong(KEY_CHANNELS_AT, prefs.getLong("$KEY_CHANNELS_AT@$to", 0))
+        e.remove("$KEY_CHANNELS_AT@$to")
         // A profile without accounts starts empty (not from the single account of old versions).
         if (prefs.getString("$KEY_XTREAM_ACCOUNTS@$to", null) == null) e.putString(KEY_XTREAM_ACCOUNTS, "[]")
         e.remove(KEY_XTREAM_HOST).remove(KEY_XTREAM_USER).remove(KEY_XTREAM_PASS)
@@ -386,7 +451,8 @@ class SettingsStore(context: Context) {
     /** Forgets this profile's Xtream accounts, favourite and recent channels. */
     fun clearProfile() {
         prefs.edit().putString(KEY_XTREAM_ACCOUNTS, "[]").remove(KEY_XTREAM_ACTIVE).remove(KEY_XTREAM_FAV)
-            .remove(KEY_XTREAM_RECENT).remove(KEY_XTREAM_FOLDERS).remove(KEY_FOLDER_FAV).putLong(KEY_XTREAM_UPDATED, 0).commit()
+            .remove(KEY_XTREAM_RECENT).remove(KEY_XTREAM_FOLDERS).remove(KEY_FOLDER_FAV).remove(KEY_MY_CHANNELS).putLong(KEY_XTREAM_UPDATED, 0)
+            .putLong(KEY_CHANNELS_AT, 0).commit()
         reloadProfile()
     }
 
@@ -397,6 +463,7 @@ class SettingsStore(context: Context) {
         _xtreamRecent.value = prefs.getString(KEY_XTREAM_RECENT, "").orEmpty().split(',').filter { it.isNotBlank() }
         _xtreamFolders.value = loadFolders()
         _folderFavorites.value = prefs.getString(KEY_FOLDER_FAV, "").orEmpty().split('\n').filter { it.isNotBlank() }.toSet()
+        _myChannels.value = prefs.getString(KEY_MY_CHANNELS, "").orEmpty().split('\n').mapNotNull { MyChannel.decode(it) }
     }
 
     fun setApiKey(value: String) {
@@ -613,5 +680,7 @@ class SettingsStore(context: Context) {
         const val KEY_SEEDED = "accounts_seeded"
         const val KEY_LIVE_FOLDER_UI = "live_folder_ui"
         const val KEY_FOLDER_FAV = "folder_favorites"
+        const val KEY_MY_CHANNELS = "my_channels"
+        const val KEY_CHANNELS_AT = "channels_at"
     }
 }
