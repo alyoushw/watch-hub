@@ -24,6 +24,23 @@ class SettingsStore(context: Context) {
         _extraSources.value = value
     }
 
+    /** «قنواتي»: a bottom tab (when on) with the IPTV folders and channels picked by a long press. */
+    private val _myChannelsTab = MutableStateFlow(prefs.getBoolean("my_channels_tab", false))
+    val myChannelsTab: StateFlow<Boolean> = _myChannelsTab.asStateFlow()
+    fun setMyChannelsTab(value: Boolean) {
+        prefs.edit().putBoolean("my_channels_tab", value).apply()
+        _myChannelsTab.value = value
+    }
+    private val _myChannels = MutableStateFlow(
+        prefs.getString("my_channels", "").orEmpty().split('\n').mapNotNull { MyChannel.decode(it) })
+    val myChannels: StateFlow<List<MyChannel>> = _myChannels.asStateFlow()
+    /** Adds [item] to «قنواتي» (at the end), or takes it out. */
+    fun setMyChannel(item: MyChannel, inside: Boolean) {
+        val next = _myChannels.value.filterNot { it.same(item) } + if (inside) listOf(item) else emptyList()
+        prefs.edit().putString("my_channels", next.joinToString("\n") { it.encode() }).apply()
+        _myChannels.value = next
+    }
+
     private val _watchNext = MutableStateFlow(prefs.getBoolean("watch_next", false))
     val watchNext: StateFlow<Boolean> = _watchNext.asStateFlow()
     fun setWatchNext(value: Boolean) {

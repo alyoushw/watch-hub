@@ -151,6 +151,8 @@ fun SettingsScreen(onOpenXtream: () -> Unit = {}, onOpenHistory: () -> Unit = {}
                     HorizontalDivider()
                     ExtraSourcesSection()
                     HorizontalDivider()
+                    MyChannelsSection()
+                    HorizontalDivider()
                     HiddenChannelsSection()
                     HorizontalDivider()
                     NightDownloadsSection()
@@ -312,6 +314,20 @@ private fun ExtraSourcesSection() {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         androidx.compose.material3.Switch(checked = on, onCheckedChange = settings::setExtraSources, modifier = Modifier.focusFrame())
+    }
+}
+
+@Composable
+private fun MyChannelsSection() {
+    val settings = appContainer().settings
+    val on by settings.myChannelsTab.collectAsStateWithLifecycle()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("تبويب «قنواتي»", fontWeight = FontWeight.Bold)
+            Text("تبويب تحت فيه المجلدات والقنوات اللي تختارها: اضغط مطوّلاً على مجلد أو قناة واختر «أضف إلى قنواتي».",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(checked = on, onCheckedChange = settings::setMyChannelsTab, modifier = Modifier.focusFrame())
     }
 }
 

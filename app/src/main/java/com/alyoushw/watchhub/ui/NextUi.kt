@@ -143,6 +143,8 @@ private enum class NextTab(val route: String, val label: String, val icon: Image
     HOME("n-home", "الرئيسية", Icons.Filled.Home),
     SEARCH("search", "بحث", Icons.Filled.Search),
     LIVE("live", "القنوات", WhIcons.LiveTv),
+    // in the bottom bar only when switched on (Settings › IPTV › «قنواتي»)
+    MYCH("my-channels", "قنواتي", Icons.Filled.Star),
     FAVS("watchlist", "المفضلة", Icons.Filled.Favorite),
     MORE("n-more", "المزيد", Icons.Filled.Menu),
     // not in the bottom bar: reached from the top tabs (Kora: a tab of its own only when switched on in settings)
@@ -156,8 +158,9 @@ private enum class NextTab(val route: String, val label: String, val icon: Image
 
 /** The top tabs of the home area: لك · مسلسلات · أفلام · أنمي · مباريات. */
 private val TOP_TABS = listOf("n-home" to "لك", "n-series" to "مسلسلات", "n-movies" to "أفلام", "anime" to "أنمي", "matches" to "مباريات")
-private fun bottomTabs(kora: Boolean, youtube: Boolean): List<NextTab> =
-    NextTab.entries.take(5).toMutableList().also {
+private fun bottomTabs(kora: Boolean, youtube: Boolean, mine: Boolean = false): List<NextTab> =
+    listOf(NextTab.HOME, NextTab.SEARCH, NextTab.LIVE, NextTab.FAVS, NextTab.MORE).toMutableList().also {
+        if (mine) it.add(it.indexOf(NextTab.LIVE) + 1, NextTab.MYCH)
         if (kora) it.add(it.indexOf(NextTab.FAVS), NextTab.KORA)
         if (youtube) it.add(it.indexOf(NextTab.MORE), NextTab.YOUTUBE)
     }
@@ -206,7 +209,8 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
     val current = backStack?.destination?.route
     val koraTab by container.settings.koraTab.collectAsStateWithLifecycle()
     val youtubeTab by container.settings.youtubeEnabled.collectAsStateWithLifecycle()
-    val tabsList = remember(koraTab, youtubeTab) { bottomTabs(koraTab, youtubeTab) }
+    val myTab by container.settings.myChannelsTab.collectAsStateWithLifecycle()
+    val tabsList = remember(koraTab, youtubeTab, myTab) { bottomTabs(koraTab, youtubeTab, myTab) }
     val tv = isTv()
     val rail = tv || isWideShort()
     // TV waiting screen: only over the browsing pages, never over a channel, a match site or a player.
@@ -318,6 +322,9 @@ fun NextRoot(nav: NavHostController = rememberNavController()) {
                 composable("watchlist") { WatchlistScreen(onOpen = { t, i -> nav.openDetail(t, i) }) }
                 composable("subscriptions") { SubscriptionsScreen() }
                 composable(NextTab.YOUTUBE.route) { YouTubeLauncher() }
+                composable(NextTab.MYCH.route) {
+                    Column(Modifier.fillMaxSize().then(if (tv) Modifier else Modifier.statusBarsPadding())) { MyChannelsScreen() }
+                }
                 composable("devices") { DevicesScreen() }
                 composable("mirror") { MirrorScreen() }
                 composable("settings") { SettingsScreen(onOpenXtream = { nav.navigate("xtream") }, onOpenHistory = { nav.navigate("watch-history") }, onOpenTitle = { t, i -> nav.openDetail(t, i) }) }

@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -64,6 +65,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.alyoushw.watchhub.data.XtreamApi
+import com.alyoushw.watchhub.data.MyChannel
 import com.alyoushw.watchhub.data.XtreamCategory
 import com.alyoushw.watchhub.data.XtreamException
 import com.alyoushw.watchhub.data.XtreamItem
@@ -312,6 +314,10 @@ fun LiveChannels(showAccounts: Boolean = true, accountOverride: XtreamAccount? =
             .sortedByDescending { it.updatedAt }.map { it.itemId }.distinct()
     }
     var folderFor by remember { mutableStateOf<LiveHit?>(null) }
+    // «قنواتي» (when its tab is on): a long press on a folder or a channel adds it there.
+    val myTab by container.settings.myChannelsTab.collectAsStateWithLifecycle()
+    val mine by container.settings.myChannels.collectAsStateWithLifecycle()
+    var folderMenu by remember { mutableStateOf<XtreamCategory?>(null) }
     var liveShare by remember { mutableStateOf<Pair<String, String>?>(null) }
     liveShare?.let { (t, u) -> StreamShareDialog(t, u) { liveShare = null } }
     var showGuide by remember { mutableStateOf(false) }
@@ -412,11 +418,37 @@ fun LiveChannels(showAccounts: Boolean = true, accountOverride: XtreamAccount? =
             folders = folders,
             onFavorite = { container.settings.toggleXtreamFavorite(hit.channel.id) },
             onFolder = { name, inside -> container.settings.setInFolder(name, hit.channel.id, inside) },
+            mine = if (myTab) mine.any { it.same(MyChannel(false, hit.account.id, hit.channel.id, "")) } else null,
+            onMine = { inside -> container.settings.setMyChannel(MyChannel(false, hit.account.id, hit.channel.id, hit.channel.name), inside) },
             onShareLink = {
                 folderFor = null
                 liveShare = hit.channel.name to container.xtream.playUrls(hit.channel, hit.account).first()
             },
             onClose = { folderFor = null },
+        )
+    }
+
+    folderMenu?.let { cat ->
+        val item = MyChannel(true, account.id, cat.id, cat.name)
+        val inside = mine.any { it.same(item) }
+        val first = remember { androidx.compose.ui.focus.FocusRequester() }
+        LaunchedEffect(Unit) { androidx.compose.runtime.withFrameNanos { }; runCatching { first.requestFocus() } }
+        AlertDialog(
+            onDismissRequest = { folderMenu = null },
+            title = { Text(cat.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("مجلد · ${vm.counts[cat.id] ?: 0} قناة", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(Modifier.focusRequester(first)) {
+                        FolderRow(if (inside) "في «قنواتي» · اضغط عشان تشيله" else "أضف المجلد إلى «قنواتي»", inside) {
+                            container.settings.setMyChannel(item, !inside)
+                            Toast.makeText(context, if (inside) "انشال من «قنواتي»" else "انضاف إلى «قنواتي»", Toast.LENGTH_SHORT).show()
+                            folderMenu = null
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { folderMenu = null }) { Text("إغلاق") } },
         )
     }
 
@@ -516,6 +548,7 @@ fun LiveChannels(showAccounts: Boolean = true, accountOverride: XtreamAccount? =
                         query = ""
                         vm.category = it
                     },
+                    onLong = if (myTab) { c -> folderMenu = c } else null,
                     modifier = Modifier.width(230.dp).fillMaxHeight(),
                 )
             }
@@ -577,6 +610,7 @@ fun LiveChannels(showAccounts: Boolean = true, accountOverride: XtreamAccount? =
                                 query = ""
                                 vm.category = it
                             },
+                            onLong = if (myTab) { c -> folderMenu = c } else null,
                             modifier = Modifier.width((boxWidth * if (boxWidth > boxHeight) 0.40f else 0.45f).coerceIn(140.dp, 360.dp)).fillMaxHeight(),
                         )
                     }
@@ -600,6 +634,9 @@ private fun FolderDialog(
     onFolder: (String, Boolean) -> Unit,
     onShareLink: () -> Unit,
     onClose: () -> Unit,
+    /** In «قنواتي» or not; null when its tab is off (no row). */
+    mine: Boolean? = null,
+    onMine: (Boolean) -> Unit = {},
 ) {
     val id = hit.channel.id
     val suggested = remember(hit.key, folders.keys) { suggestFolders(hit.channel.name, categoryName).filter { it !in folders } }
@@ -610,6 +647,7 @@ private fun FolderDialog(
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 item { FolderRow("▶ مشاركة رابط القناة", false, onShareLink) }
+                if (mine != null) item { FolderRow(if (mine) "في «قنواتي»" else "أضف القناة إلى «قنواتي»", mine) { onMine(!mine) } }
                 item { FolderRow("⭐ المفضلة", favorite, onFavorite) }
                 items(folders.keys.toList(), key = { it }) { name ->
                     val inside = id in folders[name].orEmpty()
@@ -899,6 +937,7 @@ private fun CategoryPane(
     folders: List<Pair<String, Int>>,
     selected: String?,
     onSelect: (String) -> Unit,
+    onLong: ((XtreamCategory) -> Unit)? = null,
     modifier: Modifier,
 ) {
     var filter by remember { mutableStateOf("") }
@@ -921,7 +960,7 @@ private fun CategoryPane(
                     }
                 }
                 items(rest, key = { it.id }) { c ->
-                    CategoryRow(c.name, counts[c.id] ?: 0, selected == c.id) { onSelect(c.id) }
+                    CategoryRow(c.name, counts[c.id] ?: 0, selected == c.id, onLong?.let { f -> { f(c) } }) { onSelect(c.id) }
                 }
             }
         }
@@ -929,14 +968,16 @@ private fun CategoryPane(
 }
 
 @Composable
-private fun CategoryRow(name: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+@OptIn(ExperimentalFoundationApi::class)
+private fun CategoryRow(name: String, count: Int, selected: Boolean, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .focusFrame(RoundedCornerShape(10.dp))
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) Gold.copy(alpha = 0.16f) else Color.Transparent)
-            .clickable(onClick = onClick)
+            .then(if (onLongClick != null) Modifier.remoteLongPress(onLongClick, onClick).combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                else Modifier.clickable(onClick = onClick))
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
