@@ -466,6 +466,7 @@ class YouTubeTvActivity : ComponentActivity() {
     private fun leaveFullscreen() {
         fullscreenView?.let { host?.removeView(it) }
         fullscreenView = null
+        controlsAt.longValue = 0L
         titleStyle.value = titleStyle.value.copy(fullscreen = false)
         fullscreenDone?.onCustomViewHidden()
         fullscreenDone = null
@@ -1198,7 +1199,8 @@ private fun YouTubeScreen(
                 )
             }
 
-            if (panel == 0 && !tvInterface) {
+            // Only over a video in full screen: on YouTube's pages (home, search…) the app's buttons never show.
+            if (panel == 0 && !tvInterface && titleStyle.fullscreen) {
                 CenterControls(
                     controlsAt, videoPaused, onPrevious, onPlayPause, onNext, onControlsUsed, videoTitle.first, videoTitle.second,
                     titleStyle = titleStyle,

@@ -906,7 +906,8 @@ internal fun BoxScope.CenterControls(
     var visible by remember { mutableStateOf(false) }
     // Gone 3 s after the last touch while playing; a paused video keeps them (to play it again).
     LaunchedEffect(shownAt, paused) {
-        if (shownAt <= 0L) return@LaunchedEffect
+        // Reset (a new page or video, or full screen left): the buttons go at once, never left on the page.
+        if (shownAt <= 0L) { visible = false; return@LaunchedEffect }
         visible = true
         if (paused) return@LaunchedEffect
         delay(3_000)
