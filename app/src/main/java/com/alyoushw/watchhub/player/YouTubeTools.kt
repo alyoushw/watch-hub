@@ -677,8 +677,11 @@ internal val SeekScript = """
       // pause, and a quick double press does not leave full screen.
       // YouTube's own buttons still left in full screen (its «unmute» one) are pressed as usual.
       function ytButton(t){ return !!(t && t.closest && t.closest('.ytp-unmute, .ytp-button, button, a, [role="button"]')); }
+      // Only a press on the full-screen video itself: a page left thinking it is in full screen never swallows the presses
+      // on its buttons and lists.
+      function inFs(t){ var f = fs(); return !!(f && t && f.contains && f.contains(t)); }
       window.addEventListener('click', function(e){
-        if (!fs() || !window.WHTap || e.button !== 0 || adHit(e.target) || ytButton(e.target)) return;
+        if (!inFs(e.target) || !window.WHTap || e.button !== 0 || adHit(e.target) || ytButton(e.target)) return;
         var v = document.querySelector('#movie_player video') || document.querySelector('video');
         if (!v) return;
         e.preventDefault(); e.stopImmediatePropagation();
@@ -686,7 +689,7 @@ internal val SeekScript = """
         WHTap.tap(!!v.paused);
       }, true);
       window.addEventListener('dblclick', function(e){
-        if (fs() && !adHit(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); }
+        if (inFs(e.target) && !adHit(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); }
       }, true);
       var hideTimer = 0;
       function wake(p, x, y){
@@ -792,7 +795,7 @@ internal val SeekScript = """
         }
         count = 0; lastT = now; lastSide = side;
         // One tap in full screen: the app's own buttons (play / pause, next, previous), not YouTube's pause.
-        if (fs() && window.WHTap && !ytButton(e.target)) {
+        if (inFs(e.target) && window.WHTap && !ytButton(e.target)) {
           e.preventDefault(); e.stopImmediatePropagation();
           sendMeta();
           WHTap.tap(!!v.paused);

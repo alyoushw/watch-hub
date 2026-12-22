@@ -629,6 +629,12 @@ class YouTubeTvActivity : ComponentActivity() {
         super.onResume()
         titleStyle.value = YtTitle.style(this, fullscreen = fullscreenView != null)
         web?.onResume()
+        // Back in the app with no full-screen video: the page leaves any full screen it still thinks it is in, and the app's
+        // buttons are not left over it.
+        if (fullscreenView == null) {
+            controlsAt.longValue = 0L
+            web?.evaluateJavascript("(function(){var d=document;if((d.fullscreenElement||d.webkitFullscreenElement)){try{(d.exitFullscreen||d.webkitExitFullscreen).call(d)}catch(x){}}})()", null)
+        }
         web?.removeCallbacks(keepPlace)
         web?.postDelayed(keepPlace, 10_000)
         web?.removeCallbacks(keepScripts)
