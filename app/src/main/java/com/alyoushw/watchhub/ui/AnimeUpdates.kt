@@ -3,6 +3,7 @@ package com.alyoushw.watchhub.ui
 import com.alyoushw.watchhub.data.displayName
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +17,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -295,6 +297,21 @@ private fun AnimeUpdateCard(update: AnimeifyUpdate, airing: Boolean, modifier: M
                     .background(if (airing) Color(0xFF477838) else Gold, RoundedCornerShape(7.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
             Text(anime.displayName, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.align(Alignment.BottomStart).padding(10.dp))
+            // Animeify's own users' rating, only when someone rated it.
+            anime.rating?.takeIf { it > 0 }?.let { r ->
+                androidx.compose.foundation.layout.Row(
+                    Modifier.align(Alignment.TopEnd).padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(7.dp))
+                        .border(1.dp, Gold.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Star, contentDescription = null,
+                        tint = Gold, modifier = Modifier.size(14.dp))
+                    Text(String.format(java.util.Locale.US, "%.1f", r), color = Color.White, fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 3.dp))
+                }
+            }
         }
         Text(if (airing) "آخر حلقة: ${update.episode.number}" else "الحلقة ${update.episode.number} · أنمي فاي",
             color = Gold, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(10.dp))
