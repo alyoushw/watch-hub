@@ -90,6 +90,8 @@ class YouTubeTvActivity : ComponentActivity() {
     private val signInBlocked = mutableStateOf(false)
     /** Google's sign-in page is open: a spare «سجّل بالرمز» shows under it, in case Google refuses the app. */
     private val onGooglePage = mutableStateOf(false)
+    /** The page is a video (watch / shorts): the app's play / pause layer belongs only there. */
+    private val onVideoPage = mutableStateOf(false)
     private lateinit var prefs: android.content.SharedPreferences
     private var railToggle: (() -> Unit)? = null
     private var railOpen: () -> Boolean = { false }
@@ -152,6 +154,7 @@ class YouTubeTvActivity : ComponentActivity() {
             }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
+                    onVideoPage.value = isWatch(url)
                     view.evaluateJavascript(LightScript, null)
                     view.evaluateJavascript(PictureScript, null)
                     // The TV look is scaled as a whole (not inside the page): the choice is for the other looks.
@@ -165,6 +168,7 @@ class YouTubeTvActivity : ComponentActivity() {
 
                 // YouTube moves between videos without loading a page: each new video can go to the screen.
                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                    onVideoPage.value = isWatch(url)
                     view.evaluateJavascript(LightScript, null)
                     // A new page or video: nothing of the last video's layer stays on it, and a page still thinking it is in
                     // full screen (back was pressed there) leaves it, so the new video goes to full screen as it should.
@@ -251,6 +255,7 @@ class YouTubeTvActivity : ComponentActivity() {
                     videoPaused = videoPaused.value,
                     videoTitle = videoTitle.value,
                     titleStyle = titleStyle.value,
+                    onVideoPage = onVideoPage.value,
                     onTitleStyle = { titleStyle.value = YtTitle.style(this, fullscreen = fullscreenView != null) },
                     onPrevious = { videoStep(false) },
                     onNext = { videoStep(true) },
@@ -634,10 +639,7 @@ class YouTubeTvActivity : ComponentActivity() {
         web?.onResume()
         // Back in the app with no full-screen video: the page leaves any full screen it still thinks it is in, and the app's
         // buttons are not left over it.
-        if (fullscreenView == null) {
-            controlsAt.longValue = 0L
-            web?.evaluateJavascript("(function(){var d=document;if((d.fullscreenElement||d.webkitFullscreenElement)){try{(d.exitFullscreen||d.webkitExitFullscreen).call(d)}catch(x){}}})()", null)
-        }
+        if (fullscreenView == null && !onVideoPage.value) controlsAt.longValue = 0L
         web?.removeCallbacks(keepPlace)
         web?.postDelayed(keepPlace, 10_000)
         web?.removeCallbacks(keepScripts)
@@ -1102,6 +1104,7 @@ private fun YouTubeScreen(
     videoPaused: Boolean,
     videoTitle: Pair<String, String>,
     titleStyle: YtTitle.Style = YtTitle.Style(),
+    onVideoPage: Boolean = true,
     onTitleStyle: () -> Unit = {},
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -1209,7 +1212,8 @@ private fun YouTubeScreen(
             }
 
             // Only over a video in full screen: on YouTube's pages (home, search…) the app's buttons never show.
-            if (panel == 0 && !tvInterface && titleStyle.fullscreen) {
+            // Over a video (as before), never on YouTube's other pages (home, search…).
+            if (panel == 0 && !tvInterface && (onVideoPage || titleStyle.fullscreen)) {
                 CenterControls(
                     controlsAt, videoPaused, onPrevious, onPlayPause, onNext, onControlsUsed, videoTitle.first, videoTitle.second,
                     titleStyle = titleStyle,

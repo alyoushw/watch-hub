@@ -677,9 +677,9 @@ internal val SeekScript = """
       // pause, and a quick double press does not leave full screen.
       // YouTube's own buttons still left in full screen (its «unmute» one) are pressed as usual.
       function ytButton(t){ return !!(t && t.closest && t.closest('.ytp-unmute, .ytp-button, button, a, [role="button"]')); }
-      // Only a press on the full-screen video itself: a page left thinking it is in full screen never swallows the presses
-      // on its buttons and lists.
-      function inFs(t){ var f = fs(); return !!(f && t && f.contains && f.contains(t)); }
+      // Only on a video page in full screen: a page left thinking it is in full screen (home, search…) never swallows the
+      // presses on its buttons and lists.
+      function inFs(t){ return !!fs() && /^\/(watch|shorts\/)/.test(location.pathname); }
       window.addEventListener('click', function(e){
         if (!inFs(e.target) || !window.WHTap || e.button !== 0 || adHit(e.target) || ytButton(e.target)) return;
         var v = document.querySelector('#movie_player video') || document.querySelector('video');
