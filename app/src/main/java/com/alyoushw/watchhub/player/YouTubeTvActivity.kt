@@ -170,12 +170,6 @@ class YouTubeTvActivity : ComponentActivity() {
                     // full screen (back was pressed there) leaves it, so the new video goes to full screen as it should.
                     controlsAt.longValue = 0L
                     videoTitle.value = "" to ""
-                    // Left the video for the home page (or any page that is not a video) while it was in full screen: the
-                    // full screen and its play / pause layer end with it, or they stay over the home page.
-                    if (!isWatch(url) && fullscreenView != null) {
-                        view.evaluateJavascript("(function(){var d=document;if((d.fullscreenElement||d.webkitFullscreenElement)){try{(d.exitFullscreen||d.webkitExitFullscreen).call(d)}catch(x){}}})()", null)
-                        leaveFullscreen()
-                    }
                     if (fullscreenView == null) view.evaluateJavascript(
                         "(function(){var d=document;if((d.fullscreenElement||d.webkitFullscreenElement)){try{(d.exitFullscreen||d.webkitExitFullscreen).call(d)}catch(x){}}})()", null)
                     // A new video: its name is read (twice: the page names it a moment late), so it shows for a few seconds.
