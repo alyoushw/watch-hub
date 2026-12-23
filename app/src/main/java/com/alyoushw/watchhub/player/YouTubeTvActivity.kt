@@ -170,6 +170,12 @@ class YouTubeTvActivity : ComponentActivity() {
                     // full screen (back was pressed there) leaves it, so the new video goes to full screen as it should.
                     controlsAt.longValue = 0L
                     videoTitle.value = "" to ""
+                    // Left the video for the home page (or any page that is not a video) while it was in full screen: the
+                    // full screen and its play / pause layer end with it, or they stay over the home page.
+                    if (!isWatch(url) && fullscreenView != null) {
+                        view.evaluateJavascript("(function(){var d=document;if((d.fullscreenElement||d.webkitFullscreenElement)){try{(d.exitFullscreen||d.webkitExitFullscreen).call(d)}catch(x){}}})()", null)
+                        leaveFullscreen()
+                    }
                     if (fullscreenView == null) view.evaluateJavascript(
                         "(function(){var d=document;if((d.fullscreenElement||d.webkitFullscreenElement)){try{(d.exitFullscreen||d.webkitExitFullscreen).call(d)}catch(x){}}})()", null)
                     // A new video: its name is read (twice: the page names it a moment late), so it shows for a few seconds.
@@ -351,11 +357,14 @@ class YouTubeTvActivity : ComponentActivity() {
 
     /** «رئيسية يوتيوب»: YouTube's own home (the suggestions for the account) in the look in use. */
     private fun youTubeHome() {
+        // From a video in full screen: the full screen and its play / pause layer must not stay over the home page.
+        if (fullscreenView != null) leaveFullscreen()
         web?.loadUrl(Interfaces[ui.intValue].url)
     }
 
     private fun searchFor(text: String) {
         val w = web ?: return
+        if (fullscreenView != null) leaveFullscreen()
         val q = android.net.Uri.encode(text)
         if (tvInterface) {
             w.loadUrl("https://www.youtube.com/tv#/search?q=$q")
