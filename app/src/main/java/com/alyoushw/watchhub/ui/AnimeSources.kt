@@ -36,6 +36,7 @@ import com.alyoushw.watchhub.data.*
 import com.alyoushw.watchhub.player.PlayerActivity
 import com.alyoushw.watchhub.player.QueueItem
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 
@@ -45,6 +46,8 @@ data class AnimeLookup(
     val detailType: MediaType, val detailId: Int, val malId: Int? = null,
     val overview: String = "", val overviewIsEnglish: Boolean = false, val backdrop: String? = null,
     val sourceTitle: AnimeifyTitle? = null, val initialEpisode: String? = null,
+    /** The title's other names on its page (original Japanese, alternative titles), tried when the first names find nothing. */
+    val altNames: List<String> = emptyList(),
 )
 
 enum class AnimeEpisodeAction { PLAY, DOWNLOAD, DOWNLOAD_SEASON }
@@ -91,12 +94,80 @@ class AnimeSourcesViewModel(private val container: AppContainer, private val ani
                     hits += container.animeify.search(name, anime.movie)
                     if (anime.malId != null && hits.any { it.malId == anime.malId }) break
                 }
+                // Animeify often names it otherwise (the Japanese name, «Ao Ashi» for «Aoashi»…). Found once, the name that worked is
+                // kept on the phone: next time that one search opens it at once.
+                val memo = container.appContext.getSharedPreferences("animeify_found", android.content.Context.MODE_PRIVATE)
+                val memoKey = "${anime.detailType}:${anime.detailId}"
+                val wanted = mutableListOf(anime.searchTitle, anime.title)
+                var malId = anime.malId
+                suspend fun tryName(name: String): List<AnimeifyTitle> =
+                    try { container.animeify.search(name, anime.movie) }
+                    catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                if (hits.isEmpty()) memo.getString(memoKey, null)?.takeIf { it.isNotBlank() }?.let { name ->
+                    val found = tryName(name)
+                    if (found.isNotEmpty()) { hits += found; wanted += name }
+                }
+                // Not found by its first names: every other way is tried at the same time (no longer one after another), and the
+                // first that works is taken in this order: TMDB's other names, MyAnimeList's name, the romaji split.
+                if (hits.isEmpty()) {
+                    val way = kotlinx.coroutines.coroutineScope {
+                        val altsJob = async {
+                            val alts = anime.altNames + if (anime.detailType == MediaType.TV || anime.detailType == MediaType.MOVIE) {
+                                try { container.api.alternativeTitles(anime.detailType, anime.detailId) }
+                                catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                            } else emptyList()
+                            val tried = listOf(anime.searchTitle, anime.title).map(::animeKey).toMutableSet()
+                            // Names in English letters first (Animeify's own are), then the rest (the Japanese one); 6 at most.
+                            val names = alts.sortedBy { n -> if (n.any { it in 'a'..'z' || it in 'A'..'Z' }) 0 else 1 }
+                                .filter { tried.add(animeKey(it)) }.take(6)
+                            val results = names.map { n -> async { tryName(n) } }.map { it.await() }
+                            val hit: Triple<List<AnimeifyTitle>, Int?, String>? =
+                                names.indices.firstOrNull { results[it].isNotEmpty() }?.let { Triple(results[it], null, names[it]) }
+                            Pair(hit, alts)
+                        }
+                        // MyAnimeList's name (Animeify names its titles as MyAnimeList does), then the same title by its number.
+                        val malJob = async {
+                            val mal = try { container.jikan.search(anime.searchTitle.ifBlank { anime.title }, anime.movie).take(3) }
+                                catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
+                            val results = mal.map { a -> async { tryName(a.title) } }.map { it.await() }
+                            mal.indices.firstNotNullOfOrNull { i ->
+                                val a = mal[i]
+                                val names = listOfNotNull(a.title, a.titleEnglish).map(::animeKey).toSet()
+                                results[i].takeIf { found -> found.any { it.malId == a.malId || (listOf(it.title) + it.alternativeTitles).any { n -> animeKey(n) in names } } }
+                                    ?.let { Triple<List<AnimeifyTitle>, Int?, String>(it, a.malId, a.title) }
+                            }
+                        }
+                        // A one-word romaji name split where Japanese words end (after a vowel), «Aoashi» → «Ao ashi».
+                        val splitJob = async {
+                            val one = (listOf(anime.searchTitle, anime.title) + anime.altNames)
+                                .firstOrNull { n -> n.length in 5..14 && n.all { it in 'a'..'z' || it in 'A'..'Z' } }
+                            if (one == null) null else {
+                                val cuts = (2..one.length - 3).filter { one[it - 1].lowercaseChar() in "aeiou" && one[it].lowercaseChar() !in "aeiou" || one[it - 1].lowercaseChar() == 'o' }
+                                val names = cuts.take(4).map { one.substring(0, it) + " " + one.substring(it) }
+                                val results = names.map { n -> async { tryName(n) } }.map { it.await() }
+                                names.indices.firstOrNull { i -> results[i].any { t -> (listOf(t.title) + t.alternativeTitles).any { animeKey(it) == animeKey(one) } } }
+                                    ?.let { Triple<List<AnimeifyTitle>, Int?, String>(results[it], null, names[it]) }
+                            }
+                        }
+                        val (alt, alts) = altsJob.await()
+                        wanted += alts
+                        // The first way that worked: the others are stopped, not waited for.
+                        if (alt != null) { malJob.cancel(); splitJob.cancel(); alt }
+                        else malJob.await()?.also { splitJob.cancel() } ?: splitJob.await()
+                    }
+                    if (way != null) {
+                        hits += way.first; wanted += way.third
+                        way.second?.let { malId = it }
+                        runCatching { memo.edit().putString(memoKey, way.third).apply() }
+                    }
+                }
                 titles = hits.distinctBy { it.id }
                 // Never treat a MAL id as an Animeify or TMDB id, or auto-play a fuzzy title match.
-                val exact = titles.firstOrNull { anime.malId != null && it.malId == anime.malId }
+                val keys = wanted.map(::animeKey).filter { it.length >= 3 }.toSet()
+                val exact = titles.filter { malId != null && it.malId == malId }.minByOrNull { it.season }
                     ?: titles.filter { candidate ->
-                        candidate.title.equals(anime.searchTitle, ignoreCase = true) || candidate.title.equals(anime.title, ignoreCase = true)
-                    }.singleOrNull()
+                        (listOf(candidate.title) + candidate.alternativeTitles).any { animeKey(it) in keys }
+                    }.let { same -> same.singleOrNull() ?: same.filter { it.type != "MOVIE" }.minByOrNull { it.season }?.takeIf { same.isNotEmpty() } }
                 if (exact != null) loadTitle(exact)
             } catch (e: AnimeifyException) { error = e.message }
             finally { if (isActive) loading = false }
@@ -173,6 +244,9 @@ class AnimeSourcesViewModel(private val container: AppContainer, private val ani
     fun queue(server: String): List<QueueItem> = episodes.map { QueueItem(emptyList(), entry(it, server)) } +
         nextSeason?.let { (next, eps) -> eps.map { QueueItem(emptyList(), entry(it, server, next)) } }.orEmpty()
 }
+
+/** A name reduced to its letters and digits, lower case: «Ao Ashi» and «Aoashi» are the same. */
+private fun animeKey(name: String): String = name.lowercase().filter { it.isLetterOrDigit() }
 
 private val AnimeNavigationJson = Json { ignoreUnknownKeys = true }
 

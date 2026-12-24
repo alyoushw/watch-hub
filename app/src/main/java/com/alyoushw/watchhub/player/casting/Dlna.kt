@@ -29,7 +29,15 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
-internal data class CastLan(val network: Network, val address: Inet4Address) {
+/**
+ * The local network the TV is on. [network] is null when the phone itself is the hotspot (the TV joined the phone's
+ * shared internet): that network is not a Wi-Fi connection Android lists, so its address is read from the hotspot's own
+ * interface and plain sockets are used (traffic to the hotspot's devices stays on it).
+ */
+internal data class CastLan(val network: Network?, val address: Inet4Address) {
+    fun lookup(host: String): List<InetAddress> = network?.getAllByName(host)?.toList() ?: InetAddress.getAllByName(host).toList()
+    fun bind(socket: DatagramSocket) { network?.bindSocket(socket) }
+
     companion object {
         fun find(context: Context): CastLan {
             val cm = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
@@ -40,8 +48,19 @@ internal data class CastLan(val network: Network, val address: Inet4Address) {
                     ?.filterIsInstance<Inet4Address>()?.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress } ?: continue
                 return CastLan(network, address)
             }
-            error("اتصل بشبكة Wi-Fi نفسها المتصل بها التلفاز ثم أعد المحاولة.")
+            hotspot()?.let { return CastLan(null, it) }
+            error("اتصل بشبكة Wi-Fi نفسها المتصل بها التلفاز، أو شغّل نقطة الاتصال من الجوال ووصّل التلفاز عليها، ثم أعد المحاولة.")
         }
+
+        /** The phone's own hotspot address (Samsung «swlan0», others «ap0»/«wlan1»/«softap0»), when it is sharing its internet. */
+        private fun hotspot(): Inet4Address? = runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { it.isUp && !it.isLoopback && HOTSPOT_NAMES.any { p -> it.name.startsWith(p) } }
+                .sortedBy { i -> HOTSPOT_NAMES.indexOfFirst { i.name.startsWith(it) } }
+                .firstNotNullOfOrNull { i -> i.inetAddresses.toList().filterIsInstance<Inet4Address>().firstOrNull { it.isSiteLocalAddress } }
+        }.getOrNull()
+
+        private val HOTSPOT_NAMES = listOf("swlan", "ap", "softap", "wlan", "wigig", "eth")
     }
 }
 
@@ -52,10 +71,11 @@ internal data class DlnaStatus(val playing: Boolean, val positionMs: Long?, val 
 
 /** SSDP MediaRenderer discovery and the standard UPnP AVTransport SOAP actions. */
 internal class Dlna(private val context: Context) {
-    private val clients = java.util.concurrent.ConcurrentHashMap<Network, OkHttpClient>()
-    private fun client(lan: CastLan) = clients.getOrPut(lan.network) { OkHttpClient.Builder().socketFactory(lan.network.socketFactory)
+    private val clients = java.util.concurrent.ConcurrentHashMap<Any, OkHttpClient>()
+    private val HOTSPOT_KEY = Any()
+    private fun client(lan: CastLan) = clients.getOrPut(lan.network ?: HOTSPOT_KEY) { OkHttpClient.Builder().socketFactory(lan.network?.socketFactory ?: javax.net.SocketFactory.getDefault())
         .dns(object : okhttp3.Dns {
-            override fun lookup(hostname: String): List<InetAddress> = lan.network.getAllByName(hostname).toList()
+            override fun lookup(hostname: String): List<InetAddress> = lan.lookup(hostname)
         }).followRedirects(false).followSslRedirects(false)
         .connectTimeout(3, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).callTimeout(8, TimeUnit.SECONDS).build() }
 
@@ -68,7 +88,7 @@ internal class Dlna(private val context: Context) {
             DatagramSocket(null).use { socket ->
                 socket.reuseAddress = true
                 socket.bind(InetSocketAddress(lan.address, 0))
-                lan.network.bindSocket(socket)
+                lan.bind(socket)
                 socket.soTimeout = 600
                 for (target in listOf("urn:schemas-upnp-org:device:MediaRenderer:1", "urn:schemas-upnp-org:service:AVTransport:1")) {
                     val text = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: $target\r\n\r\n"
@@ -86,7 +106,7 @@ internal class Dlna(private val context: Context) {
                         ?.substringAfter(':')?.trim() ?: continue
                     val url = location.toHttpUrlOrNull() ?: continue
                     if (url.username.isNotEmpty() || url.password.isNotEmpty()) continue
-                    if (lan.network.getAllByName(url.host).none { it == packet.address }) continue
+                    if (lan.lookup(url.host).none { it == packet.address }) continue
                     locations[location] = packet.address
                 }
             }
@@ -120,7 +140,7 @@ internal class Dlna(private val context: Context) {
         } ?: return null
         val base = doc.getElementsByTag("URLBase").text().toHttpUrlOrNull() ?: location.toHttpUrlOrNull() ?: return null
         val control = base.resolve(service.getElementsByTag("controlURL").text()) ?: return null
-        if (control.username.isNotEmpty() || control.password.isNotEmpty() || lan.network.getAllByName(control.host).none { it == peer }) return null
+        if (control.username.isNotEmpty() || control.password.isNotEmpty() || lan.lookup(control.host).none { it == peer }) return null
         return DlnaDevice(device.getElementsByTag("UDN").first()?.text().orEmpty().ifBlank { control.toString() },
             device.children().firstOrNull { it.tagName() == "friendlyName" }?.text()?.take(120) ?: "جهاز DLNA",
             control.toString(), service.getElementsByTag("serviceType").text())

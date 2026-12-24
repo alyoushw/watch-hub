@@ -16,6 +16,90 @@ class SettingsStore(context: Context) {
         e.apply()
     }
 
+    /** The title page's extra buttons (Netflix / Prime…, «مصادر إضافية»): off unless turned on in Settings ▸ IPTV. */
+    private val _extraSources = MutableStateFlow(prefs.getBoolean("extra_sources", false))
+    val extraSources: StateFlow<Boolean> = _extraSources.asStateFlow()
+    fun setExtraSources(value: Boolean) {
+        prefs.edit().putBoolean("extra_sources", value).apply()
+        _extraSources.value = value
+    }
+
+    /** «قنواتي»: a bottom tab (when on) with the IPTV folders and channels picked by a long press. */
+    private val _myChannelsTab = MutableStateFlow(prefs.getBoolean("my_channels_tab", false))
+    val myChannelsTab: StateFlow<Boolean> = _myChannelsTab.asStateFlow()
+    fun setMyChannelsTab(value: Boolean) {
+        prefs.edit().putBoolean("my_channels_tab", value).apply()
+        _myChannelsTab.value = value
+    }
+    private val _myChannels = MutableStateFlow(
+        prefs.getString("my_channels", "").orEmpty().split('\n').mapNotNull { MyChannel.decode(it) })
+    val myChannels: StateFlow<List<MyChannel>> = _myChannels.asStateFlow()
+    /** Adds [item] to «قنواتي» (at the end), or takes it out. */
+    fun setMyChannel(item: MyChannel, inside: Boolean) {
+        val next = _myChannels.value.filterNot { it.same(item) } + if (inside) listOf(item) else emptyList()
+        prefs.edit().putString("my_channels", next.joinToString("\n") { it.encode() }).apply()
+        _myChannels.value = next
+        channelsTouched()
+    }
+
+    // ---------- «قنواتي», starred channels and channel folders: synced with the Google account ----------
+
+    /** When this device last changed them (0: never, since they were synced). */
+    val channelsAt: Long get() = prefs.getLong(KEY_CHANNELS_AT, 0)
+    /** Called after every change made on this device (the account sync sends it). */
+    var onChannelsChanged: (() -> Unit)? = null
+    private fun channelsTouched() {
+        prefs.edit().putLong(KEY_CHANNELS_AT, System.currentTimeMillis()).apply()
+        onChannelsChanged?.invoke()
+    }
+
+    /** What is sent to the account: each list as the text it is saved as. */
+    fun channelsBlob(): Map<String, String> = mapOf(
+        "fav" to prefs.getString(KEY_XTREAM_FAV, "").orEmpty(),
+        "folders" to prefs.getString(KEY_XTREAM_FOLDERS, "").orEmpty(),
+        "folderFav" to prefs.getString(KEY_FOLDER_FAV, "").orEmpty(),
+        "mine" to prefs.getString(KEY_MY_CHANNELS, "").orEmpty(),
+    )
+    fun hasChannels(): Boolean = _xtreamFavorites.value.isNotEmpty() || _xtreamFolders.value.isNotEmpty() ||
+        _folderFavorites.value.isNotEmpty() || _myChannels.value.isNotEmpty()
+
+    /** The account's lists, newer than this device's: they replace them. */
+    fun setChannelsFromCloud(b: Map<String, String>, at: Long) {
+        if (at <= channelsAt) return
+        writeChannels(b, at)
+    }
+
+    /**
+     * First meeting of a device that never synced them with an account that has them: both are kept (nothing made on
+     * this device before the sync is lost), stamped now so the joined lists go back to the account.
+     */
+    fun joinChannelsFromCloud(b: Map<String, String>) {
+        val fav = (_xtreamFavorites.value + b["fav"].orEmpty().split(',').filter { it.isNotBlank() }).joinToString(",")
+        val remoteFolders = runCatching { accountsJson.decodeFromString(foldersSerializer, b["folders"].orEmpty()) }.getOrDefault(emptyMap())
+        val folders = (remoteFolders.keys + _xtreamFolders.value.keys).associateWith { k ->
+            (remoteFolders[k].orEmpty() + _xtreamFolders.value[k].orEmpty()).distinct()
+        }
+        val folderFav = (_folderFavorites.value + b["folderFav"].orEmpty().split('\n').filter { it.isNotBlank() }).joinToString("\n")
+        val remoteMine = b["mine"].orEmpty().split('\n').mapNotNull { MyChannel.decode(it) }
+        val mine = (remoteMine + _myChannels.value.filter { l -> remoteMine.none { it.same(l) } }).joinToString("\n") { it.encode() }
+        writeChannels(mapOf("fav" to fav, "folders" to accountsJson.encodeToString(foldersSerializer, folders), "folderFav" to folderFav, "mine" to mine),
+            System.currentTimeMillis())
+    }
+
+    private fun writeChannels(b: Map<String, String>, at: Long) {
+        prefs.edit().putString(KEY_XTREAM_FAV, b["fav"].orEmpty()).putString(KEY_XTREAM_FOLDERS, b["folders"].orEmpty())
+            .putString(KEY_FOLDER_FAV, b["folderFav"].orEmpty()).putString(KEY_MY_CHANNELS, b["mine"].orEmpty())
+            .putLong(KEY_CHANNELS_AT, at).apply()
+        reloadChannels()
+    }
+
+    private fun reloadChannels() {
+        _xtreamFavorites.value = prefs.getString(KEY_XTREAM_FAV, "").orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+        _xtreamFolders.value = loadFolders()
+        _folderFavorites.value = prefs.getString(KEY_FOLDER_FAV, "").orEmpty().split('\n').filter { it.isNotBlank() }.toSet()
+        _myChannels.value = prefs.getString(KEY_MY_CHANNELS, "").orEmpty().split('\n').mapNotNull { MyChannel.decode(it) }
+    }
+
     private val _watchNext = MutableStateFlow(prefs.getBoolean("watch_next", false))
     val watchNext: StateFlow<Boolean> = _watchNext.asStateFlow()
     fun setWatchNext(value: Boolean) {
@@ -161,7 +245,10 @@ class SettingsStore(context: Context) {
     /** Called after the user changes the list here (the account sync uploads it). */
     var onXtreamAccountsChanged: ((List<XtreamAccount>, Long) -> Unit)? = null
 
-    private fun storeAccounts(list: List<XtreamAccount>, updatedAt: Long = System.currentTimeMillis(), fromCloud: Boolean = false) {
+    /** A change made here is always stamped later than anything already known (also from another device), so a device whose clock runs ahead cannot make the others ignore it. */
+    private fun nextXtreamStamp() = maxOf(System.currentTimeMillis(), prefs.getLong(KEY_XTREAM_UPDATED, 0) + 1)
+
+    private fun storeAccounts(list: List<XtreamAccount>, updatedAt: Long = nextXtreamStamp(), fromCloud: Boolean = false) {
         _xtreamAccounts.value = list
         prefs.edit()
             .putString(KEY_XTREAM_ACCOUNTS, accountsJson.encodeToString(accountsSerializer, list))
@@ -210,6 +297,7 @@ class SettingsStore(context: Context) {
         val now = _xtreamFavorites.value.let { if (id in it) it - id else it + id }
         prefs.edit().putString(KEY_XTREAM_FAV, now.joinToString(",")).apply()
         _xtreamFavorites.value = now
+        channelsTouched()
     }
 
     private val _xtreamRecent = MutableStateFlow(
@@ -271,6 +359,7 @@ class SettingsStore(context: Context) {
         val now = _folderFavorites.value.let { if (key in it) it - key else it + key }
         prefs.edit().putString(KEY_FOLDER_FAV, now.joinToString("\n")).apply()
         _folderFavorites.value = now
+        channelsTouched()
     }
 
     // ---------- channel folders ("رياضة", "أخبار", …) ----------
@@ -289,6 +378,7 @@ class SettingsStore(context: Context) {
     private fun storeFolders(map: Map<String, List<String>>) {
         prefs.edit().putString(KEY_XTREAM_FOLDERS, accountsJson.encodeToString(foldersSerializer, map)).apply()
         _xtreamFolders.value = map
+        channelsTouched()
     }
 
     fun createFolder(name: String) {
@@ -316,7 +406,7 @@ class SettingsStore(context: Context) {
     // ---------- profiles (guest / signed-in account) ----------
 
     /** The settings that belong to a person (not to the device): kept apart for the guest and each account. */
-    private val profileStringKeys = listOf(KEY_XTREAM_ACCOUNTS, KEY_XTREAM_ACTIVE, KEY_XTREAM_FAV, KEY_XTREAM_RECENT, KEY_XTREAM_FOLDERS, KEY_FOLDER_FAV)
+    private val profileStringKeys = listOf(KEY_XTREAM_ACCOUNTS, KEY_XTREAM_ACTIVE, KEY_XTREAM_FAV, KEY_XTREAM_RECENT, KEY_XTREAM_FOLDERS, KEY_FOLDER_FAV, KEY_MY_CHANNELS)
 
     /**
      * Puts [from]'s personal settings aside (or drops them when [discard]) and brings back [to]'s
@@ -332,17 +422,37 @@ class SettingsStore(context: Context) {
         if (discard) e.remove("$KEY_XTREAM_UPDATED@$from") else e.putLong("$KEY_XTREAM_UPDATED@$from", prefs.getLong(KEY_XTREAM_UPDATED, 0))
         e.putLong(KEY_XTREAM_UPDATED, prefs.getLong("$KEY_XTREAM_UPDATED@$to", 0))
         e.remove("$KEY_XTREAM_UPDATED@$to")
+        if (discard) e.remove("$KEY_CHANNELS_AT@$from") else e.putLong("$KEY_CHANNELS_AT@$from", prefs.getLong(KEY_CHANNELS_AT, 0))
+        e.putLong(KEY_CHANNELS_AT, prefs.getLong("$KEY_CHANNELS_AT@$to", 0))
+        e.remove("$KEY_CHANNELS_AT@$to")
         // A profile without accounts starts empty (not from the single account of old versions).
         if (prefs.getString("$KEY_XTREAM_ACCOUNTS@$to", null) == null) e.putString(KEY_XTREAM_ACCOUNTS, "[]")
         e.remove(KEY_XTREAM_HOST).remove(KEY_XTREAM_USER).remove(KEY_XTREAM_PASS)
+        // The Kora VIP login is a person's own: it must not follow the device to another account.
+        for (k in listOf("kora_vip_user", "kora_vip_pass", "match_leagues", "match_teams")) {
+            if (discard) e.remove("$k@$from") else e.putString("$k@$from", prefs.getString(k, null))
+            e.putString(k, prefs.getString("$k@$to", null))
+            e.remove("$k@$to")
+        }
+        if (discard) e.remove("kora_vip_at@$from") else e.putLong("kora_vip_at@$from", prefs.getLong("kora_vip_at", 0))
+        e.putLong("kora_vip_at", prefs.getLong("kora_vip_at@$to", 0))
+        e.remove("kora_vip_at@$to")
+        if (discard) e.remove("match_at@$from") else e.putLong("match_at@$from", prefs.getLong("match_at", 0))
+        e.putLong("match_at", prefs.getLong("match_at@$to", 0))
+        e.remove("match_at@$to")
         e.commit()
+        _koraVipUser.value = prefs.getString("kora_vip_user", "").orEmpty()
+        _koraVipPass.value = prefs.getString("kora_vip_pass", "").orEmpty()
+        _matchLeagues.value = splitSet(prefs.getString("match_leagues", ""))
+        _matchTeams.value = splitSet(prefs.getString("match_teams", ""))
         reloadProfile()
     }
 
     /** Forgets this profile's Xtream accounts, favourite and recent channels. */
     fun clearProfile() {
         prefs.edit().putString(KEY_XTREAM_ACCOUNTS, "[]").remove(KEY_XTREAM_ACTIVE).remove(KEY_XTREAM_FAV)
-            .remove(KEY_XTREAM_RECENT).remove(KEY_XTREAM_FOLDERS).remove(KEY_FOLDER_FAV).putLong(KEY_XTREAM_UPDATED, 0).commit()
+            .remove(KEY_XTREAM_RECENT).remove(KEY_XTREAM_FOLDERS).remove(KEY_FOLDER_FAV).remove(KEY_MY_CHANNELS).putLong(KEY_XTREAM_UPDATED, 0)
+            .putLong(KEY_CHANNELS_AT, 0).commit()
         reloadProfile()
     }
 
@@ -353,6 +463,7 @@ class SettingsStore(context: Context) {
         _xtreamRecent.value = prefs.getString(KEY_XTREAM_RECENT, "").orEmpty().split(',').filter { it.isNotBlank() }
         _xtreamFolders.value = loadFolders()
         _folderFavorites.value = prefs.getString(KEY_FOLDER_FAV, "").orEmpty().split('\n').filter { it.isNotBlank() }.toSet()
+        _myChannels.value = prefs.getString(KEY_MY_CHANNELS, "").orEmpty().split('\n').mapNotNull { MyChannel.decode(it) }
     }
 
     fun setApiKey(value: String) {
@@ -375,6 +486,22 @@ class SettingsStore(context: Context) {
         val v = value.trim().trimEnd('/').let { if (it.isNotEmpty() && !it.startsWith("http")) "https://$it" else it }
         prefs.edit().putString(KEY_WEB_URL, v).apply()
         _webUrl.value = v.ifEmpty { DEFAULT_WEB_URL }
+    }
+
+    /** Kora as its own tab between the channels and the favourites: off until switched on in the Kora settings. */
+    private val _koraTab = MutableStateFlow(prefs.getBoolean("kora_tab", false))
+    val koraTab: StateFlow<Boolean> = _koraTab.asStateFlow()
+    fun setKoraTab(value: Boolean) {
+        prefs.edit().putBoolean("kora_tab", value).apply()
+        _koraTab.value = value
+    }
+
+    /** LodyNet as an extra watch source: off until the owner switches it on (experimental). */
+    private val _lodynetEnabled = MutableStateFlow(prefs.getBoolean("lodynet_enabled", false))
+    val lodynetEnabled: StateFlow<Boolean> = _lodynetEnabled.asStateFlow()
+    fun setLodynetEnabled(value: Boolean) {
+        prefs.edit().putBoolean("lodynet_enabled", value).apply()
+        _lodynetEnabled.value = value
     }
 
     private val _torrentIndexEnabled = MutableStateFlow(prefs.getBoolean("torrent_index_enabled", true))
@@ -403,7 +530,11 @@ class SettingsStore(context: Context) {
     }
 
     /** The «كوره» site; empty means the built-in address. */
-    private val _koraUrl = MutableStateFlow(prefs.getString("kora_url", "").orEmpty())
+    private val _koraUrl = MutableStateFlow(newVip(prefs.getString("kora_url", "").orEmpty()))
+
+    /** The old VIP address (plain http) becomes the new fixed secure one. */
+    private fun newVip(url: String): String =
+        if (url.trimEnd('/').equals("http://majed-vip.site", ignoreCase = true)) "https://majed-vip.site" else url
     val koraUrl: StateFlow<String> = _koraUrl.asStateFlow()
     val koraUrlUpdatedAt: Long get() = prefs.getLong("kora_url_at", 0)
     /** The account sync: the «كوره» address, and its saved login (cookies), follow the Google account. */
@@ -411,17 +542,81 @@ class SettingsStore(context: Context) {
     fun setKoraUrl(value: String) {
         var url = value.trim()
         if (url.isNotEmpty() && !url.startsWith("http://") && !url.startsWith("https://")) url = "https://$url"
+        url = newVip(url)
         prefs.edit().putString("kora_url", url).putLong("kora_url_at", System.currentTimeMillis()).apply()
         _koraUrl.value = url
         onKoraChanged?.invoke()
     }
-    fun setKoraUrlFromCloud(url: String, at: Long) {
+    fun setKoraUrlFromCloud(cloudUrl: String, at: Long) {
         if (at <= koraUrlUpdatedAt) return
+        val url = newVip(cloudUrl)
         prefs.edit().putString("kora_url", url).putLong("kora_url_at", at).apply()
         _koraUrl.value = url
     }
 
+    /** VIP auto-login: the user's own Majed Sport credentials, kept only in their synced account
+     *  so each device logs in by itself and nobody else's app ever sees them. */
+    private val _koraVipUser = MutableStateFlow(prefs.getString("kora_vip_user", "").orEmpty())
+    val koraVipUser: StateFlow<String> = _koraVipUser.asStateFlow()
+    private val _koraVipPass = MutableStateFlow(prefs.getString("kora_vip_pass", "").orEmpty())
+    val koraVipPass: StateFlow<String> = _koraVipPass.asStateFlow()
+    val koraVipUpdatedAt: Long get() = prefs.getLong("kora_vip_at", 0)
+    fun setKoraVip(user: String, pass: String) {
+        val u = user.trim(); val p = pass.trim()
+        prefs.edit().putString("kora_vip_user", u).putString("kora_vip_pass", p).putLong("kora_vip_at", System.currentTimeMillis()).apply()
+        _koraVipUser.value = u; _koraVipPass.value = p
+        onKoraChanged?.invoke()
+    }
+    fun setKoraVipFromCloud(user: String, pass: String, at: Long) {
+        if (at <= koraVipUpdatedAt) return
+        prefs.edit().putString("kora_vip_user", user).putString("kora_vip_pass", pass).putLong("kora_vip_at", at).apply()
+        _koraVipUser.value = user; _koraVipPass.value = pass
+    }
 
+
+
+    /**
+     * «مبارياتي»: the leagues and clubs whose matches show in the «مباريات» tab. Kept as comma-joined text; clubs as
+     * "<league slug>:<team id>". The account sync carries them to every device.
+     */
+    private val _matchLeagues = MutableStateFlow(splitSet(prefs.getString("match_leagues", "")))
+    val matchLeagues: StateFlow<Set<String>> = _matchLeagues.asStateFlow()
+    private val _matchTeams = MutableStateFlow(splitSet(prefs.getString("match_teams", "")))
+    val matchTeams: StateFlow<Set<String>> = _matchTeams.asStateFlow()
+    val matchPrefsUpdatedAt: Long get() = prefs.getLong("match_at", 0)
+    var onMatchPrefsChanged: (() -> Unit)? = null
+    private fun splitSet(raw: String?): Set<String> = raw.orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+    fun setMatchPrefs(leagues: Set<String>, teams: Set<String>) {
+        prefs.edit().putString("match_leagues", leagues.joinToString(",")).putString("match_teams", teams.joinToString(","))
+            .putLong("match_at", System.currentTimeMillis()).apply()
+        _matchLeagues.value = leagues; _matchTeams.value = teams
+        onMatchPrefsChanged?.invoke()
+    }
+    fun setMatchPrefsFromCloud(leagues: Set<String>, teams: Set<String>, at: Long) {
+        if (at <= matchPrefsUpdatedAt) return
+        prefs.edit().putString("match_leagues", leagues.joinToString(",")).putString("match_teams", teams.joinToString(","))
+            .putLong("match_at", at).apply()
+        _matchLeagues.value = leagues; _matchTeams.value = teams
+    }
+
+    /**
+     * Servers hidden from the channel lists, as «accountId\u0001channelId\u0001shown name». The account sync carries them
+     * to every device, so a wrong feed hidden once never comes back.
+     */
+    private val _hiddenChannels = MutableStateFlow(prefs.getString("hidden_channels", "").orEmpty().split('\n').filter { it.isNotBlank() }.toSet())
+    val hiddenChannels: StateFlow<Set<String>> = _hiddenChannels.asStateFlow()
+    val hiddenChannelsAt: Long get() = prefs.getLong("hidden_channels_at", 0)
+    var onHiddenChannelsChanged: (() -> Unit)? = null
+    fun setHiddenChannels(v: Set<String>) {
+        prefs.edit().putString("hidden_channels", v.joinToString("\n")).putLong("hidden_channels_at", System.currentTimeMillis()).apply()
+        _hiddenChannels.value = v
+        onHiddenChannelsChanged?.invoke()
+    }
+    fun setHiddenChannelsFromCloud(v: Set<String>, at: Long) {
+        if (at <= hiddenChannelsAt) return
+        prefs.edit().putString("hidden_channels", v.joinToString("\n")).putLong("hidden_channels_at", at).apply()
+        _hiddenChannels.value = v
+    }
 
     private val _sourceCatalogue = MutableStateFlow(prefs.getString("source_catalogue", "").orEmpty())
     val sourceCatalogue: StateFlow<String> = _sourceCatalogue.asStateFlow()
@@ -439,6 +634,16 @@ class SettingsStore(context: Context) {
     fun setThemeMode(value: String) {
         prefs.edit().putString(KEY_THEME, value).apply()
         _themeMode.value = value
+    }
+
+    private val _screensaver = MutableStateFlow(prefs.getInt("screensaver_min", 10))
+
+    /** TV: minutes without a remote press before the waiting screen shows (0 = off). */
+    val screensaverMinutes: StateFlow<Int> = _screensaver.asStateFlow()
+
+    fun setScreensaverMinutes(value: Int) {
+        prefs.edit().putInt("screensaver_min", value).apply()
+        _screensaver.value = value
     }
 
     private val _accent = MutableStateFlow(prefs.getString(KEY_ACCENT, "gold") ?: "gold")
@@ -475,5 +680,7 @@ class SettingsStore(context: Context) {
         const val KEY_SEEDED = "accounts_seeded"
         const val KEY_LIVE_FOLDER_UI = "live_folder_ui"
         const val KEY_FOLDER_FAV = "folder_favorites"
+        const val KEY_MY_CHANNELS = "my_channels"
+        const val KEY_CHANNELS_AT = "channels_at"
     }
 }

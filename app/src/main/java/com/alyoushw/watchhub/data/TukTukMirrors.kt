@@ -64,7 +64,10 @@ object TukTukMirrors {
                 val o = m.jsonObject
                 val link = o["link"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 val name = o["symbol"]?.jsonPrimitive?.contentOrNull ?: o["driver"]?.jsonPrimitive?.contentOrNull ?: "سيرفر"
-                Mirror(label, name, if (link.startsWith("//")) "https:$link" else link)
+                val url = if (link.startsWith("//")) "https:$link" else link
+                // Servers that lead to adult-advert pages are never listed (not even as a web link).
+                if (BlockedSources.blocked(name, url) || BlockedSources.blocked(o["driver"]?.jsonPrimitive?.contentOrNull.orEmpty(), url)) return@mapNotNull null
+                Mirror(label, name, url)
             }
         }
         withContext(Dispatchers.Main) { onProgress("لقينا ${mirrors.size} سيرفر بـ ${qualities.size} جودة، نجربها…") }

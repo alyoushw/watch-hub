@@ -84,23 +84,27 @@ class Updater(private val context: Context) {
             prefs.edit().remove(KEY_DISMISSED).apply()
             _available.value = null
         }
+        // «Watch Hub IPTV» has its own releases («iptv-N», never "latest"): it reads the list and takes the newest of its own.
+        val lite = BuildConfig.IS_LITE
+        val tag = if (lite) "iptv-" else "build-"
+        val list = manual || lite
         val found = runCatching {
             http.newCall(
                 // The automatic check reads only the "latest" release (a silent release is skipped, so nobody
                 // gets a notice). The Settings button also sees silent releases: it takes the newest build-N.
-                Request.Builder().url(if (manual) RELEASES else LATEST).header("Accept", "application/vnd.github+json").build(),
+                Request.Builder().url(if (list) RELEASES else LATEST).header("Accept", "application/vnd.github+json").build(),
             ).execute().use { res ->
                 if (!res.isSuccessful) return@use null
                 val text = res.body?.string().orEmpty()
-                val o = if (manual) {
+                val o = if (list) {
                     json.parseToJsonElement(text).jsonArray.map { it.jsonObject }
                         .filter { it["draft"]?.jsonPrimitive?.let { p -> p.contentOrNull == "true" } != true &&
                             it["prerelease"]?.jsonPrimitive?.let { p -> p.contentOrNull == "true" } != true }
-                        .filter { it["tag_name"]?.jsonPrimitive?.contentOrNull?.startsWith("build-") == true }
-                        .maxByOrNull { it["tag_name"]?.jsonPrimitive?.contentOrNull?.removePrefix("build-")?.toIntOrNull() ?: 0 }
+                        .filter { it["tag_name"]?.jsonPrimitive?.contentOrNull?.startsWith(tag) == true }
+                        .maxByOrNull { it["tag_name"]?.jsonPrimitive?.contentOrNull?.removePrefix(tag)?.toIntOrNull() ?: 0 }
                         ?: return@use null
                 } else json.parseToJsonElement(text).jsonObject
-                val build = o["tag_name"]?.jsonPrimitive?.contentOrNull?.removePrefix("build-")?.toIntOrNull() ?: return@use null
+                val build = o["tag_name"]?.jsonPrimitive?.contentOrNull?.removePrefix(tag)?.toIntOrNull() ?: return@use null
                 // Clean shown version from the release name, e.g. "Watch Hub v7" → "7".
                 val version = o["name"]?.jsonPrimitive?.contentOrNull?.let { Regex("v\\s*(\\d+)").find(it)?.groupValues?.get(1) }
                 val apk = o["assets"]?.jsonArray?.map { it.jsonObject }
@@ -108,7 +112,7 @@ class Updater(private val context: Context) {
                     ?.get("browser_download_url")?.jsonPrimitive?.contentOrNull ?: return@use null
                 val notes = o["body"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                     ?: runCatching { // The release has no text: use the notes file committed with that build.
-                        http.newCall(Request.Builder().url("$NOTES/build-$build/docs/whats-new.md").build()).execute().use { r ->
+                        http.newCall(Request.Builder().url("$NOTES/$tag$build/docs/whats-new.md").build()).execute().use { r ->
                             r.body?.string()?.takeIf { r.isSuccessful && it.isNotBlank() }
                         }
                     }.getOrNull()
@@ -119,6 +123,46 @@ class Updater(private val context: Context) {
         val newer = found?.takeIf { currentBuild > 0 && it.build > currentBuild }
         _available.value = newer
         newer
+    }
+
+    /** The newest official (published) build number, as the app's own version code counts it (100 + build), or null. */
+    suspend fun latestOfficialCode(): Int? = withContext(Dispatchers.IO) {
+        runCatching {
+            http.newCall(Request.Builder().url(LATEST).header("Accept", "application/vnd.github+json").build()).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject["tag_name"]?.jsonPrimitive?.contentOrNull
+                    ?.removePrefix("build-")?.toIntOrNull()?.let { 100 + it }
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * How many times the app was downloaded from GitHub for each shown version from [from] on (all builds of a version
+     * together: the in-app update, the link and the owner's own silent builds), or null when GitHub did not answer.
+     */
+    suspend fun downloadsByVersion(from: Int): Map<Int, Int>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val out = sortedMapOf<Int, Int>()
+            for (page in 1..6) {
+                val arr = http.newCall(
+                    Request.Builder().url("https://api.github.com/repos/alyoushw/watch-hub/releases?per_page=100&page=$page")
+                        .header("Accept", "application/vnd.github+json").build(),
+                ).execute().use { res ->
+                    if (!res.isSuccessful) throw IllegalStateException("HTTP ${res.code}")
+                    json.parseToJsonElement(res.body?.string().orEmpty()).jsonArray
+                }
+                for (e in arr) {
+                    val o = e.jsonObject
+                    val name = o["name"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+                    val v = Regex("^Watch Hub v(\\d+)$").find(name)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                    if (v < from) continue
+                    val n = runCatching { o["assets"]?.jsonArray?.sumOf { it.jsonObject["download_count"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0 } }.getOrNull() ?: 0
+                    out[v] = (out[v] ?: 0) + n
+                }
+                if (arr.size < 100) break
+            }
+            out.toMap()
+        }.getOrNull()
     }
 
     /** "لاحقاً": hides this build's card until a newer one comes. */

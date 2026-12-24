@@ -74,16 +74,20 @@ fun UpdateNotice() {
     }
 
     val u: AppUpdate = update ?: return
-    if (hidden || updater.wasDismissed(u) && progress == null) return
+    // A build whose notes carry «[إجباري]» must be installed: no «لاحقاً», and the app stays behind this window.
+    val forced = u.notes?.contains("[إجباري]") == true
+    if (!forced && (hidden || updater.wasDismissed(u) && progress == null)) return
     val downloading = progress != null
 
     AlertDialog(
-        onDismissRequest = { if (!downloading) hidden = true },
-        title = { Text("يوجد تحديث جديد") },
+        onDismissRequest = { if (!downloading && !forced) hidden = true },
+        properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress = !forced, dismissOnClickOutside = !forced),
+        title = { Text(if (forced) "تحديث مطلوب" else "يوجد تحديث جديد") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("النسخة ${u.version?.let { "v$it" } ?: u.build} جاهزة (عندك ${updater.currentVersion}).")
-                u.notes?.let { notes ->
+                if (forced) Text("هذا التحديث ضروري عشان يشتغل التطبيق صح. حدّث وكمّل.", fontWeight = FontWeight.Bold)
+                u.notes?.replace("[إجباري]", "")?.let { notes ->
                     // What is new in this build (release notes, or docs/whats-new.md at its tag).
                     Text(
                         notes.trim(),
@@ -131,7 +135,7 @@ fun UpdateNotice() {
             ) { Text(if (canInstall) "تحديث" else "اسمح بالتثبيت", fontWeight = FontWeight.Bold) }
         },
         dismissButton = {
-            if (!downloading) {
+            if (!downloading && !forced) {
                 TextButton(modifier = Modifier.focusFrame(), onClick = { updater.dismiss(u) }) { Text("لاحقاً") }
             }
         },

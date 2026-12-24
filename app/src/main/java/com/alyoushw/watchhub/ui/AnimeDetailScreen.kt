@@ -78,6 +78,7 @@ import com.alyoushw.watchhub.data.WatchItem
 import com.alyoushw.watchhub.data.WatchStatus
 import com.alyoushw.watchhub.data.openInService
 import com.alyoushw.watchhub.data.openUrl
+import com.alyoushw.watchhub.data.openYouTubeVideo
 import com.alyoushw.watchhub.data.searchOn
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -88,6 +89,8 @@ class AnimeDetailViewModel(private val container: AppContainer, private val id: 
     var error by mutableStateOf<String?>(null)
         private set
     var characters by mutableStateOf<List<JCharacterRole>>(emptyList())
+    /** Animeify's own rating of this anime (same MyAnimeList id), when it gives one. */
+    var animeifyRating by mutableStateOf<Pair<Double, Int>?>(null)
         private set
     var reviews by mutableStateOf<List<JReview>>(emptyList())
         private set
@@ -114,6 +117,12 @@ class AnimeDetailViewModel(private val container: AppContainer, private val id: 
             if (container.store.data.value.watchlist.any { it.key == key }) {
                 container.store.updateWatch(key) { main.toWatchItem(it) }
             }
+            launch {
+                animeifyRating = listOfNotNull(main.title, main.titleEnglish).distinct().firstNotNullOfOrNull { n ->
+                    runCatching { container.animeify.search(n, false) + container.animeify.search(n, true) }.getOrNull()
+                        ?.firstOrNull { it.malId == id && it.rating != null }
+                }?.let { it.rating!! to it.ratingOutOf }
+            }
             // Extras load one by one after the main page is on screen (Jikan is rate limited).
             try {
                 val all = container.jikan.characters(id)
@@ -139,7 +148,7 @@ class AnimeDetailViewModel(private val container: AppContainer, private val id: 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AnimeDetailScreen(id: Int, onBack: () -> Unit, onOpen: (MediaType, Int) -> Unit, onOpenAnime: (AnimeLookup) -> Unit = {}, onOpenSources: (SourceLookup) -> Unit = {}) {
+fun AnimeDetailScreen(id: Int, onBack: () -> Unit, onOpen: (MediaType, Int) -> Unit, onOpenAnime: (AnimeLookup) -> Unit = {}, onOpenSources: (SourceLookup) -> Unit = {}, onOpenXtreamSeries: (String) -> Unit = {}) {
     val container = appContainer()
     val vm: AnimeDetailViewModel = viewModel { AnimeDetailViewModel(container, id) }
     val anime = vm.anime
@@ -159,7 +168,7 @@ fun AnimeDetailScreen(id: Int, onBack: () -> Unit, onOpen: (MediaType, Int) -> U
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
-                anime != null -> AnimeContent(vm, anime, onOpen, onOpenAnime, onOpenSources)
+                anime != null -> AnimeContent(vm, anime, onOpen, onOpenAnime, onOpenSources, onOpenXtreamSeries)
                 vm.error != null -> MessageBox(vm.error.orEmpty(), actionLabel = "حاول مرة ثانية", onAction = vm::load)
                 else -> CenteredLoading()
             }
@@ -169,7 +178,7 @@ fun AnimeDetailScreen(id: Int, onBack: () -> Unit, onOpen: (MediaType, Int) -> U
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AnimeContent(vm: AnimeDetailViewModel, anime: JAnime, onOpen: (MediaType, Int) -> Unit, onOpenAnime: (AnimeLookup) -> Unit, onOpenSources: (SourceLookup) -> Unit) {
+private fun AnimeContent(vm: AnimeDetailViewModel, anime: JAnime, onOpen: (MediaType, Int) -> Unit, onOpenAnime: (AnimeLookup) -> Unit, onOpenSources: (SourceLookup) -> Unit, onOpenXtreamSeries: (String) -> Unit = {}) {
     val container = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -183,16 +192,27 @@ private fun AnimeContent(vm: AnimeDetailViewModel, anime: JAnime, onOpen: (Media
         contentPadding = PaddingValues(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        item { AnimeHeader(anime) }
+        item { AnimeHeader(anime, vm.animeifyRating) }
 
-        item { Column(Modifier.padding(horizontal = 16.dp)) {
-            val lookup = anime.animeLookup()
-            SourceWatchButton(SourceLookup(SourceQuery(if (lookup.movie) MediaType.MOVIE else MediaType.ANIME, anime.malId, lookup.searchTitle,
-                0, searchTitle = lookup.title), lookup.title, lookup.overview, lookup.overviewIsEnglish, lookup.poster, providerId = "4u"),
-                onOpenSources, Modifier.fillMaxWidth(), label = "4U")
-        } }
 
         item { Column(Modifier.padding(horizontal = 16.dp)) { AnimeifyWatchButton(anime.animeLookup(), onOpenAnime, Modifier.fillMaxWidth()) } }
+
+        // Also offer the anime from the owner's IPTV accounts when it is there (matched by title).
+        item {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                val lookup = anime.animeLookup()
+                XtreamWatchButton(
+                    isSeries = !lookup.movie,
+                    tmdbId = 0,
+                    // Try every known name (English, romaji, Japanese) so it is found however the
+                    // account lists it; the button stays visible and keeps checking either way.
+                    titles = listOfNotNull(anime.titleEnglish, anime.title, anime.titleJapanese, anime.displayTitle)
+                        .map { it.trim() }.filter { it.isNotBlank() }.distinct(),
+                    year = anime.year?.toString(),
+                    onOpenSeries = onOpenXtreamSeries,
+                )
+            }
+        }
 
         item {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -224,7 +244,7 @@ private fun AnimeContent(vm: AnimeDetailViewModel, anime: JAnime, onOpen: (Media
         }
 
         anime.trailer?.youtubeId?.takeIf { it.isNotBlank() }?.let { youtubeId ->
-            item { Trailers(listOf(Trailer(youtubeId, "الإعلان الرسمي"))) { context.openUrl(it.url) } }
+            item { Trailers(listOf(Trailer(youtubeId, "الإعلان الرسمي"))) { context.openYouTubeVideo(it.key) } }
         }
 
         item { AnimeStory(anime) }
@@ -236,6 +256,7 @@ private fun AnimeContent(vm: AnimeDetailViewModel, anime: JAnime, onOpen: (Media
         }
 
         item { AnimeScore(anime) }
+        item { AnimeifyComments(listOfNotNull(anime.title, anime.titleEnglish), anime.type == "Movie", anime.malId) }
 
         if (vm.reviews.isNotEmpty()) {
             item {
@@ -272,7 +293,7 @@ private fun AnimeContent(vm: AnimeDetailViewModel, anime: JAnime, onOpen: (Media
 }
 
 @Composable
-private fun AnimeHeader(anime: JAnime) {
+private fun AnimeHeader(anime: JAnime, animeify: Pair<Double, Int>? = null) {
     Column {
         Row(
             Modifier.padding(16.dp),
@@ -304,6 +325,13 @@ private fun AnimeHeader(anime: JAnime) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.secondary,
                         fontWeight = FontWeight.Bold,
+                    )
+                }
+                animeify?.let { (r, of) ->
+                    Text(
+                        String.format(Locale.US, "%.1f", r) + " / $of · تقييم أنمي فاي",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 BadgeRow(anime.directLinks().keys.toList())

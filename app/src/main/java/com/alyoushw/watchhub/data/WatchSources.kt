@@ -20,6 +20,10 @@ data class SourceQuery(
     val type: MediaType, val tmdbId: Int, val originalTitle: String, val year: Int,
     val season: Int? = null, val episode: Int? = null, val imdbId: String? = null, val searchTitle: String? = null,
     val seasonYear: Int? = null,
+    /** TMDB's country of origin (ISO, e.g. "KR") and original language: a shared title must be the right version (Korean, not American). */
+    val country: String? = null, val language: String? = null,
+    /** The Arabic name (TMDB's): Arabic sites often know a show only by it («المؤسس عثمان»). */
+    val arabicTitle: String? = null,
 ) {
     val valid: Boolean get() = type in setOf(MediaType.MOVIE, MediaType.TV) && tmdbId > 0 &&
         originalTitle.isNotBlank() && year in 1888..2200 &&
@@ -59,6 +63,7 @@ data class WatchSource(
 ) {
     fun compatible(query: SourceQuery): Boolean = this.query.matches(query) && Regex("[\\p{L}\\p{N}_.:-]{1,160}").matches(id) &&
         Regex("[a-zA-Z0-9_.:-]{1,80}").matches(providerId) && attribution.isNotBlank() && licenceUrl.toHttpUrlOrNull() != null &&
+        variants.none { BlockedSources.blocked(it.label, it.url) } && webLinks.none { BlockedSources.blocked(it.label, it.url) } &&
         (variants.isNotEmpty() || webLinks.isNotEmpty()) && webLinks.all { it.label.isNotBlank() && it.url.toHttpUrlOrNull()?.isHttps == true } && variants.all { variant ->
             variant.id.isNotBlank() && if (variant.transport == SourceTransport.MAGNET) magnetHash(variant.url) != null
             else variant.url.toHttpUrlOrNull() != null
@@ -229,7 +234,7 @@ class StreamProbe(private val http: OkHttpClient = SourceHttp.client, private va
 }
 
 internal object SourceHttp {
-    val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
+    val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).dns(SafeDns).build()
     fun read(http: OkHttpClient, url: String, limit: Int): String = bytes(http, url, limit).toString(Charsets.UTF_8)
     fun bytes(http: OkHttpClient, url: String, limit: Int): ByteArray = http.newCall(Request.Builder().url(url).build()).execute().use { res ->
         if (!res.isSuccessful) throw SourceException("المصدر أعاد HTTP ${res.code}")

@@ -6,4 +6,4 @@ WORKDIR /app
 COPY . .
 RUN deno cache server.ts
 EXPOSE 8000
-CMD ["run", "--allow-net", "--allow-read", "--allow-env", "--allow-run=ffmpeg,ffprobe", "--allow-write=/tmp/remux", "server.ts"]
+CMD ["run", "--allow-net", "--allow-read", "--allow-env", "--allow-run=ffmpeg,ffprobe", "--allow-write=/tmp/remux,/tmp/watchhub-data,/data", "server.ts"]

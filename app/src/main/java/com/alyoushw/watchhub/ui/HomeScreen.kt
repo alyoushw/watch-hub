@@ -406,6 +406,7 @@ fun HomeScreen(
     onOpenXtreamSeries: (String) -> Unit = {},
     onOpenAnime: (AnimeLookup) -> Unit = {},
     onLiveChange: (Boolean) -> Unit = {},
+    onOpenEpisode: ((com.alyoushw.watchhub.data.WatchEntry) -> Unit)? = null,
 ) {
     val container = appContainer()
     val vm: HomeViewModel = viewModel { HomeViewModel(container) }
@@ -423,6 +424,9 @@ fun HomeScreen(
     }
 
     var live by rememberSaveable { mutableStateOf(false) }
+    // «مباريات»: the matches, tables and clubs tab (full page, like «مباشر»).
+    var matchesTab by rememberSaveable { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = matchesTab) { matchesTab = false }
     // «مباشر» takes the whole screen (no bottom bar); Back returns to the series tab.
     LaunchedEffect(live) { onLiveChange(live) }
     androidx.activity.compose.BackHandler(enabled = live) { live = false }
@@ -442,19 +446,29 @@ fun HomeScreen(
         MediaType.MOVIE -> setOf(WatchEntry.MOVIE, WatchEntry.ANIME)
         else -> setOf(WatchEntry.ANIME)
     }
+    // The chosen tab, so the remote's «up» from the banner / first row (and «left» from the side rail's
+    // first item) lands exactly on it.
+    val tabFocus = HomeTabsFocus
+    // TV: after OK on a tab the page is rebuilt; keep the remote on that tab instead of the side rail.
+    val restoreTabFocus = remember { mutableStateOf(false) }
     val header: @Composable () -> Unit = {
         HeroTabs(
             selected = vm.type,
-            onSelect = { live = false; vm.selectType(it) },
+            onSelect = { live = false; matchesTab = false; vm.selectType(it) },
             onRefresh = { vm.refresh(); if (vm.type == MediaType.ANIME && !live) animeUpdates.refresh(true) },
             live = live,
-            onLive = { live = true },
+            onLive = { live = true; matchesTab = false },
+            matches = matchesTab,
+            onMatches = { matchesTab = true; live = false },
+            selectedFocus = tabFocus,
+            restoreFocus = if (isTv()) restoreTabFocus else null,
         )
     }
     // A sideways swipe on empty space moves to the next tab (مباشر · مسلسلات · أفلام · أنمي), so
     // a car screen needs no aim at the small tab names. Rows that scroll sideways keep their swipe.
     val order = listOf<MediaType?>(null, MediaType.TV, MediaType.MOVIE, MediaType.ANIME)
     fun moveTab(step: Int) {
+        if (matchesTab) return
         val now = if (live) 0 else order.indexOf(vm.type).coerceAtLeast(1)
         val next = (now + step).coerceIn(0, order.lastIndex)
         if (next == now) return
@@ -484,6 +498,11 @@ fun HomeScreen(
         when {
             // Phones: «مباشر» fills the screen alone; Back brings the tabs again. TVs keep the tabs.
             // «مباشر» keeps the home tabs on top (one tap to series/films); held sideways the lists take the full height.
+            matchesTab -> Column(Modifier.fillMaxSize()) {
+                header()
+                MatchesScreen(onOpenMatchSettings = { container.openMatchSettings.value = true })
+            }
+
             live -> Column(if (tv || !isWideShort()) Modifier else Modifier.statusBarsPadding()) {
                 if (tv || !isWideShort()) header()
                 XtreamLiveChannels(onOpenSettings)
@@ -494,7 +513,7 @@ fun HomeScreen(
                 // "تابع المشاهدة" never waits for (or depends on) the TMDB rows.
                 ContinueWatchingRow(onOpenXtreamSeries, continueKinds, onOpenTitle = onOpen, onOpenLive = { live = true },
                     onOpenAnime = { onOpenAnime(it.animeLookup()) },
-                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null })
+                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null }, onOpenEpisode = onOpenEpisode)
                 MessageBox(
                     title = "خدمة المحتوى غير متاحة",
                     body = "تعذر تهيئة بيانات المحتوى في هذه النسخة. ثبّت آخر تحديث للتطبيق.",
@@ -505,7 +524,7 @@ fun HomeScreen(
                 header()
                 ContinueWatchingRow(onOpenXtreamSeries, continueKinds, onOpenTitle = onOpen, onOpenLive = { live = true },
                     onOpenAnime = { onOpenAnime(it.animeLookup()) },
-                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null })
+                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null }, onOpenEpisode = onOpenEpisode)
                 CenteredLoading()
             }
 
@@ -513,7 +532,7 @@ fun HomeScreen(
                 header()
                 ContinueWatchingRow(onOpenXtreamSeries, continueKinds, onOpenTitle = onOpen, onOpenLive = { live = true },
                     onOpenAnime = { onOpenAnime(it.animeLookup()) },
-                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null })
+                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null }, onOpenEpisode = onOpenEpisode)
                 MessageBox(vm.error.orEmpty(), actionLabel = "حاول مرة ثانية", onAction = vm::refresh)
             }
 
@@ -541,11 +560,12 @@ fun HomeScreen(
                             items = hero?.items.orEmpty(),
                             header = header,
                             onOpen = { item -> item.type?.let { onOpen(it, item.id) } },
+                            tabFocus = tabFocus,
                         )
                     }
                     item(key = "continue") { ContinueWatchingRow(onOpenXtreamSeries, continueKinds, onOpenTitle = onOpen, onOpenLive = { live = true },
                     onOpenAnime = { onOpenAnime(it.animeLookup()) },
-                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null }) }
+                    animeMovies = when (vm.type) { MediaType.TV -> false; MediaType.MOVIE -> true; else -> null }, onOpenEpisode = onOpenEpisode) }
                     item(key = "foryou") { ForYouRow(vm.type, onOpen) }
                     if (vm.type == MediaType.ANIME) {
                         item(key = "animeify-latest") {
