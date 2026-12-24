@@ -354,12 +354,19 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             val stamp = System.currentTimeMillis()
             val text = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}\n" +
+                (if (error is OutOfMemoryError) runCatching { threadSummary() }.getOrNull()?.let { it + "\n" } ?: "" else "") +
                 error.stackTraceToString().take(6000)
             runCatching { File(filesDir, CRASH_FILE).writeText(text) }
             runCatching { postCrash(text, stamp, 8_000) }
             previous?.uncaughtException(thread, error)
         }
     }
+
+    /**
+     * Too many threads («pthread_create failed»): how many are open and which kinds hold the most, so the report shows
+     * what keeps opening them. Reads the existing threads only (makes none).
+     */
+    private fun threadSummary(): String = threadGroups(Thread.getAllStackTraces().keys.map { it.name })
 
     /** On the next start, sends last_crash.txt to the site if it wasn't sent yet. */
     private fun uploadLastCrash() {
@@ -450,4 +457,11 @@ object AppVisible {
         override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {}
         override fun onActivityDestroyed(activity: android.app.Activity) {}
     }
+}
+
+/** «خيوط: 412 · OkHttp 180 · ExoPlayer 60 …»: thread names without their numbers, the biggest groups first. */
+internal fun threadGroups(names: List<String>): String {
+    val groups = names.map { n -> n.replace(Regex("[-_ #:]*\\d+"), "").trim().ifEmpty { "?" }.take(40) }
+        .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(8)
+    return "خيوط: ${names.size} · " + groups.joinToString(" · ") { "${it.key} ${it.value}" }
 }
