@@ -610,6 +610,8 @@ private fun EpisodeSheet(
     val scope = rememberCoroutineScope()
     val accounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
     val lodynetOn by container.settings.lodynetEnabled.collectAsStateWithLifecycle()
+    // The extra sites (Fasel, TukTuk…) only when «المصادر الإضافية» is on in the settings, as on the title page.
+    val extraOn by container.settings.extraSources.collectAsStateWithLifecycle()
     // Opened from «كمّل»: the episode's picture, name and story come from TMDB here (none when TMDB counts it otherwise).
     val season = req.season
     var ep by remember(req) { mutableStateOf(req.ep) }
@@ -630,7 +632,7 @@ private fun EpisodeSheet(
     val subs = accounts.filter { it.isComplete }.map { "xt:${it.id}" to it.label }
     val extras = buildList {
         if (isAnime) add("anime:animeify" to "أنمي فاي")
-        if (!isAnime) {
+        if (!isAnime && extraOn) {
             add("prov:fasel" to "فاصل HD"); add("prov:tuktuk" to "TukTuk"); add("prov:egybest" to "EgyBest"); add("prov:topcinema" to "TopCinema"); add("prov:moviz-time" to "Moviz Time")
             if (lodynetOn) add("prov:lodynet" to "لودي نت")
         }
