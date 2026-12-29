@@ -258,6 +258,7 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
             val rt = Runtime.getRuntime()
             while (true) {
                 try { Thread.sleep(5_000) } catch (_: InterruptedException) { return@Thread }
+                runCatching { noteThreads() }
                 val used = rt.totalMemory() - rt.freeMemory()
                 if (used > rt.maxMemory() * 0.7) {
                     com.alyoushw.watchhub.data.MemoryTrim.release()
@@ -367,6 +368,23 @@ class WatchHubApp : Application(), coil.ImageLoaderFactory {
      * what keeps opening them. Reads the existing threads only (makes none).
      */
     private fun threadSummary(): String = threadGroups(Thread.getAllStackTraces().keys.map { it.name })
+
+    private var lastNote = 0L
+
+    /**
+     * Too many threads or too much memory outside Java (they end in a crash with no clue in it): what holds them is kept,
+     * at most once a minute, and goes with the next report of the system closing the app.
+     */
+    private fun noteThreads() {
+        val status = runCatching { File("/proc/self/status").readText() }.getOrNull() ?: return
+        val threads = Regex("Threads:\\s+(\\d+)").find(status)?.groupValues?.get(1)?.toIntOrNull() ?: return
+        val native = android.os.Debug.getNativeHeapAllocatedSize() / (1024 * 1024)
+        val now = System.currentTimeMillis()
+        if ((threads < 250 && native < 600) || now - lastNote < 60_000) return
+        lastNote = now
+        val line = "قبل الإغلاق: خيوط $threads · native $native MB · " + threadSummary()
+        getSharedPreferences("exits", MODE_PRIVATE).edit().putString("last_threads", line.take(600)).putLong("last_threads_at", now).apply()
+    }
 
     /** On the next start, sends last_crash.txt to the site if it wasn't sent yet. */
     private fun uploadLastCrash() {
