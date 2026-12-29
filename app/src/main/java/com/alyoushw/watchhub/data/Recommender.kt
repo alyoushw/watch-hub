@@ -59,23 +59,28 @@ class Recommender(
     private suspend fun build(entries: List<WatchEntry>, watchlist: List<WatchItem>) {
         // ---- seeds: what the user watched, and how much ----
         val seeds = mutableListOf<Seed>()
-        val bySeries = entries.filter { it.kind == WatchEntry.EPISODE && it.seriesId != null }.groupBy { "${it.accountId}:${it.seriesId}" }
-        for ((_, eps) in bySeries.entries.take(10)) {
-            val first = eps.first()
+        // Every series and anime watched (IPTV accounts, Animeify, the sites), the latest first: one show by its TMDB id
+        // when the history knows it, else by its name.
+        val bySeries = entries.filter { it.isEpisode }.groupBy { e ->
+            e.tmdbId?.let { "tmdb:$it" } ?: e.seriesId?.let { "${e.accountId}:$it" } ?: "name:${XtreamApi.normalizeTitle(e.title)}"
+        }.values.sortedByDescending { eps -> eps.maxOf { it.updatedAt } }
+        for (eps in bySeries.take(12)) {
+            val first = eps.maxBy { it.updatedAt }
             val done = eps.count { it.finished }
-            val id = resolve(MediaType.TV, first.title) ?: continue
-            // Many episodes watched: a strong taste signal; one episode left: a weak one.
+            val anime = eps.any { it.kind == WatchEntry.ANIME }
+            val id = eps.firstNotNullOfOrNull { it.tmdbId } ?: resolve(MediaType.TV, first.title, if (anime) "ja" else null) ?: continue
+            // More episodes watched counts more, but never so much that one show fills all the suggestions.
             val weight = when {
-                done >= 5 -> 3.0
-                done >= 2 -> 2.0
-                done == 1 -> 1.0
-                else -> 0.4
+                done >= 5 -> 2.0
+                done >= 2 -> 1.6
+                done == 1 -> 1.2
+                else -> 0.8
             }
             seeds += Seed(MediaType.TV, id, XtreamApi.normalizeTitle(first.title).ifBlank { first.title }, weight, eps.filter { it.finished }.maxOfOrNull { it.updatedAt })
         }
-        for (m in entries.filter { it.kind == WatchEntry.MOVIE }.take(10)) {
+        for (m in entries.filter { it.kind == WatchEntry.MOVIE }.sortedByDescending { it.updatedAt }.take(8)) {
             val id = m.tmdbId ?: resolve(MediaType.MOVIE, m.title) ?: continue
-            val weight = if (m.finished) 2.0 else if (m.progress > 0.5) 1.0 else 0.3
+            val weight = if (m.finished) 1.6 else if (m.progress > 0.5) 1.0 else 0.5
             seeds += Seed(MediaType.MOVIE, id, m.title, weight, m.updatedAt.takeIf { m.finished })
         }
         for (w in watchlist.filter { it.type != MediaType.ANIME }.sortedByDescending { it.addedAt }.take(8)) {
@@ -86,7 +91,7 @@ class Recommender(
             }
             seeds += Seed(w.type, w.id, w.title, weight, null)
         }
-        val unique = seeds.groupBy { "${it.type.path}:${it.id}" }.map { (_, s) -> s.maxBy { it.weight } }.sortedByDescending { it.weight }.take(12)
+        val unique = seeds.groupBy { "${it.type.path}:${it.id}" }.map { (_, s) -> s.maxBy { it.weight } }.sortedByDescending { it.weight }.take(14)
         if (unique.isEmpty()) {
             _picks.value = emptyList()
             _finished.value = null
@@ -157,7 +162,9 @@ class Recommender(
             val score = seedScore * 1.2 + gMatch * 3 + cMatch * 2 + langScore + rating - bad
             Pick(r, reason(r, from, genreW.keys), score)
         }.sortedByDescending { it.score }
-        _picks.value = scored.take(20)
+        // A mix: in turn from each title watched (its best ones first), at most 3 from any one, so a single show
+        // never fills the row.
+        _picks.value = mixed(scored) { p -> cands["${p.item.mediaType}:${p.item.id}"]?.second?.maxByOrNull { it.weight }?.let { "${it.type.path}:${it.id}" } ?: "taste" }
 
         // ---- "خلصت X؟": the latest title finished in the last 3 days ----
         val recent = unique.filter { it.finishedAt != null && System.currentTimeMillis() - it.finishedAt < 3 * 86_400_000L }
@@ -218,14 +225,19 @@ class Recommender(
     /** TMDB id for a title from the account (by its cleaned-up name); remembered. */
     suspend fun tmdbIdFor(type: MediaType, title: String): Int? = resolve(type, title)
 
-    private suspend fun resolve(type: MediaType, title: String): Int? {
+    /**
+     * The TMDB title for an account's name. Not just the first result: the one of the country the name carries
+     * («AR-KR: …» is Korean) and of its year, so a Korean show is not taken for a British one of the same name.
+     */
+    private suspend fun resolve(type: MediaType, title: String, langDefault: String? = null): Int? {
         val name = XtreamApi.normalizeTitle(title)
         if (name.isBlank()) return null
-        val key = "id:${type.path}:$name"
+        val key = "id2:${type.path}:$name"
         prefs.getInt(key, -1).takeIf { it != -1 }?.let { return it.takeIf { id -> id > 0 } }
-        val hit = runCatching { api.search(name).firstOrNull { it.type == type } }.getOrElse { return null }
-        prefs.edit().putInt(key, hit?.id ?: 0).apply()
-        return hit?.id
+        val hits = runCatching { api.search(name).filter { it.type == type } }.getOrElse { return null }
+        val hit = bestMatch(hits.map { Triple(it.id, it.originalLanguage, it.releaseDate ?: it.firstAirDate) }, title, langDefault)
+        prefs.edit().putInt(key, hit ?: 0).apply()
+        return hit
     }
 
     // ---- "مو لي" ----
@@ -286,4 +298,40 @@ class Recommender(
             10766 to "مسلسل طويل", 10767 to "حواري", 10768 to "حرب وسياسة",
         )
     }
+}
+
+/** «KR» / «كوري» in an account's name: the language of the show. («AR» is the subtitles, not the language.) */
+internal fun languageHint(raw: String): String? {
+    val codes = mapOf("KR" to "ko", "KOR" to "ko", "JP" to "ja", "JPN" to "ja", "CN" to "zh", "CHN" to "zh", "TR" to "tr", "TUR" to "tr",
+        "TH" to "th", "IN" to "hi", "HI" to "hi", "ES" to "es", "FR" to "fr", "DE" to "de", "IT" to "it", "US" to "en", "UK" to "en", "GB" to "en")
+    // Only where accounts put them: the tag before the name («AR-KR: …», «KR | …») or in brackets («… (KR)»), never a
+    // word of the title itself («IT», «US»).
+    val prefix = Regex("""^\s*([A-Z0-9]{1,6}(?:-[A-Z0-9]{1,6}){0,4})\s*[|:]""").find(raw)?.groupValues?.get(1).orEmpty().split('-')
+    val bracketed = Regex("""[(\[]([A-Z]{2,3})[)\]]""").findAll(raw).map { it.groupValues[1] }.toList()
+    (bracketed + prefix).forEach { t -> codes[t]?.let { return it } }
+    val words = mapOf("كوري" to "ko", "ياباني" to "ja", "انمي" to "ja", "أنمي" to "ja", "تركي" to "tr", "صيني" to "zh", "هندي" to "hi", "تايلندي" to "th")
+    return words.entries.firstOrNull { it.key in raw }?.value
+}
+
+/** Of the search results (id, language, date), the one of the name's language and year; else the first. */
+internal fun bestMatch(hits: List<Triple<Int, String?, String?>>, raw: String, langDefault: String? = null): Int? {
+    val lang = languageHint(raw) ?: langDefault
+    val year = Regex("""\b(19|20)\d{2}\b""").find(raw)?.value
+    fun langOk(l: String?) = lang == null || l == lang
+    return (hits.firstOrNull { langOk(it.second) && (year == null || it.third.orEmpty().startsWith(year)) }
+        ?: hits.firstOrNull { langOk(it.second) } ?: hits.firstOrNull())?.first
+}
+
+/** Up to [size] items taken in turn from each group (best first in each), at most [perGroup] from one group first. */
+internal fun <T> mixed(sorted: List<T>, size: Int = 20, perGroup: Int = 3, group: (T) -> String): List<T> {
+    val groups = sorted.groupBy(group).values.map { it.take(perGroup).toMutableList() }
+    val out = mutableListOf<T>()
+    var round = 0
+    while (out.size < size && groups.any { round < it.size }) {
+        groups.forEach { g -> if (round < g.size && out.size < size) out += g[round] }
+        round++
+    }
+    // Few titles watched: the row is filled with the rest, after the mix.
+    if (out.size < size) out += sorted.filter { it !in out }.take(size - out.size)
+    return out
 }

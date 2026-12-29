@@ -632,8 +632,12 @@ class NextHomeViewModel(private val container: AppContainer) : ViewModel() {
                     launch {
                         val m = async { runCatching { container.api.trending(MediaType.MOVIE) }.getOrDefault(emptyList()) }
                         val t = async { runCatching { container.api.trending(MediaType.TV) }.getOrDefault(emptyList()) }
-                        // Films and series together, the most watched first.
-                        trending = (m.await() + t.await()).filter { it.posterPath != null }.sortedByDescending { it.popularity ?: 0.0 }.take(10)
+                        // This week's order as TMDB ranks it (not its all-time «popularity», which kept the same old
+                        // titles on top for weeks): a film, a series, a film… and only titles already out.
+                        val today = java.time.LocalDate.now().toString()
+                        fun out(r: SearchResult) = r.posterPath != null && (r.releaseDate ?: r.firstAirDate)?.takeIf { it.length >= 10 }?.let { it <= today } != false
+                        val films = m.await().filter(::out); val shows = t.await().filter(::out)
+                        trending = (0 until maxOf(films.size, shows.size)).flatMap { i -> listOfNotNull(films.getOrNull(i), shows.getOrNull(i)) }.take(10)
                     }
                     // Weak TV boxes: fewer rows, loaded one at a time, so their posters don't all decode
                     // at once and run the device out of memory. Capable devices load every row in parallel.
