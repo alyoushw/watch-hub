@@ -38,8 +38,11 @@ import com.alyoushw.watchhub.player.QueueItem
 /** The windows the phone's interface opens on the car screen (dialogs, menus), newest last: the car's touches go to the top one. */
 internal object CarWindows {
     private val list = java.util.concurrent.CopyOnWriteArrayList<View>()
-    fun add(v: View) { list.remove(v); list.add(v) }
-    fun remove(v: View) { list.remove(v) }
+    /** How many are open now: while one is, the floating tools are drawn above them (see CarToolsOver). */
+    val open = androidx.compose.runtime.mutableIntStateOf(0)
+    private fun count() { open.intValue = list.size }
+    fun add(v: View) { list.remove(v); list.add(v); count() }
+    fun remove(v: View) { list.remove(v); count() }
     /**
      * The window a touch at ([x], [y]) goes to: the newest dialog or menu (they take every touch, a touch outside closes
      * them); a small window that does not take the keys (a hint) only where it is. Null: the screen itself.
@@ -60,7 +63,7 @@ internal object CarWindows {
         }
         return null
     }
-    fun clear() = list.clear()
+    fun clear() { list.clear(); count() }
 
     private var watching = false
     /** The car screen's window (its token), set while it is shown: the dialogs open attached to it. */
@@ -90,12 +93,12 @@ internal object CarWindows {
                     return super.add(element)
                 }
                 override fun remove(element: View): Boolean {
-                    list.remove(element)
+                    CarWindows.remove(element)
                     return super.remove(element)
                 }
                 override fun removeAt(index: Int): View {
                     val v = super.removeAt(index)
-                    list.remove(v)
+                    CarWindows.remove(v)
                     return v
                 }
             }

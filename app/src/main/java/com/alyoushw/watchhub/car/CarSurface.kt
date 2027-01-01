@@ -167,13 +167,52 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
             pres.show()
             display = vd; presentation = pres; owner = o; shape = Triple(c.width, c.height, c.dpi)
             CarWindows.host = { presentation?.window?.decorView?.windowToken }
+            addToolsOver(pres, o, c.height)
         } catch (e: Exception) {
             runCatching { presentation?.dismiss() }; runCatching { display?.release() }
             display = null; presentation = null
         }
     }
 
+    /** The tools' own window (see [CarToolsOver]): a sub-panel, always above the dialogs attached to the car screen. */
+    private var toolsView: ComposeView? = null
+
+    private fun addToolsOver(pres: Presentation, o: ViewOwner, heightPx: Int) {
+        val decor = pres.window?.decorView ?: return
+        val wm = pres.window?.windowManager ?: return
+        // Added once the car screen's window is there (its token), the window passes every touch through itself:
+        // the car's touches on the tools are sent to it here.
+        decor.post {
+            if (presentation !== pres) return@post
+            val token = decor.windowToken ?: return@post
+            try {
+                val v = ComposeView(pres.context).apply {
+                    setViewTreeLifecycleOwner(o)
+                    setViewTreeSavedStateRegistryOwner(o)
+                    setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+                    setContent { CarToolsOver(ui, heightPx) }
+                }
+                val lp = android.view.WindowManager.LayoutParams(
+                    android.view.WindowManager.LayoutParams.MATCH_PARENT, android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                    android.view.WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL,
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    android.graphics.PixelFormat.TRANSLUCENT,
+                ).apply { this.token = token; title = "WatchHubCarTools" }
+                wm.addView(v, lp)
+                toolsView = v
+                ui.toolsOver = true
+            } catch (e: Exception) {
+                android.util.Log.w("WatchHubCar", "tools window not added", e)
+                ui.toolsOver = false
+            }
+        }
+    }
+
     private fun detach() {
+        ui.toolsOver = false
+        toolsView?.let { v -> runCatching { presentation?.window?.windowManager?.removeViewImmediate(v) } }
+        toolsView = null
         CarWindows.clear()
         CarWindows.host = null
         runCatching { presentation?.dismiss() }
@@ -196,7 +235,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         val ev = MotionEvent.obtain(down, at, action, x, y, 0)
         ev.source = InputDevice.SOURCE_TOUCHSCREEN
         // A dialog or menu open over the screen takes the touch, in its own coordinates (the whole gesture goes to one window).
-        if (action == MotionEvent.ACTION_DOWN) touchWindow = CarWindows.top(x, y)
+        if (action == MotionEvent.ACTION_DOWN) touchWindow = toolsView.takeIf { ui.onToolsOver(x, y) } ?: CarWindows.top(x, y)
         val w = touchWindow
         if (w != null && w.isAttachedToWindow) {
             val at = IntArray(2)
@@ -233,7 +272,7 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         finishDrag()
         tapAt = SystemClock.uptimeMillis(); tapX = x; tapY = y
         // The floating tools and their panels: pressed here, by where they are (over a video the tap may not reach them).
-        val press = if (CarWindows.top(x, y) != null) null else runCatching { ui.hitAt(x, y)?.action?.invoke() }.getOrNull()
+        val press = if (CarWindows.top(x, y) != null && !ui.onToolsOver(x, y)) null else runCatching { ui.hitAt(x, y)?.action?.invoke() }.getOrNull()
         if (press != null) {
             ui.touched(x, y)
             ui.touchAt.longValue = System.currentTimeMillis()
@@ -243,6 +282,8 @@ class CarSurfaceScreen(context: CarContext) : CarScreen(context) {
         val down = SystemClock.uptimeMillis()
         send(MotionEvent.ACTION_DOWN, x, y, down)
         main.postDelayed({ send(MotionEvent.ACTION_UP, x, y, down) }, 40)
+        // Over a window of the phone's interface the screen itself feels no touch: hidden tools come back here.
+        if (CarWindows.open.intValue > 0) ui.touchAt.longValue = System.currentTimeMillis()
         ui.touched(x, y)
     }
 

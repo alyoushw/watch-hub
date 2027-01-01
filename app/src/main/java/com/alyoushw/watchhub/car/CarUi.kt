@@ -236,6 +236,12 @@ class CarUiState(
     val touchAt = mutableLongStateOf(0L)
     /** The tools' bar on the screen (a swipe never starts on it) and its move handle (a swipe from it moves the bar). */
     var toolArea: android.graphics.RectF? = null
+    /** The tools' own window, above the phone interface's windows, is shown on the car screen. */
+    @Volatile var toolsOver = false
+
+    /** A touch at ([x], [y]) belongs to the tools drawn above the phone's windows (or their settings open there). */
+    fun onToolsOver(x: Float, y: Float): Boolean = toolsOver && CarWindows.open.intValue > 0 &&
+        (toolSettings.value || toolArea?.contains(x, y) == true)
     var grab: android.graphics.RectF? = null
     /** An open panel that takes the car's swipes, while it is shown. */
     var modal: Pair<android.graphics.RectF, (Float) -> Unit>? = null
@@ -1107,7 +1113,9 @@ fun CarApp(s: CarUiState, heightPx: Int) {
             if (s.fitPanel.value && top == null && s.tab.value == CarTab.YOUTUBE) FitPanel(s.ytFit.value, gold, onChange = s::setYtFit) { s.fitPanel.value = false }
             // The floating tools, on every page (not over an open panel).
             val panelOpen = s.keys.value != null || s.fitPanel.value || s.panel.value != null || s.toolSettings.value || (top == CarPlayerPage && s.locked.value)
-            if (!panelOpen) {
+            // A window of the phone's interface is open (a match's page, a dialog): the tools are drawn above it instead.
+            val over = CarWindows.open.intValue > 0 && s.toolsOver
+            if (!panelOpen && !over) {
                 val ytOn = top == null && s.tab.value == CarTab.YOUTUBE
                 val fullScreen = top == CarPlayerPage || (ytOn && full != null) || (top == null && s.tab.value == CarTab.PHONE && s.mirrorFull.value)
                 CarToolBar(
@@ -1119,7 +1127,7 @@ fun CarApp(s: CarUiState, heightPx: Int) {
                     onHome = { s.goHome() },
                 )
             }
-            if (s.toolSettings.value) CarToolSettings(s, gold) { s.toolSettings.value = false }
+            if (s.toolSettings.value && !over) CarToolSettings(s, gold) { s.toolSettings.value = false }
             s.keys.value?.let { CarKeyboard(s, it, gold) }
         }
     }
@@ -2931,6 +2939,32 @@ private fun PhonePage(s: CarUiState, gold: Color) {
             RoundButton(if (s.mirrorFull.value) CarIcons.Shrink else CarIcons.Expand, gold, size = 46) { s.mirrorFull.value = !s.mirrorFull.value }
             RoundButton(Icons.Filled.Close, gold, size = 46) { s.mirrorFull.value = false; CarMirror.stop(context) }
             RoundButton(Icons.Filled.ArrowBack, gold, size = 46, mirror = true) { s.back() }
+        }
+    }
+}
+
+
+/**
+ * The floating tools in a window of their own, above the windows the phone's interface opens (a match's page, a dialog),
+ * which would otherwise cover them. Shown only while such a window is open; the tools on the screen itself hide then.
+ */
+@Composable
+internal fun CarToolsOver(s: CarUiState, heightPx: Int) {
+    val base = LocalDensity.current
+    val density = Density((heightPx / 400f).coerceAtLeast(base.density), 1f)
+    if (CarWindows.open.intValue == 0) return
+    CompositionLocalProvider(LocalDensity provides density, LocalLayoutDirection provides LayoutDirection.Rtl, LocalCarUi provides s) {
+        val gold = Gold()
+        val panelOpen = s.keys.value != null || s.panel.value != null
+        Box(Modifier.fillMaxSize()) {
+            if (!panelOpen && !s.toolSettings.value) CarToolBar(
+                s, gold,
+                railRight = if (s.full) 0.dp else 88.dp,
+                carTop = with(density) { (s.visible.value?.top ?: 0).toDp() },
+                hasPicture = false,
+                onHome = { s.goHome() },
+            )
+            if (s.toolSettings.value) CarToolSettings(s, gold) { s.toolSettings.value = false }
         }
     }
 }
