@@ -37,7 +37,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class PhoneCastController(private val activity: ComponentActivity, private val player: ExoPlayer,
-    private val source: () -> CastSource) {
+    private val source: () -> CastSource,
+    /** What the player goes through and where it is (sent whole to a Watch Hub screen). */
+    private val queue: () -> Pair<List<com.alyoushw.watchhub.player.QueueItem>, Int> = { emptyList<com.alyoushw.watchhub.player.QueueItem>() to 0 }) {
     var dialog by mutableStateOf(false)
     var dlnaPicker by mutableStateOf(false)
     var busy by mutableStateOf(false); private set
@@ -51,6 +53,16 @@ internal class PhoneCastController(private val activity: ComponentActivity, priv
     var live by mutableStateOf(false); private set
     /** True when the TV fetches the video itself, so the phone may be locked, turned off or leave. */
     var direct by mutableStateOf(false); private set
+    /** A Watch Hub screen plays it: the phone is its remote (and «التالي» works). */
+    var canNext by mutableStateOf(false); private set
+    var whPicker by mutableStateOf(false)
+    var whDevices by mutableStateOf<List<com.alyoushw.watchhub.mirror.MirrorDiscovery.Device>>(emptyList()); private set
+    /** The screen asks for its code: shown with a box to type it. */
+    var whNeedCode by mutableStateOf<com.alyoushw.watchhub.mirror.MirrorDiscovery.Device?>(null)
+    private var wh: com.alyoushw.watchhub.mirror.WhCastLink? = null
+    private var whFinder: com.alyoushw.watchhub.mirror.MirrorDiscovery? = null
+    /** The Google Cast session was opened before (from «عرض الشاشة»): stopping the video keeps it for the next one. */
+    private var sharedSession = false
     val connected get() = deviceName != null
     val relaying get() = connected || relay != null && busy
     private val scope = activity.lifecycleScope
@@ -138,7 +150,8 @@ internal class PhoneCastController(private val activity: ComponentActivity, priv
     private fun openGoogle(context: CastContext) {
         pendingGoogle = true
         val session = context.sessionManager.currentCastSession
-        if (session?.isConnected == true) { loadGoogle(session); return }
+        if (session?.isConnected == true) { sharedSession = true; loadGoogle(session); return }
+        sharedSession = false
         try {
             val themed = ContextThemeWrapper(activity, androidx.appcompat.R.style.Theme_AppCompat_Dialog)
             chooser = MediaRouteChooserDialog(themed).apply {
@@ -203,6 +216,114 @@ internal class PhoneCastController(private val activity: ComponentActivity, priv
         client.load(MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true)
             .setCurrentTime(if (media.live) 0 else media.positionMs).build()).setResultCallback { accepted.complete(it.status.isSuccess) }
         return withTimeoutOrNull(timeoutMs) { accepted.await() } ?: false
+    }
+
+    /** A screen was chosen in «عرض الشاشة» (Watch Hub, Google Cast or DLNA). */
+    fun screenReady(): Boolean = com.alyoushw.watchhub.mirror.ScreenTarget.watchHub() != null ||
+        com.alyoushw.watchhub.mirror.ScreenTarget.dlna != null || com.alyoushw.watchhub.mirror.ScreenTarget.googleName != null
+
+    /** Plays on the chosen screen. */
+    fun toScreen() {
+        val t = com.alyoushw.watchhub.mirror.ScreenTarget
+        val d = t.watchHub()
+        val dl = t.dlna
+        when {
+            d != null -> watchHub(d)
+            t.googleName != null -> google()
+            dl != null -> select(dl)
+        }
+    }
+
+    /** The Watch Hub screens on the Wi-Fi (the one shown on now, the ones used before, the ones found). */
+    fun discoverWatchHub() {
+        if (connected || busy) return
+        error = null
+        whPicker = true
+        dialog = true
+        val known = listOfNotNull(com.alyoushw.watchhub.mirror.ScreenTarget.watchHub()) + com.alyoushw.watchhub.mirror.MirrorPrefs.known(activity)
+        whDevices = known.distinctBy { it.host }
+        if (whFinder == null) whFinder = com.alyoushw.watchhub.mirror.MirrorDiscovery(activity).also { f ->
+            f.start()
+            scope.launch { f.devices.collect { found -> whDevices = (whDevices + found).distinctBy { it.host } } }
+        }
+        scope.launch {
+            val scanned = try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.alyoushw.watchhub.mirror.MirrorDiscovery.scan() } }
+                catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            whDevices = (whDevices + scanned).distinctBy { it.host }
+        }
+    }
+
+    /**
+     * Sends the player's list and spot to a Watch Hub screen: it plays the links itself, in full quality. Links that only
+     * work here (a download, a source opened on this phone) go through the phone, as with Google Cast.
+     */
+    fun watchHub(device: com.alyoushw.watchhub.mirror.MirrorDiscovery.Device, code: String? = null) {
+        if (busy || connected) return
+        whFinder?.stop(); whFinder = null
+        pendingGoogle = false
+        job?.cancel()
+        val ticket = ++epoch
+        error = null
+        whNeedCode = null
+        val mirror = com.alyoushw.watchhub.mirror.MirrorPrefs
+        if (code != null) mirror.saveCode(activity, device.name, code)
+        job = scope.launch {
+            busy = true
+            dialog = true
+            try {
+                val media = source()
+                val (all, at) = queue()
+                val current = all.getOrNull(at) ?: error("شغّل الفيديو أولاً ثم اختر الشاشة.")
+                val uri = android.net.Uri.parse(media.url)
+                val host = uri.host.orEmpty()
+                val local = uri.scheme == "file" || host == "localhost" || host.startsWith("127.")
+                val e = current.entry
+                val sourced = e.animeRef != null || e.sourceRef != null || e.fourURef != null
+                // Through the phone: one item, the phone fetching it; else the whole list (the screen goes on to the next).
+                val (items, index) = if (local || (sourced && !directable(media))) {
+                    val url = prepare(media)
+                    listOf(current.copy(urls = listOf(url), httpHeaders = emptyMap(), mimeType = media.mime, recordHistory = false,
+                        entry = e.copy(animeRef = null, sourceRef = null, fourURef = null))) to 0
+                } else if (sourced) {
+                    listOf(current.copy(urls = listOf(media.url), httpHeaders = media.headers, mimeType = media.mime, recordHistory = false,
+                        entry = e.copy(animeRef = null, sourceRef = null, fourURef = null))) to 0
+                } else {
+                    val from = (at - 30).coerceAtLeast(0)
+                    all.subList(from, (at + 31).coerceAtMost(all.size)).map { it.copy(subtitles = it.subtitles.take(20)) } to at - from
+                }
+                wasPlaying = player.playWhenReady
+                // IPTV accounts often allow one connection: the phone lets go before the screen asks.
+                releaseLocal()
+                val link = com.alyoushw.watchhub.mirror.WhCastLink(device)
+                val req = com.alyoushw.watchhub.mirror.CastRequest(items, index, if (media.live) -1 else player.currentPosition.coerceAtLeast(0))
+                val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    link.open(activity, code ?: mirror.savedCode(activity, device.name), req)
+                }
+                when (reply) {
+                    com.alyoushw.watchhub.mirror.Wire.OK -> {}
+                    com.alyoushw.watchhub.mirror.Wire.BAD_CODE -> { whNeedCode = device; error("اكتب رمز التأكيد اللي يطلع في الشاشة.") }
+                    com.alyoushw.watchhub.mirror.Wire.BUSY -> error("الاستقبال مطفي في الشاشة. شغّله من «عرض الشاشة» فيها.")
+                    else -> error("ما قدرنا نوصل للشاشة. تأكد إنكم على نفس الواي فاي.")
+                }
+                mirror.remember(activity, device)
+                wh = link
+                link.onStatus = { st -> activity.runOnUiThread {
+                    if (wh !== link) return@runOnUiThread
+                    remotePlaying = st.playing; remotePosition = st.positionMs
+                    if (st.durationMs > 0) duration = st.durationMs
+                    canNext = st.hasNext
+                } }
+                link.onEnd = { activity.runOnUiThread { if (wh === link) disconnect(resume = false) } }
+                link.listen()
+                if (local || sourced) { if (!local && directable(media)) stopRelay() } else stopRelay()
+                direct = !(local || (sourced && !directable(media)))
+                com.alyoushw.watchhub.mirror.MirrorSendService.setPaused(true)
+                transferred(media, device.name, "Watch Hub · جودة كاملة")
+                canNext = index < items.lastIndex
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.message?.takeIf { !it.contains("http", true) } ?: "تعذّر إرسال الفيديو إلى الشاشة."; if (wh == null) stopRelay() }
+            finally { if (ticket == epoch) { busy = false; if (!connected) restoreLocal() } }
+        }
     }
 
     fun discoverDlna() {
@@ -352,6 +473,7 @@ internal class PhoneCastController(private val activity: ComponentActivity, priv
 
     fun togglePlay() {
         error = null
+        wh?.let { it.send(com.alyoushw.watchhub.mirror.CastWire.TOGGLE); remotePlaying = !remotePlaying; return }
         val client = ownedSession?.remoteMediaClient
         if (client != null) {
             val result = if (remotePlaying) client.pause() else client.play()
@@ -364,6 +486,7 @@ internal class PhoneCastController(private val activity: ComponentActivity, priv
     fun seekBy(delta: Long) {
         if (live) return
         val at = (remotePosition + delta).coerceIn(0, (duration - 1000).coerceAtLeast(0))
+        wh?.let { it.send(com.alyoushw.watchhub.mirror.CastWire.SEEK, at); remotePosition = at; return }
         val client = ownedSession?.remoteMediaClient
         if (client != null) client.seek(at).setResultCallback {
             if (it.status.isSuccess) remotePosition = at else { error = "هذا الجهاز لم يقبل التقديم لهذا الفيديو."; dialog = true }
@@ -373,7 +496,12 @@ internal class PhoneCastController(private val activity: ComponentActivity, priv
         } }
     }
 
+    fun next() { wh?.send(com.alyoushw.watchhub.mirror.CastWire.NEXT) }
+
     fun disconnect(resume: Boolean = true) {
+        wh?.let { link -> wh = null; link.onStatus = null; link.onEnd = null; link.close(sendStop = true) }
+        canNext = false
+        com.alyoushw.watchhub.mirror.MirrorSendService.setPaused(false)
         epoch++
         job?.cancel(); job = null
         polling?.cancel(); polling = null
@@ -381,7 +509,9 @@ internal class PhoneCastController(private val activity: ComponentActivity, priv
         val session = ownedSession
         ownedSession = null
         session?.remoteMediaClient?.unregisterCallback(mediaCallback)
-        if (session != null) cast?.sessionManager?.endCurrentSession(true)
+        if (session != null) {
+            if (sharedSession) runCatching { session.remoteMediaClient?.stop() } else cast?.sessionManager?.endCurrentSession(true)
+        }
         val target = device
         device = null
         if (target != null) scope.launch(NonCancellable) { runCatching { dlna.stop(target) } }
@@ -406,6 +536,19 @@ internal class PhoneCastController(private val activity: ComponentActivity, priv
     fun close() {
         closed = true
         chooser?.dismiss(); chooser = null
+        whFinder?.stop(); whFinder = null
+        wh?.takeIf { direct }?.let { link ->
+            // Leave the screen playing; its end (or its own remote) brings the phone's picture back.
+            wh = null
+            link.onStatus = null
+            link.onEnd = { com.alyoushw.watchhub.mirror.MirrorSendService.setPaused(false) }
+            if (link.closed) com.alyoushw.watchhub.mirror.MirrorSendService.setPaused(false)
+            com.alyoushw.watchhub.mirror.WhCastLink.background = link
+            epoch++; job?.cancel(); polling?.cancel()
+            deviceName = null
+            stopRelay()
+            return
+        }
         cast?.sessionManager?.removeSessionManagerListener(listener, CastSession::class.java)
         if (direct && connected) {
             // Leave the TV playing: it no longer needs the phone.
@@ -421,6 +564,9 @@ internal class PhoneCastController(private val activity: ComponentActivity, priv
     }
     fun dismissDialog() {
         dialog = false
+        whPicker = false
+        whNeedCode = null
+        whFinder?.stop(); whFinder = null
         if (busy && !connected) disconnect(resume = false)
     }
 }

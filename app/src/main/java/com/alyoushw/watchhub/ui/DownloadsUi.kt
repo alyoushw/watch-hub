@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -99,6 +100,7 @@ fun DownloadsButton() {
 }
 
 /** The downloads page: each film / episode with %, speed, size so far of the total and time left. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun DownloadsPage(onClose: () -> Unit) {
     val container = appContainer()
@@ -106,151 +108,151 @@ fun DownloadsPage(onClose: () -> Unit) {
     val saved by container.downloads.items.collectAsStateWithLifecycle()
     val live by container.downloads.live.collectAsStateWithLifecycle()
     var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000)
-            tick++
+    LaunchedEffect(Unit) { while (true) { delay(1_000); tick++ } }
+    val dl = container.downloads
+    val states = remember(tick, saved, live) { saved.associate { it.key to (live[it.key] ?: dl.state(it)) } }
+    val running = saved.filter { states[it.key]?.done != true }
+    val done = saved.filter { states[it.key]?.done == true }
+    var tab by remember { mutableIntStateOf(if (running.isEmpty() && done.isNotEmpty()) 1 else 0) }
+    var confirm by remember { mutableStateOf<Download?>(null) }
+    // A finished one opens its episode page (played from the device without internet); a film plays straight away.
+    fun open(d: Download) {
+        val e = dl.entryOf(d) ?: return
+        if (e.kind == WatchEntry.MOVIE) {
+            dl.localUrl(d.key)?.let { onClose(); PlayerActivity.start(context, listOf(it), e) }
+        } else {
+            onClose()
+            container.openEpisode.value = e.key
         }
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column {
-                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.readableWidth(900.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(modifier = Modifier.focusFrame(), onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع") }
-                    Text("التنزيلات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("التنزيلات", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f), maxLines = 1)
+                    if (tab == 0 && running.isNotEmpty()) {
+                        val anyActive = running.any { val st = states[it.key]; st != null && !st.paused && !st.failed }
+                        OutlinedButton(modifier = Modifier.focusFrame(), onClick = {
+                            val keys = running.map { it.key }
+                            if (anyActive) dl.pauseAll(keys) else dl.resumeAll(keys)
+                        }) { Text(if (anyActive) "⏸ إيقاف الكل" else "▶ استكمال الكل", fontSize = 13.sp, maxLines = 1) }
+                    }
                 }
-                if (saved.isEmpty()) {
-                    MessageBox("ما فيه تنزيلات", "اضغط مطولاً على أي فيلم، أو على حلقة في صفحة المسلسل، واختر «نزّلها».")
+                FramedTabs(listOf("جاري التنزيل (${running.size})", "المحمّلة (${done.size})"), tab) { tab = it }
+                val list = if (tab == 0) running else done
+                if (list.isEmpty()) {
+                    MessageBox(if (tab == 0) "ما فيه تنزيل شغّال" else "ما فيه حلقات محمّلة",
+                        "من صفحة الحلقة اضغط «تحميل»، أو اضغط مطولاً على أي حلقة واختر «تحميل».")
                 } else {
-                    // A series' episodes together, under one heading with "all" buttons.
-                    val groups = remember(saved) {
-                        saved.groupBy { d -> container.downloads.entryOf(d)?.let { e -> e.seriesId?.let { "${e.accountId}:$it" } } ?: d.key }.values.toList()
-                    }
-                    var confirm by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
-                    confirm?.let { (what, keys) ->
-                        AlertDialog(
-                            onDismissRequest = { confirm = null },
-                            title = { Text("حذف $what؟") },
-                            text = { Text("بينحذف ${keys.size} من الجهاز، واللي يتنزّل منها يوقف.") },
-                            confirmButton = {
-                                TextButton(modifier = Modifier.focusFrame(), onClick = {
-                                    container.downloads.removeAll(keys)
-                                    confirm = null
-                                }) { Text("احذف", color = MaterialTheme.colorScheme.error) }
-                            },
-                            dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { confirm = null }) { Text("إلغاء") } },
-                        )
-                    }
-                    LazyColumn(Modifier.readableWidth(900.dp), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        if (saved.size > 1) {
-                            item(key = "all") {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${saved.size} تنزيل · واحد ورا الثاني", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                                    TextButton(modifier = Modifier.focusFrame(), onClick = { confirm = "الكل" to saved.map { it.key } }) { Text("🗑 حذف الكل", color = MaterialTheme.colorScheme.error) }
-                                }
-                            }
-                        }
-                        groups.forEach { group ->
-                            if (group.size > 1) {
-                                item(key = "g:" + group.first().key) {
-                                    val states = remember(tick, group) { group.map { live[it.key] ?: container.downloads.state(it) } }
-                                    val keys = group.map { it.key }
-                                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Gold.copy(alpha = 0.1f)).padding(10.dp)) {
-                                        Text(group.first().title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(
-                                            "${states.count { it.done }} من ${group.size} حلقة جاهزة",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            TextButton(modifier = Modifier.focusFrame(), onClick = { container.downloads.pauseAll(keys) }) { Text("⏸ إيقاف الكل") }
-                                            TextButton(modifier = Modifier.focusFrame(), onClick = { container.downloads.resumeAll(keys) }) { Text("▶ كمّل الكل") }
-                                            TextButton(modifier = Modifier.focusFrame(), onClick = { confirm = "حلقات «${group.first().title}»" to keys }) {
-                                                Text("🗑 حذف الكل", color = MaterialTheme.colorScheme.error)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            items(group, key = { it.key }) { d ->
-                                // Running ones report live (with a steady speed); the rest are read every second.
-                                val st = live[d.key] ?: remember(tick, d.key) { container.downloads.state(d) }
-                                DownloadRow(d, st, container.downloads.canPause(d), onPause = { container.downloads.pause(d.key) }, onResume = { container.downloads.resume(d.key) }, onPlay = {
-                                    val e = container.downloads.entryOf(d)
-                                    val url = container.downloads.localUrl(d.key)
-                                    if (e != null && url != null) {
-                                        onClose()
-                                        PlayerActivity.start(context, listOf(url), e)
-                                    }
-                                }, onDelete = { container.downloads.remove(d.key) })
-                            }
+                    LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(list, key = { it.key }) { d ->
+                            val st = states[d.key] ?: dl.state(d)
+                            DownloadCard(d, st, dl.canPause(d),
+                                onPause = { dl.pause(d.key) }, onResume = { dl.resume(d.key) },
+                                onOpen = { open(d) }, onDelete = { confirm = d })
                         }
                     }
                 }
+            }
+            confirm?.let { d ->
+                AlertDialog(
+                    onDismissRequest = { confirm = null },
+                    title = { Text(if (states[d.key]?.done == true) "حذف «${d.title}»؟" else "إلغاء التنزيل؟") },
+                    text = { Text(listOfNotNull(d.subtitle, "بينحذف من الجهاز.").joinToString(" · ")) },
+                    confirmButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { dl.remove(d.key); confirm = null }) { Text("احذف", color = MaterialTheme.colorScheme.error) } },
+                    dismissButton = { TextButton(modifier = Modifier.focusFrame(), onClick = { confirm = null }) { Text("رجوع") } },
+                )
+            }
+        }
+    }
+}
+
+/** One download: picture, name, episode; pause/resume and cancel; progress; speed, saved of total, what is left and how long. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun DownloadCard(d: Download, st: DownloadState, canPause: Boolean, onPause: () -> Unit, onResume: () -> Unit, onOpen: () -> Unit, onDelete: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        Modifier.fillMaxWidth().focusFrame(shape).clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(enabled = st.done, onClick = onOpen).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(width = 96.dp, height = 56.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                if (d.image != null) AsyncImage(model = d.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(d.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                d.subtitle?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                if (st.done) Text("✓ جاهزة بدون نت · ${sizeText(st.total.takeIf { it > 0 } ?: st.bytes)}", fontSize = 12.sp, color = Gold, maxLines = 1)
+            }
+            if (!st.done && canPause) {
+                val paused = st.paused || st.failed
+                RoundIcon(if (paused) "▶" else "⏸", Gold, if (paused) "استكمال" else "إيقاف") { if (paused) onResume() else onPause() }
+            }
+            if (st.done) RoundIcon("▶", Gold, "تشغيل", onOpen)
+            RoundIcon(if (st.done) "🗑" else "✕", MaterialTheme.colorScheme.onSurfaceVariant, if (st.done) "حذف" else "إلغاء", onDelete)
+        }
+        if (!st.done) {
+            LinearProgressIndicator(
+                progress = { st.progress },
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                color = if (st.paused || st.failed) Gold.copy(alpha = 0.45f) else Gold,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            )
+            val left = (st.total - st.bytes).coerceAtLeast(0)
+            val secs = if (st.speed > 0 && st.total > 0 && !st.paused) left / st.speed else null
+            // Three short facts on one line each side; they wrap onto a second line on a narrow screen instead of overlapping.
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(when {
+                    st.failed -> "⚠️ انقطع · اضغط ▶"
+                    st.paused -> "⏸ متوقف"
+                    st.waiting -> "⏳ بالانتظار"
+                    else -> "⚡ ${sizeText(st.speed)}/ث"
+                }, fontSize = 12.sp, color = if (st.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                Text(if (st.total > 0) "${sizeText(st.bytes)} / ${sizeText(st.total)} · \u2066${Math.round(st.progress * 100)}%\u2069" else sizeText(st.bytes), fontSize = 12.sp)
+                if (st.total > 0) Text(listOfNotNull("متبقي ${sizeText(left)}", secs?.let { s -> if (s >= 3600) "${s / 3600} س ${s % 3600 / 60} د" else "${s / 60}:${"%02d".format(s % 60)} د" }).joinToString(" · "),
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
 
 @Composable
-private fun DownloadRow(
-    d: Download,
-    st: DownloadState,
-    canPause: Boolean,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onPlay: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val speed = st.speed
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(width = 96.dp, height = 60.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-            if (d.image != null) AsyncImage(model = d.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+private fun RoundIcon(symbol: String, tint: Color, label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(40.dp).focusFrame(CircleShape).clip(CircleShape).background(tint.copy(alpha = 0.12f)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Text(symbol, color = tint, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+}
+
+/**
+ * A small fixed badge at the top left of every page while something is downloading (its progress); tap → the downloads page.
+ * It goes away by itself when the downloads finish.
+ */
+@Composable
+fun DownloadsBadge() {
+    val container = appContainer()
+    val saved by container.downloads.items.collectAsStateWithLifecycle()
+    val live by container.downloads.live.collectAsStateWithLifecycle()
+    val active = saved.mapNotNull { d -> (live[d.key] ?: container.downloads.state(d)).takeIf { !it.done && !it.paused && !it.failed }?.let { d to it } }
+    if (active.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    if (open) DownloadsPage(onClose = { open = false })
+    val running = active.firstOrNull { it.second.speed > 0 }?.second ?: active.first().second
+    androidx.compose.ui.window.Popup(alignment = androidx.compose.ui.AbsoluteAlignment.TopLeft, offset = androidx.compose.ui.unit.IntOffset(0, 0)) {
+        Row(
+            Modifier.padding(start = 10.dp, top = 34.dp).focusFrame(RoundedCornerShape(50)).clip(RoundedCornerShape(50))
+                .background(Color(0xE61D1A17)).border(1.dp, Gold.copy(alpha = 0.7f), RoundedCornerShape(50)).clickable { open = true }
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            CircularProgressIndicator(progress = { running.progress.coerceIn(0f, 1f) }, modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Gold)
+            Text("\u2066${Math.round(running.progress * 100)}%\u2069" + if (active.size > 1) " · ${active.size}" else "", fontSize = 12.sp, color = Gold, fontWeight = FontWeight.Bold, maxLines = 1)
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(d.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            d.subtitle?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
-            when {
-                st.failed -> Text(
-                    if (canPause) "⚠️ وقف التنزيل (انقطع الاتصال). اضغط ▶ يكمل من وين وقف" else "⚠️ فشل التنزيل، احذفه ونزّله من جديد",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                st.done -> Text("✓ جاهز للمشاهدة بدون نت · ${sizeText(st.total.takeIf { it > 0 } ?: st.bytes)}", style = MaterialTheme.typography.labelSmall, color = Gold)
-                else -> {
-                    LinearProgressIndicator(
-                        progress = { st.progress },
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                        color = Gold,
-                    )
-                    val left = if (speed > 0 && st.total > 0 && !st.paused) (st.total - st.bytes) / speed else null
-                    Text(
-                        listOfNotNull(
-                            "\u2066${Math.round(st.progress * 100)}%\u2069",
-                            if (st.total > 0) "${sizeText(st.bytes)} من ${sizeText(st.total)}" else sizeText(st.bytes),
-                            when {
-                                st.paused -> "⏸ متوقف"
-                                st.waiting -> "بالانتظار…"
-                                else -> "${sizeText(speed)} بالثانية"
-                            },
-                            left?.let { s -> if (s >= 3600) "باقي ${s / 3600} س ${s % 3600 / 60} د" else "باقي ${s / 60} د ${s % 60} ث" },
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-            }
-        }
-        if (st.done) {
-            TextButton(modifier = Modifier.focusFrame(), onClick = onPlay) { Text("▶ شغّل") }
-        } else if (canPause) {
-            // Pause now, continue later from the same point.
-            if (st.paused || st.failed) {
-                TextButton(modifier = Modifier.focusFrame(), onClick = onResume) { Text("▶ كمّل") }
-            } else {
-                TextButton(modifier = Modifier.focusFrame(), onClick = onPause) { Text("⏸ إيقاف") }
-            }
-        }
-        TextButton(modifier = Modifier.focusFrame(), onClick = onDelete) { Text("🗑") }
     }
 }
 

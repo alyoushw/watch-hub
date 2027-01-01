@@ -93,6 +93,19 @@ private fun lightScheme(accent: Color): androidx.compose.material3.ColorScheme {
     )
 }
 
+/** The dark look on pure black (OLED screens): background black, cards a little lifted so they still stand out. */
+private fun blackScheme(accent: Color) = darkScheme(accent).copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceVariant = Color(0xFF1C1C1C),
+    surfaceContainer = Color(0xFF0D0D0D),
+    surfaceContainerHigh = Color(0xFF151515),
+    surfaceContainerHighest = Color(0xFF1E1E1E),
+    primaryContainer = accent.copy(alpha = 0.22f).compositeOver(Color.Black),
+    secondaryContainer = accent.copy(alpha = 0.22f).compositeOver(Color.Black),
+    outlineVariant = Color(0xFF262626),
+)
+
 /** Bright yellow used to show where the TV remote is. */
 val FocusColor = Color(0xFFFFC94D)
 
@@ -108,9 +121,10 @@ fun WatchHubTheme(forceDark: Boolean = false, content: @Composable () -> Unit) {
     val accentKey by settings.accent.collectAsStateWithLifecycle()
     val dark = forceDark || when (mode) {
         "light" -> false
-        "dark" -> true
+        "dark", "black" -> true
         else -> isSystemInDarkTheme()
     }
+    val black = mode == "black"
     val accent = accentColor(accentKey)
     Gold = if (dark) accent else accent.copy(alpha = 0.82f).compositeOver(Color.Black)
 
@@ -122,12 +136,12 @@ fun WatchHubTheme(forceDark: Boolean = false, content: @Composable () -> Unit) {
                 isAppearanceLightStatusBars = !dark
                 isAppearanceLightNavigationBars = !dark
             }
-            val bg = if (dark) Color(0xFF0E0D0B) else Color(0xFFFAF8F5)
+            val bg = if (black) Color.Black else if (dark) Color(0xFF0E0D0B) else Color(0xFFFAF8F5)
             w.decorView.setBackgroundColor(android.graphics.Color.argb(255, (bg.red * 255).toInt(), (bg.green * 255).toInt(), (bg.blue * 255).toInt()))
         }
     }
 
-    MaterialTheme(colorScheme = if (dark) darkScheme(accent) else lightScheme(accent)) {
+    MaterialTheme(colorScheme = if (black) blackScheme(accent) else if (dark) darkScheme(accent) else lightScheme(accent)) {
         // No colour wash on focus (it covered posters); focus is shown with a yellow outline instead.
         val ripple = RippleConfiguration(
             color = if (dark) FocusColor else Gold,

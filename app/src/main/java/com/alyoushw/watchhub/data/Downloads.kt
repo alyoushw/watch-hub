@@ -282,7 +282,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         downloads.setStatus(key, Downloads.STATUS_RUNNING)
         runCatching { setForeground(foreground(d, 0f)) }
 
-        val client = Net.streams.newBuilder().readTimeout(60, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).build()
+        val client = Net.streams.newBuilder().dispatcher(okhttp3.Dispatcher()).readTimeout(60, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).build()
         var have = if (file.exists()) file.length() else 0L
         try {
             val url = downloads.entryOf(d)?.animeRef?.let { container.animeify.resolve(it) } ?: d.url

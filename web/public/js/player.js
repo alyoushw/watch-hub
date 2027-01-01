@@ -7,7 +7,7 @@ import { via, resolvePlayback, secureDirectUrl } from "./xtream.js?v=20261118d";
 import { offlineUrl, addDownload } from "./downloads.js?v=20261118d";
 import { resolveEntry } from "./sources.js?v=20261118d";
 import { settings, history, isFinished, historySaved } from "./store.js?v=20261118d";
-import * as cloud from "./cloud.js?v=20261118d";
+import * as cloud from "./cloud.js?v=20261207a";
 
 const HLS_JS = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
 const MPEGTS_JS = "https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.js";
@@ -296,14 +296,14 @@ export async function play(urls, entry, list = null, index = 0) {
   if (downloaded) { urls = [downloaded]; list = null; }
   queue = list && list.length ? list : [{ urls, entry }];
   qIndex = list && list.length ? Math.max(0, Math.min(index, list.length - 1)) : 0;
-  if (!downloaded && isIOS() && settings.vlcOnIos === true) {
+  if (!downloaded && isIOS() && settings.vlcOnIos !== false) {
     try {
       if (entry.animeRef || entry.sourceRef || entry.fourURef) urls = await resolveEntry(entry);
       else if (entry.accountId) urls = await resolvePlayback(entry, urls);
       if (request !== opening) return;
     } catch (e) { if (request !== opening) return; openOverlay(entry, entry.kind === "live"); ui.spin.hidden = true; errorEl.hidden = false; errorEl.textContent = e.message; return; }
   }
-  if (!downloaded && isIOS() && settings.vlcOnIos === true) {
+  if (!downloaded && isIOS() && settings.vlcOnIos !== false) {
     history.save(entry, true);
     return openInVlc(urls, entry);
   }
@@ -324,7 +324,7 @@ function playAt(i) {
   ui.prev.hidden = !many || i === 0;
   ui.next.hidden = !many || i === queue.length - 1;
   ui.prev.title = live ? "القناة السابقة" : "الحلقة السابقة";
-  ui.next.title = live ? "القناة الجاية" : "الحلقة الجاية";
+  ui.next.title = live ? "القناة التالية" : "الحلقة التالية";
   ui.quality.hidden = true;
   if (live && many) showBanner(item);
   return playHere(item.urls, item.entry);

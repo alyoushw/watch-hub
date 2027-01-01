@@ -1,6 +1,9 @@
 package com.alyoushw.watchhub.ui
 
+import com.alyoushw.watchhub.data.displayName
+
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
@@ -14,6 +17,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -145,13 +149,14 @@ class AnimeUpdatesViewModel(private val api: AnimeifyApi, private val tmdb: Tmdb
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AnimeUpdatesRow(vm: AnimeUpdatesViewModel, currentlyAiring: Boolean, onOpen: (AnimeLookup) -> Unit,
-    onOpenDetails: (MediaType, Int) -> Unit) {
-    val title = if (currentlyAiring) "أنميات تُعرض الآن" else "آخر الحلقات"
+    onOpenDetails: (MediaType, Int) -> Unit, compact: Boolean = false, heading: String? = null) {
+    val title = heading ?: if (currentlyAiring) "أنميات تُعرض الآن" else "آخر الحلقات"
     val data = if (currentlyAiring) vm.airing else vm.latest
     val loading = if (currentlyAiring) vm.airingLoading else vm.latestLoading
     val error = if (currentlyAiring) vm.airingError else vm.latestError
     val moreLoading = if (currentlyAiring) vm.airingMoreLoading else vm.latestMoreLoading
     val hasMore = if (currentlyAiring) vm.airingHasMore else vm.latestHasMore
+    val tvRow = isTv()
     var expanded by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<AnimeifyUpdate?>(null) }
     var showDetails by remember { mutableStateOf(false) }
@@ -163,7 +168,8 @@ fun AnimeUpdatesRow(vm: AnimeUpdatesViewModel, currentlyAiring: Boolean, onOpen:
                 Text(if (currentlyAiring) "أعمال جارية من أنمي فاي · رقم آخر حلقة متاحة" else "آخر تحديثات أنمي فاي · أرقام الحلقات المنشورة",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = { expanded = true }, modifier = Modifier.focusFrame()) { Text("عرض الكل") }
+            // TV: «عرض الكل» sits at the end of the row (sideways only), so it never steals up / down from the cards.
+            if (!tvRow) TextButton(onClick = { expanded = true }, modifier = Modifier.focusFrame()) { Text("عرض الكل") }
         }
         if (loading && data.isEmpty()) CircularProgressIndicator(Modifier.padding(horizontal = 16.dp).size(24.dp), color = Gold)
         if (error != null) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -173,8 +179,13 @@ fun AnimeUpdatesRow(vm: AnimeUpdatesViewModel, currentlyAiring: Boolean, onOpen:
         if (!loading && error == null && data.isEmpty()) Text("لا توجد حلقات متاحة في النتائج الحالية", Modifier.padding(horizontal = 16.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(data.take(20), key = { "${it.title.id}:${it.episode.number}" }) { update ->
-                AnimeUpdateCard(update, currentlyAiring, Modifier.width(if (isTv()) 176.dp else 148.dp),
+                AnimeUpdateCard(update, currentlyAiring, Modifier.width(if (compact) (if (isTv()) 140.dp else 108.dp) else if (isTv()) 176.dp else 148.dp),
                     onClick = { choose(update, false) }, onLongClick = { choose(update, true) })
+            }
+            if (tvRow && data.isNotEmpty()) item(key = "see-all") {
+                Box(Modifier.height(260.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                    OutlinedButton(onClick = { expanded = true }, modifier = Modifier.focusFrame()) { Text("عرض الكل") }
+                }
             }
         }
     }
@@ -236,7 +247,7 @@ fun AnimeUpdatesRow(vm: AnimeUpdatesViewModel, currentlyAiring: Boolean, onOpen:
                 MediaType.ANIME, anime.malId ?: 0, anime.malId, sourceTitle = anime,
                 initialEpisode = if (play) update.episode.number else null))
         }
-        AlertDialog(onDismissRequest = { selected = null }, title = { Text(anime.title) }, text = {
+        AlertDialog(onDismissRequest = { selected = null }, title = { Text(anime.displayName) }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (showDetails) {
                     Button(onClick = { lookupAttempt++ }, enabled = !resolving,
@@ -279,13 +290,29 @@ private fun AnimeUpdateCard(update: AnimeifyUpdate, airing: Boolean, modifier: M
         .remoteLongPress(onLongPress = onLongClick, onClick = onClick)
         .combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
-            AsyncImage(anime.poster, contentDescription = anime.title, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+            AsyncImage(anime.poster, contentDescription = anime.displayName, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))))
-            Text(if (airing) "مستمر" else "الحلقة ${update.episode.number}", color = if (airing) Color.White else Color(0xFF1C1206),
+            // The episode number is written under the poster, so only «مستمر» sits on top (the rating has the other corner).
+            if (airing) Text("مستمر", color = Color.White,
                 fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-                    .background(if (airing) Color(0xFF477838) else Gold, RoundedCornerShape(7.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
-            Text(anime.title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    .background(Color(0xFF477838), RoundedCornerShape(7.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
+            Text(anime.displayName, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.align(Alignment.BottomStart).padding(10.dp))
+            // Animeify's own users' rating, only when someone rated it.
+            anime.rating?.takeIf { it > 0 }?.let { r ->
+                androidx.compose.foundation.layout.Row(
+                    Modifier.align(Alignment.TopEnd).padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(7.dp))
+                        .border(1.dp, Gold.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Star, contentDescription = null,
+                        tint = Gold, modifier = Modifier.size(14.dp))
+                    Text(String.format(java.util.Locale.US, "%.1f", r), color = Color.White, fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 3.dp))
+                }
+            }
         }
         Text(if (airing) "آخر حلقة: ${update.episode.number}" else "الحلقة ${update.episode.number} · أنمي فاي",
             color = Gold, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(10.dp))

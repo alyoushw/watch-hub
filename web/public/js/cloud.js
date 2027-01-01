@@ -7,7 +7,12 @@
 import { history, watchlist, accounts, onLocalChange, currentProfile, labelProfileIfNew, switchProfile, clearProfileData } from "./store.js?v=20261118d";
 
 const SDK = "https://www.gstatic.com/firebasejs/10.14.1";
-const PROGRESS_EVERY_MS = 10000;
+const PROGRESS_EVERY_MS = 60000;
+// Only history changed since the last sync is read (the whole list on every open used up the free daily Firestore quota).
+const HIST_MARGIN_MS = 60 * 60 * 1000;
+const sinceKey = () => `wh_hist_since_${uid}`;
+function histSince() { try { return Number(localStorage.getItem(sinceKey())) || 0; } catch { return 0; } }
+function noteHistStamp(at) { try { if (at > histSince()) localStorage.setItem(sinceKey(), String(Math.min(at, Date.now() + HIST_MARGIN_MS))); } catch {} }
 
 let cfg = null;
 let fb = null; // { auth, db, fs: firestore module, au: auth module }
@@ -130,6 +135,101 @@ export async function signInWithGoogle() {
   }
 }
 
+/** Firebase's error code for an email / password sign-in, in plain Arabic. */
+function emailError(e) {
+  switch ((e && e.code) || "") {
+    case "auth/invalid-email": return "الإيميل مكتوب غلط";
+    case "auth/missing-email": return "اكتب الإيميل";
+    case "auth/missing-password": return "اكتب كلمة المرور";
+    case "auth/wrong-password":
+    case "auth/invalid-credential":
+    case "auth/invalid-login-credentials":
+    case "auth/user-not-found":
+      return "الإيميل أو كلمة المرور غلط. لو سجّلت بـ Google قبل، اضغط «نسيت كلمة المرور» عشان تفعّل الدخول بكلمة مرور.";
+    case "auth/email-already-in-use": return "هذا الإيميل مسجّل من قبل. اضغط «دخول»، أو «نسيت كلمة المرور» لو سجّلت بـ Google.";
+    case "auth/weak-password": return "كلمة المرور ضعيفة، اكتب ٦ أحرف على الأقل";
+    case "auth/operation-not-allowed": return "الدخول بالإيميل مو مفعّل في Firebase (Authentication ← Sign-in method ← Email/Password)";
+    case "auth/too-many-requests": return "محاولات كثيرة، انتظر شوي وجرّب";
+    case "auth/network-request-failed": return "تأكد من الإنترنت وجرّب";
+    case "auth/user-disabled": return "هذا الحساب موقوف";
+    default: return `ما ضبط الدخول (${(e && e.code) || "خطأ"})`;
+  }
+}
+
+/** Email + password. The account is the same one Google uses when the email is the same, so the data follows you. */
+export async function signInWithEmail(email, password) {
+  if (!fb) throw new Error("إعدادات الحساب ما وصلت");
+  try {
+    await fb.au.signInWithEmailAndPassword(fb.auth, String(email || "").trim(), String(password || ""));
+  } catch (e) {
+    throw new Error(emailError(e));
+  }
+}
+
+export async function signUpWithEmail(email, password) {
+  if (!fb) throw new Error("إعدادات الحساب ما وصلت");
+  try {
+    await fb.au.createUserWithEmailAndPassword(fb.auth, String(email || "").trim(), String(password || ""));
+  } catch (e) {
+    throw new Error(emailError(e));
+  }
+}
+
+/** Mails a link to set a new password (this also switches password sign-in on for an account that only used Google). */
+export async function resetPassword(email) {
+  if (!fb) throw new Error("إعدادات الحساب ما وصلت");
+  try {
+    await fb.au.sendPasswordResetEmail(fb.auth, String(email || "").trim());
+  } catch (e) {
+    throw new Error(emailError(e));
+  }
+}
+
+/** "Scan to sign in" is set up on the server (a signed-in phone approves the QR code this device shows). */
+export const qrLoginAvailable = () => Boolean(cfg && cfg.qrLogin);
+
+/** Starts a QR sign-in: show {url} as a QR code, then wait with [finishPairing]. */
+export async function startPairing() {
+  const res = await fetch("/pair/start", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ device: "المتصفح" }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!data.id) throw new Error("الدخول بالباركود غير مفعّل في موقعك (FIREBASE_SERVICE_ACCOUNT)");
+  return data;
+}
+
+/** True once a signed-in phone approved (and this device is in); false when refused or expired. */
+export async function finishPairing(p, isCancelled) {
+  const until = Date.now() + (p.expiresIn || 600) * 1000;
+  while (Date.now() < until && !isCancelled()) {
+    await new Promise((r) => setTimeout(r, 2000));
+    if (isCancelled()) return false;
+    let data;
+    try {
+      const res = await fetch("/pair/poll", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: p.id, secret: p.secret }),
+      });
+      data = await res.json();
+    } catch {
+      continue;
+    }
+    if (data.status === "approved" && data.token) {
+      try {
+        await fb.au.signInWithCustomToken(fb.auth, data.token);
+      } catch (e) {
+        throw new Error(`ما قبل Firebase الدخول (${(e && e.code) || "خطأ"})`);
+      }
+      return true;
+    }
+    if (data.status === "denied" || data.status === "expired") return false;
+  }
+  return false;
+}
+
 /** Sign-in with a code at google.com/device (for when the popup can't work, e.g. an iPhone home-screen app). */
 export async function startDeviceLogin() {
   const res = await fetch("/auth/device/start", { method: "POST" });
@@ -197,9 +297,11 @@ async function startSyncing() {
   const mine = uid;
   const { fs } = fb;
   try {
-    const [h, w, x] = await Promise.all([fs.getDocs(col("history")), fs.getDocs(col("watchlist")), fs.getDoc(ref("meta", "xtream"))]);
+    const since = histSince();
+    const hq = since > 0 ? fs.query(col("history"), fs.where("updatedAt", ">", since - HIST_MARGIN_MS)) : col("history");
+    const [h, w, x] = await Promise.all([fs.getDocs(hq), fs.getDocs(col("watchlist")), fs.getDoc(ref("meta", "xtream"))]);
     if (uid !== mine) return;
-    await mergeHistory(h.docs);
+    await mergeHistory(h.docs, since);
     await mergeWatchlist(w.docs);
     await mergeXtream(x);
     synced();
@@ -207,7 +309,8 @@ async function startSyncing() {
     console.warn("first sync failed", e);
   }
   if (uid !== mine) return;
-  unsubs.push(fs.onSnapshot(col("history"), (snap) => {
+  const liveFrom = (histSince() || Date.now()) - HIST_MARGIN_MS;
+  unsubs.push(fs.onSnapshot(fs.query(col("history"), fs.where("updatedAt", ">", liveFrom)), (snap) => {
     if (snap.metadata.hasPendingWrites) return;
     let any = false;
     snap.docChanges().forEach((c) => (any = applyHistoryDoc(c.doc.data()) || any));
@@ -236,6 +339,7 @@ function historyDoc(e) {
 
 function applyHistoryDoc(d) {
   if (!d || !d.key || !d.updatedAt) return false;
+  noteHistStamp(d.updatedAt);
   if (d.deleted) return history.applyRemote(d.key, null, d.updatedAt);
   const e = {};
   for (const f of HISTORY_FIELDS) if (d[f] !== null && d[f] !== undefined) {
@@ -245,17 +349,19 @@ function applyHistoryDoc(d) {
   return history.applyRemote(d.key, e, d.updatedAt);
 }
 
-async function mergeHistory(docs) {
+async function mergeHistory(docs, since = 0) {
   const remote = new Map(docs.map((d) => [d.data().key, d.data()]));
   docs.forEach((d) => applyHistoryDoc(d.data()));
   const writes = [];
   for (const e of history.list()) {
     const r = remote.get(e.key);
+    if (since > 0 && !r && (e.updatedAt || 0) <= since) continue;
     if (!r || (r.updatedAt || 0) < (e.updatedAt || 0)) writes.push(fb.fs.setDoc(ref("history", e.key), historyDoc(e)));
   }
   for (const [key, at] of Object.entries(history.removed())) {
     const r = remote.get(key);
-    if (r && !r.deleted && (r.updatedAt || 0) < at) writes.push(fb.fs.setDoc(ref("history", key), { key, deleted: true, updatedAt: at }));
+    const push = r ? !r.deleted && (r.updatedAt || 0) < at : since > 0 && at > since;
+    if (push) writes.push(fb.fs.setDoc(ref("history", key), { key, deleted: true, updatedAt: at }));
   }
   await Promise.all(writes);
 }

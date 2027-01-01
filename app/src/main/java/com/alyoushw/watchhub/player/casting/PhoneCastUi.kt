@@ -7,6 +7,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
@@ -44,6 +48,7 @@ internal fun PhoneCastPanel(controller: PhoneCastController) {
                 Button(onClick = controller::togglePlay) { Text(if (controller.remotePlaying) "إيقاف مؤقت" else "تشغيل") }
                 if (!controller.live && controller.duration > 0) OutlinedButton(onClick = { controller.seekBy(30_000) }) { Text("+30 ث") }
             }
+            if (controller.canNext) OutlinedButton(onClick = controller::next) { Text("التالي") }
             OutlinedButton(onClick = { controller.disconnect() }) { Text("إيقاف البث والعودة للجوال") }
             controller.error?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
         }
@@ -54,6 +59,26 @@ internal fun PhoneCastPanel(controller: PhoneCastController) {
                 Text("${controller.protocol} · ${controller.deviceName}")
                 Button(onClick = controller::togglePlay, modifier = Modifier.fillMaxWidth()) { Text(if (controller.remotePlaying) "إيقاف مؤقت" else "تشغيل") }
                 OutlinedButton(onClick = { controller.disconnect(); controller.dialog = false }, modifier = Modifier.fillMaxWidth()) { Text("إيقاف البث") }
+            } else if (controller.whPicker) {
+                Text("شاشات فيها Watch Hub على نفس الواي فاي")
+                val need = controller.whNeedCode
+                if (need != null) {
+                    var code by remember(need.host) { mutableStateOf("") }
+                    Text("اكتب رمز التأكيد اللي يطلع في «${need.name}»")
+                    OutlinedTextField(code, { v -> code = v.filter { it.isDigit() }.take(4) }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth())
+                    Button(onClick = { controller.watchHub(need, code) }, enabled = code.length == 4 && !controller.busy, modifier = Modifier.fillMaxWidth()) { Text("اعرض") }
+                } else {
+                    if (controller.whDevices.isEmpty()) Text("ندوّر… شغّل «استقبال عرض الشاشة» في التلفزيون أو السيارة من Watch Hub.",
+                        style = MaterialTheme.typography.bodySmall)
+                    controller.whDevices.forEach { device ->
+                        OutlinedButton(onClick = { controller.watchHub(device) }, enabled = !controller.busy, modifier = Modifier.fillMaxWidth()) {
+                            Text(device.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                TextButton(onClick = { controller.whPicker = false; controller.whNeedCode = null }, enabled = !controller.busy) { Text("رجوع") }
             } else if (controller.dlnaPicker) {
                 Text("DLNA · أجهزة تشغيل الفيديو على الشبكة")
                 if (!controller.busy && controller.devices.isEmpty() && controller.error == null)
@@ -67,6 +92,9 @@ internal fun PhoneCastPanel(controller: PhoneCastController) {
                 }
             } else {
                 Text("اختر نوع الجهاز. يجب أن يكون الجوال والتلفاز على شبكة Wi-Fi نفسها.")
+                OutlinedButton(onClick = controller::discoverWatchHub, enabled = !controller.busy, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth()) { Text("شاشة فيها Watch Hub"); Text("تلفزيون أو سيارة: جودة كاملة، والجوال يصير ريموت", style = MaterialTheme.typography.bodySmall) }
+                }
                 OutlinedButton(onClick = controller::google, enabled = !controller.busy, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth()) { Text("Google Cast"); Text("Chromecast وأجهزة التلفاز الداعمة لـGoogle Cast", style = MaterialTheme.typography.bodySmall) }
                 }
@@ -91,4 +119,25 @@ private fun BoxScope.PhoneCastButtonInCorner(controller: PhoneCastController) {
 private fun castTime(ms: Long): String {
     val s = ms / 1000
     return String.format(java.util.Locale.US, "%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+}
+
+/** «وين تبي تشغّله؟»: the phone is shown on a screen (or one is chosen); the video can play there in full quality. */
+@Composable
+internal fun ScreenChoiceDialog(screen: String, onScreen: (remember: Boolean) -> Unit, onPhone: (remember: Boolean) -> Unit) {
+    var keep by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = { onPhone(false) }, title = { Text("وين تبي تشغّله؟") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = { onScreen(keep) }, modifier = Modifier.fillMaxWidth()) {
+                Icon(PlayerIcons.Cast, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("على «$screen» بجودة كاملة", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            OutlinedButton(onClick = { onPhone(keep) }, modifier = Modifier.fillMaxWidth()) { Text("على الجوال") }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(keep, { keep = it }, colors = CheckboxDefaults.colors(checkedColor = Gold))
+                Text("لا تسألني مرة ثانية", style = MaterialTheme.typography.bodyMedium)
+            }
+            Text("على الشاشة يصير الجوال ريموت: إيقاف، تقديم، التالي.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+        }
+    }, confirmButton = {})
 }

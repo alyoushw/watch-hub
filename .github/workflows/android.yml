@@ -21,6 +21,13 @@ on:
         description: 'Also run the Android emulator smoke test (about 4 extra minutes; validation builds always run it)'
         type: boolean
         default: false
+      app:
+        description: 'main = Watch Hub; iptv = the separate light «Watch Hub IPTV» app (its own id and releases iptv-N)'
+        type: choice
+        default: main
+        options:
+          - main
+          - iptv
       notify:
         description: 'Stable release only: false publishes it without becoming "latest", so the app shows no update notice'
         type: boolean
@@ -37,7 +44,8 @@ jobs:
       WATCHHUB_TMDB_KEY: ${{ secrets.WATCHHUB_TMDB_KEY }}
       WATCHHUB_DEFAULT_ACCOUNTS: ${{ secrets.WATCHHUB_DEFAULT_ACCOUNTS }}
       WATCHHUB_PREVIEW: ${{ (github.ref == 'refs/heads/feat/smart-watch-sources' || (inputs.distribution != 'validation' && ((github.ref != 'refs/heads/main' && github.ref != 'refs/heads/ccr-3b14310b-u6y40j') || (github.event_name == 'workflow_dispatch' && inputs.distribution == 'private')))) && 'true' || 'false' }}
-      APK_NAME: ${{ (github.ref == 'refs/heads/feat/smart-watch-sources' || (inputs.distribution != 'validation' && ((github.ref != 'refs/heads/main' && github.ref != 'refs/heads/ccr-3b14310b-u6y40j') || (github.event_name == 'workflow_dispatch' && inputs.distribution == 'private')))) && 'WatchHub-Smart-Preview.apk' || 'WatchHub.apk' }}
+      WATCHHUB_LITE: ${{ inputs.app == 'iptv' && 'true' || 'false' }}
+      APK_NAME: ${{ inputs.app == 'iptv' && 'WatchHub-IPTV.apk' || ((github.ref == 'refs/heads/feat/smart-watch-sources' || (inputs.distribution != 'validation' && ((github.ref != 'refs/heads/main' && github.ref != 'refs/heads/ccr-3b14310b-u6y40j') || (github.event_name == 'workflow_dispatch' && inputs.distribution == 'private')))) && 'WatchHub-Smart-Preview.apk' || 'WatchHub.apk') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -143,7 +151,7 @@ jobs:
         run: cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
 
       - name: Verify compatibility with the installed main application
-        if: github.event_name == 'workflow_dispatch' && (inputs.distribution == 'validation' || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ccr-3b14310b-u6y40j') && inputs.distribution == 'stable'))
+        if: github.event_name == 'workflow_dispatch' && inputs.app != 'iptv' && (inputs.distribution == 'validation' || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ccr-3b14310b-u6y40j') && inputs.distribution == 'stable'))
         env:
           GH_TOKEN: ${{ github.token }}
         run: python .github/scripts/verify-stable-apk.py "$APK_NAME"
@@ -173,10 +181,10 @@ jobs:
         if: env.WATCHHUB_PREVIEW != 'true' && ((github.ref == 'refs/heads/main' && github.event_name == 'push') || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ccr-3b14310b-u6y40j') && github.event_name == 'workflow_dispatch' && inputs.distribution == 'stable'))
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Watch Hub v${{ steps.ver.outputs.rel }}
+          tag_name: ${{ inputs.app == 'iptv' && 'iptv-' || 'build-' }}${{ github.run_number }}
+          name: ${{ inputs.app == 'iptv' && 'Watch Hub IPTV' || 'Watch Hub' }} v${{ steps.ver.outputs.rel }}
           files: ${{ env.APK_NAME }}
-          make_latest: ${{ github.event_name != 'workflow_dispatch' || inputs.notify }}
+          make_latest: ${{ inputs.app != 'iptv' && (github.event_name != 'workflow_dispatch' || inputs.notify) }}
           target_commitish: ${{ github.sha }}
 
       # Draft assets are accessible only to repository writers; the main release is untouched.

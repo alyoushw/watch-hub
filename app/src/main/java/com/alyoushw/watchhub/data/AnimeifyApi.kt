@@ -42,8 +42,19 @@ data class AnimeifyTitle(
     val poster: String? = null,
     val status: String = "",
     val alternativeTitles: List<String> = emptyList(),
+    /** Animeify's own rating of the title, when its answer carries one (out of [ratingOutOf]). */
+    val rating: Double? = null,
+    val ratingOutOf: Int = 10,
+    val ratingCount: Int? = null,
 )
 
+/** A name people can read: the Arabic one, else the English one (Animeify's main title is usually the Japanese romaji). */
+val AnimeifyTitle.displayName: String
+    get() = alternativeTitles.firstOrNull { n -> n.any { it in '\u0600'..'\u06FF' } }
+        ?: alternativeTitles.firstOrNull { n -> n != title && n.all { it.code < 0x2E80 } && n.count { it == ' ' } >= 1 && Regex("(?i)\\b(the|of|is|a|to|and|in|my|season|part)\\b").containsMatchIn(n) }
+        ?: title
+
+data class AnimeifyComment(val name: String, val body: String, val time: String, val likes: Int, val spoiler: Boolean, val replies: Int, val pinned: Boolean)
 data class AnimeifyEpisode(val number: String, val extra: String = "")
 data class AnimeifyServer(val key: String, val label: String, val value: String)
 data class AnimeifyUpdate(val title: AnimeifyTitle, val episode: AnimeifyEpisode)
@@ -96,6 +107,55 @@ class AnimeifyApi(
         return (listOf(title) + titles(post("anime/load_related_anime.php", mapOf(
             "UserId" to "0", "Language" to "ar", "RelationId" to title.relation, "RelatedId" to title.id,
         )))).distinctBy { it.id }.sortedWith(compareBy({ it.type != "SERIES" }, { it.season }, { it.title }))
+    }
+
+    /**
+     * Animeify's own «الأكثر مشاهدة» (its explore page, the same lists its app shows: top watched anime / movies / episodes). The answer's
+     * exact shape is not documented, so every anime object in it is read, keeping the list whose name says movies or series.
+     */
+    suspend fun mostWatched(movies: Boolean): List<AnimeifyTitle> {
+        val found = LinkedHashMap<String, MutableList<AnimeifyTitle>>()
+        fun walk(name: String, e: JsonElement?) {
+            when (e) {
+                is JsonArray -> {
+                    val direct = titles(e)
+                    val nested = titles(JsonArray(e.mapNotNull { (it as? JsonObject)?.get("Anime") }))
+                    (direct + nested).takeIf { it.isNotEmpty() }?.let { found.getOrPut(name) { mutableListOf() }.addAll(it) }
+                    if (direct.isEmpty() && nested.isEmpty()) e.forEach { walk(name, it) }
+                }
+                is JsonObject -> e.forEach { (k, v) -> walk(k, v) }
+                else -> Unit
+            }
+        }
+        val common = mapOf("UserId" to "0", "Language" to "ar", "From" to "0")
+        runCatching { walk("explore", postAny("explore/loade_explore.php", common)) }
+        if (!movies) runCatching { walk("episodes", postAny("explore/load_mw_episodes.php", common)) }
+        val byName = found.entries.firstOrNull { (k, v) -> v.isNotEmpty() && (if (movies) k.contains("movie", true) else (k.contains("anime", true) || k.contains("series", true) || k == "episodes")) }?.value
+        val all = byName ?: found.values.flatten()
+        return all.filter { if (movies) it.type == "MOVIE" else it.type != "MOVIE" }.distinctBy { it.id }
+    }
+
+    /** Like [post], for answers whose shape is not fixed (an object or an array). */
+    private suspend fun postAny(path: String, fields: Map<String, String>): JsonElement {
+        if (token.isBlank()) throw AnimeifyException("مصدر Animeify غير مهيأ في هذه النسخة")
+        val form = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) }; add("Token", token) }.build()
+        val text = request(Request.Builder().url(base + path).post(form).build())
+        return try { json.parseToJsonElement(text.trimStart('\uFEFF', ' ', '\r', '\n')) }
+        catch (_: IllegalArgumentException) { throw AnimeifyException("ردّ مصدر Animeify ببيانات غير صالحة") }
+    }
+
+    /** Animeify's comments on a title, most liked first (name, text, when, likes; nothing else about the people). */
+    suspend fun comments(animeId: String, from: Int = 0): List<AnimeifyComment> = (post(
+        "comments/comments_loader.php", mapOf(
+            "AnimeID" to animeId, "CommType" to "ANIME", "UserID" to "0", "Episode" to "0", "Language" to "ar",
+            "From" to from.toString(), "OrderBy" to "Most_Popular", "ExcludedComments" to "",
+        ),
+    ) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { o ->
+        fun t(k: String) = (o[k] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+        val body = t("CommBody").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val name = ((o["User"] as? JsonObject)?.get("FullName") as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        AnimeifyComment(name.ifBlank { "مستخدم" }, body, t("CommTime"), t("LikesCount").toIntOrNull() ?: 0,
+            t("Spoiler") == "1", t("RepliesCount").toIntOrNull() ?: 0, t("Pinned") == "1")
     }
 
     suspend fun episodes(id: String): List<AnimeifyEpisode> = parseEpisodes(post(
@@ -194,7 +254,21 @@ class AnimeifyApi(
                     }, o.text("Status"),
                     (listOf(o.text("JP_Title"), o.text("AR_Title"), o.text("Synonyms")) +
                         o.text("Synonyms").split(';', '|', '\n')).map { it.trim() }.filter { it.isNotBlank() }.distinct())
+                    .let { t -> ownRating(o)?.let { (r, of) -> t.copy(rating = r, ratingOutOf = of, ratingCount = raters(o)) } ?: t }
             }.distinctBy { it.id }
+
+        /** How many people gave each score 1..10 (rates_1..rates_10). */
+        private fun votes(o: JsonObject): List<Int> = (1..10).map { o.text("rates_$it").toIntOrNull()?.coerceAtLeast(0) ?: 0 }
+
+        private fun raters(o: JsonObject): Int? = votes(o).sum().takeIf { it > 0 }
+
+        /** Animeify's own rating: the average of its users' scores out of 10 (its app works it out the same way). */
+        private fun ownRating(o: JsonObject): Pair<Double, Int>? {
+            val v = votes(o); val n = v.sum()
+            if (n <= 0) return null
+            // Shown with one decimal cut (not rounded), as Animeify shows it.
+            return kotlin.math.floor(v.withIndex().sumOf { (i, c) -> (i + 1) * c.toDouble() } / n * 10) / 10 to 10
+        }
 
         internal fun parseEpisodes(element: JsonElement): List<AnimeifyEpisode> = (element as? JsonArray).orEmpty()
             .mapNotNull { it as? JsonObject }.mapNotNull { o ->
