@@ -1883,10 +1883,9 @@ private fun CarPlayer(s: CarUiState, gold: Color) {
             val (bw, bh) = fitBox(fit, maxWidth.value, maxHeight.value)
             AndroidView(
                 factory = { c ->
-                    PlayerView(c).apply {
-                        useController = false
-                        setShutterBackgroundColor(android.graphics.Color.BLACK)
-                        setKeepContentOnPlayerReset(true)
+                    // A TextureView picture (from the layout): a SurfaceView's own layer may stay still on the car's screen
+                    // while the sound plays on.
+                    (android.view.LayoutInflater.from(c).inflate(com.alyoushw.watchhub.R.layout.car_player_view, null) as PlayerView).apply {
                         player = s.player()
                         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     }
