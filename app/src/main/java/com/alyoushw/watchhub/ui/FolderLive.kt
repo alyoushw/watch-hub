@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.rememberScrollState
@@ -607,6 +608,54 @@ private val SERVER_COLORS = listOf(
 /** The open folders, remembered across leaving the screen (player, other tabs). */
 private object FolderNav { var stack: List<Level> = listOf(Level.Root) }
 
+/**
+ * The refresh button of the IPTV pages: every account's lists downloaded again, then the live folders built again from
+ * them. Runs on its own (leaving the page does not stop it); the pages reopen their lists when [done] changes.
+ */
+object IptvReload {
+    val running = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val done = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+    fun start(api: XtreamApi, accounts: List<XtreamAccount>, cacheFile: java.io.File?, context: android.content.Context) {
+        val usable = accounts.filter { it.isComplete }
+        if (usable.isEmpty() || !running.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        scope.launch {
+            var ok = false
+            try {
+                for (acc in usable) if (api.reloadAll(acc)) ok = true
+                if (ok) folderBuildLock.withLock { buildAndCacheFolderTree(api, usable, cacheFile) }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { /* what was saved stays */ }
+            finally {
+                running.value = false
+                if (ok) done.value = System.currentTimeMillis()
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                    android.widget.Toast.makeText(app, if (ok) "تم تحديث القنوات والمجلدات" else "تعذّر التحديث، تأكد من الإنترنت والاشتراك", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+}
+
+/** The refresh button (a turning wheel while it works). */
+@Composable
+fun IptvReloadButton() {
+    val container = appContainer()
+    val context = LocalContext.current
+    val running by IptvReload.running.collectAsStateWithLifecycle()
+    val accounts by container.settings.xtreamAccounts.collectAsStateWithLifecycle()
+    androidx.compose.material3.IconButton(
+        modifier = Modifier.focusFrame(),
+        enabled = !running,
+        onClick = { IptvReload.start(container.xtream, accounts, container.liveFolderCache, context) },
+    ) {
+        if (running) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Gold)
+        else androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Refresh, contentDescription = "تحديث القنوات", tint = Gold)
+    }
+}
+
 private sealed interface Level {
     data object Root : Level
     data object Favorites : Level
@@ -625,7 +674,8 @@ fun FolderLiveScreen() {
     val favorites by container.settings.folderFavorites.collectAsStateWithLifecycle()
     val accounts = remember(savedAccounts) { savedAccounts.filter { it.isComplete } }
     val colorOf = remember(accounts) { accounts.mapIndexed { i, a -> a.id to SERVER_COLORS[i % SERVER_COLORS.size] }.toMap() }
-    val vm: FolderLiveViewModel = viewModel(key = "folderlive:${accounts.joinToString { it.id }}") {
+    val reloaded by IptvReload.done.collectAsStateWithLifecycle()
+    val vm: FolderLiveViewModel = viewModel(key = "folderlive:${accounts.joinToString { it.id }}:$reloaded") {
         FolderLiveViewModel(container.xtream, accounts, container.liveFolderCache)
     }
 
@@ -633,6 +683,8 @@ fun FolderLiveScreen() {
     // from another tab opens the same folder, and Back goes up one folder at a time.
     var stack by remember { mutableStateOf(FolderNav.stack) }
     LaunchedEffect(stack) { FolderNav.stack = stack }
+    // After a refresh the folders are new ones: back to the first page.
+    LaunchedEffect(reloaded) { if (reloaded > 0L && stack.size > 1) stack = listOf(Level.Root) }
     BackHandler(enabled = stack.size > 1) { stack = stack.dropLast(1) }
 
     if (vm.loading && vm.sections.isEmpty()) { CenteredLoading(); return }
@@ -682,7 +734,8 @@ fun FolderLiveScreen() {
                 TextButton(onClick = { stack = stack.dropLast(1) }, modifier = Modifier.focusFrame()) { Text("‹ رجوع", color = accent) }
                 Spacer(Modifier.width(8.dp))
             }
-            Text(crumbs.joinToString("  ‹  "), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(crumbs.joinToString("  ‹  "), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            IptvReloadButton()
         }
         fun isFolder(l: Level) = l is Level.Root || l is Level.Favorites || l is Level.SectionLevel
         val left = stack.last { isFolder(it) }

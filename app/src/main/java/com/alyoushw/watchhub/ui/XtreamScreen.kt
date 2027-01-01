@@ -181,6 +181,7 @@ fun XtreamScreen(onOpenSeries: (String) -> Unit, onOpenSettings: () -> Unit) {
                 title = { Text("IPTV", style = if (slim) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge) },
                 expandedHeight = if (slim) 44.dp else androidx.compose.material3.TopAppBarDefaults.TopAppBarExpandedHeight,
                 actions = {
+                    IptvReloadButton()
                     androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = { showDownloads = true }) { Text("📥 التنزيلات") }
                 },
             )
@@ -215,9 +216,13 @@ private fun XtreamContent(onOpenSeries: (String) -> Unit, kinds: List<XtreamKind
     val context = LocalContext.current
     val account by container.settings.xtream.collectAsStateWithLifecycle()
     // A new login starts a fresh list.
-    val vm: XtreamViewModel = viewModel(key = "xtream:${kinds.joinToString()}:${account.host}:${account.username}") {
-        XtreamViewModel(container.xtream, kinds.first())
+    val reloaded by IptvReload.done.collectAsStateWithLifecycle()
+    // A refresh opens the lists again on the same tab.
+    val keptKind = remember { mutableStateOf(kinds.first()) }
+    val vm: XtreamViewModel = viewModel(key = "xtream:${kinds.joinToString()}:${account.host}:${account.username}:$reloaded") {
+        XtreamViewModel(container.xtream, if (reloaded > 0L && keptKind.value in kinds) keptKind.value else kinds.first())
     }
+    LaunchedEffect(vm.kind) { keptKind.value = vm.kind }
     var filter by remember(vm.kind, vm.selected) { mutableStateOf("") }
     var itemMenu by remember { mutableStateOf<XtreamItem?>(null) }
     var downloadChoice by remember { mutableStateOf<Pair<WatchEntry, String>?>(null) }
@@ -281,6 +286,7 @@ private fun XtreamContent(onOpenSeries: (String) -> Unit, kinds: List<XtreamKind
             Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (kinds.size > 1) tabs(Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
                 AccountSwitcher(Modifier.widthIn(max = 280.dp))
+                IptvReloadButton()
                 androidx.compose.material3.TextButton(modifier = Modifier.focusFrame(), onClick = onDownloads) { Text("📥") }
             }
         } else {

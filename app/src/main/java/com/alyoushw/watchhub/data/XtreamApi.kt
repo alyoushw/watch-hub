@@ -687,6 +687,20 @@ class XtreamApi(private val settings: SettingsStore) {
         } finally { refreshing.remove(key) }
     }
 
+    /**
+     * «حدّث القنوات»: the account's channels, films and series downloaded again now, one after another (many servers
+     * refuse two at once). A list that fails keeps its saved copy. True when at least one list came.
+     */
+    suspend fun reloadAll(account: XtreamAccount): Boolean {
+        var ok = false
+        for (kind in XtreamKind.entries) {
+            try { refreshList(kind, account, 0L); ok = true }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { /* this list keeps its saved copy */ }
+        }
+        return ok
+    }
+
     /** A series' episodes read from the server now (for the bells), and saved like [series] does. */
     suspend fun seriesNow(seriesId: String, account: XtreamAccount): XtreamSeries {
         val key = "${account.host}|${account.username}|s|$seriesId"
