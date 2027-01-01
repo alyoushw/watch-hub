@@ -425,6 +425,30 @@ class CarUiState(
         buffering.value = false
     }
 
+    // --- A picture that stops while the sound goes on (a heavy live match): the video is started again, then the next link ---
+    private var lastFrames = -1
+    private var stillSince = 0L
+    private var pictureFixes = 0
+
+    /** Once a second while playing: no new picture for 4 s while the sound plays means the picture is stuck. */
+    private fun checkPicture(p: ExoPlayer) {
+        // (read through its lock: the counts are kept on the player's own thread)
+        val frames = p.videoDecoderCounters?.let { it.ensureUpdated(); it.renderedOutputBufferCount }
+        if (!p.isPlaying || p.videoFormat == null || frames == null) { lastFrames = -1; stillSince = 0L; return }
+        val now = System.currentTimeMillis()
+        if (frames != lastFrames) { lastFrames = frames; stillSince = 0L; return }
+        if (stillSince == 0L) { stillSince = now; return }
+        if (now - stillSince < 4_000) return
+        stillSince = 0L; lastFrames = -1
+        val item = current() ?: return
+        val at = if (item.entry.isLive) 0L else p.currentPosition.coerceAtLeast(0)
+        pictureFixes++
+        message.value = "الصورة علقت، نعيد تشغيلها…"
+        // First the same link again (a fresh start of the picture), then the channel's other link (the lighter one).
+        if (pictureFixes >= 2 && urlIndex + 1 < item.urls.size) { urlIndex++; pictureFixes = 0 }
+        restartAt(at)
+    }
+
     private fun retryLater(wait: Long, at: Long) {
         val key = current()?.entry?.key
         retryJob?.cancel()
@@ -440,7 +464,8 @@ class CarUiState(
         if (item.entry.animeRef != null) { animeAt = at; start(resume = false); return }
         val url = item.urls.getOrNull(urlIndex) ?: run { start(resume = true); return }
         val p = player()
-        p.setMediaItem(mediaOf(item, url), at)
+        // A channel starts where it is live now (as on the phone), a film from its spot.
+        if (at > 0) p.setMediaItem(mediaOf(item, url), at) else p.setMediaItem(mediaOf(item, url))
         p.prepare()
         p.playWhenReady = true
     }
@@ -591,7 +616,7 @@ class CarUiState(
             var n = 0
             while (true) {
                 delay(1000)
-                player?.let { position.longValue = it.currentPosition.coerceAtLeast(0); if (it.duration > 0) duration.longValue = it.duration }
+                player?.let { position.longValue = it.currentPosition.coerceAtLeast(0); if (it.duration > 0) duration.longValue = it.duration; checkPicture(it) }
                 if (++n % 15 == 0) save()
             }
         }
@@ -735,6 +760,7 @@ class CarUiState(
         if (force) animeFor = null
         retries = 0; earlyEnds = 0; reResolved = false; retryJob?.cancel()
         introPending = null; skipLabel.value = null
+        pictureFixes = 0; lastFrames = -1; stillSince = 0L
         fit.value = VideoFit.decode(fitKey()?.let { k -> runCatching { fitPrefs.getString(k, null) }.getOrNull() })
         start(resume = true)
     }
@@ -748,7 +774,7 @@ class CarUiState(
         val saved = container.history.get(e.key)
         val from = if (resume && !e.isLive && saved != null && !saved.finished && saved.positionMs > 10_000) saved.positionMs else 0L
         val p = player()
-        p.setMediaItem(mediaOf(item, url), from)
+        if (from > 0) p.setMediaItem(mediaOf(item, url), from) else p.setMediaItem(mediaOf(item, url))
         p.prepare()
         p.playWhenReady = true
     }
